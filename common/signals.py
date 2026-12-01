@@ -47,24 +47,28 @@ def signal_handler(*_):
         os._exit(0)
     threading.Thread(target = _watchdog, daemon = True).start()
 
-    try:
-        _pid = os.getpid()
-        if os.fork() == 0:
-            # Child: SIGKILL the parent after the grace period if it is STILL alive.
-            # If the parent exits normally it reparents us (getppid changes) -> we exit
-            # without killing, which also avoids ever signaling a reused PID.
-            _ppid = os.getppid()
-            for _ in range(40):
-                time.sleep(0.5)
-                if os.getppid() != _ppid:
-                    os._exit(0)
-            try:
-                os.kill(_pid, signal.SIGKILL)
-            except OSError:
-                pass
-            os._exit(0)
-    except OSError:
-        pass
+    # POSIX-only: os.fork does not exist on Windows (AttributeError, which the
+    # OSError handler below would not catch). Windows keeps the thread watchdog
+    # above, which hard-exits after the grace period on its own.
+    if hasattr(os, "fork"):
+        try:
+            _pid = os.getpid()
+            if os.fork() == 0:
+                # Child: SIGKILL the parent after the grace period if it is STILL alive.
+                # If the parent exits normally it reparents us (getppid changes) -> we exit
+                # without killing, which also avoids ever signaling a reused PID.
+                _ppid = os.getppid()
+                for _ in range(40):
+                    time.sleep(0.5)
+                    if os.getppid() != _ppid:
+                        os._exit(0)
+                try:
+                    os.kill(_pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                os._exit(0)
+        except OSError:
+            pass
 
     try:
         loop = asyncio.get_running_loop()

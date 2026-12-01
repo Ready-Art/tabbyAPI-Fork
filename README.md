@@ -90,11 +90,12 @@ and multiprocess (`mp`) tensor parallelism, MTP speculative decoding on both, TP
 > Issues and PRs welcome on either repo, against the `ReadyArt` branch.
 
 **Requirements:** Python 3.12, a CUDA build of PyTorch with a CUDA toolkit (`nvcc` on `PATH`),
-**FlashInfer >= 0.7.4** (a hard requirement of the fork), and **Flash-Attention 2 — required for now
-even with FlashInfer** (the fork's TP / dynamic-generator paths still call flash-attn kernels).
-Tested combination: Python 3.12.15, torch 2.15.0+cu132, CUDA toolkit 13.5, FlashInfer 0.7.4,
-flash-attn 2.8.3. Source installs of the fork are detected automatically and work with CUDA 13 Torch
-(prebuilt upstream exllamav2 wheels are CUDA 12 only).
+**FlashInfer >= 0.7.4** (a hard requirement of the fork **on Linux**), and **Flash-Attention 2 —
+required for now even with FlashInfer** (the fork's TP / dynamic-generator paths still call
+flash-attn kernels). Tested combination: Python 3.12.15, torch 2.15.0+cu132, CUDA toolkit 13.5,
+FlashInfer 0.7.4, flash-attn 2.8.3. Source installs of the fork are detected automatically and work
+with CUDA 13 Torch (prebuilt upstream exllamav2 wheels are CUDA 12 only). **Windows** is supported
+for single-GPU inference — see [Windows](#windows-single-gpu) below.
 
 Use [uv](https://docs.astral.sh/uv/getting-started/installation/) to manage Python — it installs
 Python 3.12 itself, so no system Python 3.12 package is needed:
@@ -136,6 +137,52 @@ hf download ReadyArt/Gemma-4-31B-IT-EXL2-6.0BPW-HB16 \
 hf download google/gemma-4-31B-it-assistant \
     --local-dir models/gemma-4-31B-it-assistant
 ```
+
+### Windows (single-GPU)
+
+The fork installs and runs on Windows for **single-GPU inference** (MTP drafting and INT8 KV
+included). FlashInfer ships Linux-only wheels (its `nccl-extensions` dependency has no Windows
+distribution), so the fork skips it there and attention uses flash-attn / pure-torch fallbacks.
+**MP/TP multi-GPU, PCIe P2P, DFlash and the MTP draft CUDA graphs are Linux-only** (NCCL / CUDA
+IPC). Use `tp: none` (the default) in `config.yml`.
+
+Prerequisites: Python 3.12, Visual Studio 2022 Build Tools (C++ workload), a CUDA toolkit matching
+your torch build (`nvcc` on `PATH`).
+
+```powershell
+# 0. Python 3.12 environment + CUDA torch for Windows (pinned to match the FA2 wheel below)
+uv venv venv --python 3.12
+venv\Scripts\activate
+uv pip install torch==2.9.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+
+# 1. TabbyAPI (this fork)
+git clone https://github.com/Ready-Art/tabbyAPI-Fork
+cd tabbyAPI-Fork
+uv pip install -e .
+
+# 2. The ReadyArt exllamav2 fork from source (NOT the upstream wheel — the fork's
+#    features live in its source tree). "8.6" = RTX 3090; use your arch.
+git clone https://github.com/Ready-Art/exllamav2-Fork
+cd exllamav2-Fork
+uv pip install -r requirements.txt
+set TORCH_CUDA_ARCH_LIST=8.6
+uv pip install -e . --no-build-isolation
+cd ..
+
+# 3. Flash-Attention 2 Windows wheel (must match Python/torch/CUDA). Without it,
+#    attention falls back to slower pure-torch kernels. Other combinations:
+#    https://github.com/mjun0812/flash-attention-prebuild-wheels/releases
+uv pip install "https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.7.6/flash_attn-2.8.3+cu128torch2.9-cp312-cp312-win_amd64.whl"
+
+# 4. Model + MTP drafter, then run
+hf download ReadyArt/Gemma-4-31B-IT-EXL2-6.0BPW-HB16 --local-dir models/Gemma-4-31B-IT-EXL2-6.0BPW-HB16
+hf download google/gemma-4-31B-it-assistant --local-dir models/gemma-4-31B-it-assistant
+python main.py
+```
+
+Do **not** run `flashinfer download-kernels` on Windows (FlashInfer is not installed there).
+head_dim-512 layers (Gemma-4 global attention) use the pure-torch fallback on Windows —
+expect slower prefill/decode than the Linux FlashInfer path. MTP runs eagerly (no draft graph).
 
 Example `config.yml` — **the configuration used on the tested 4× RTX 3090 rig** (MP tensor
 parallelism + MTP drafting, 160k context, Gemma-4 thinking and tool calls enabled). Model paths
