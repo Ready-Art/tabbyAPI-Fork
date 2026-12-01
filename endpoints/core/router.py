@@ -46,6 +46,7 @@ from endpoints.core.utils.model import (
     get_current_model,
     get_current_model_list,
     get_dummy_models,
+    get_lora_model_cards,
     get_model_list,
     stream_model_load,
 )
@@ -111,6 +112,7 @@ async def list_models(request: Request) -> ModelList:
 
     if get_key_permission(request) == "admin":
         models = get_model_list(model_path.resolve(), draft_model_dir)
+        models.data.extend(get_lora_model_cards())
     else:
         models = await get_current_model_list()
 

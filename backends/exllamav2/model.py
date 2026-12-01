@@ -1445,16 +1445,7 @@ class ExllamaV2Container(BaseModelContainer):
         """Load loras."""
 
         loras = unwrap(kwargs.get("loras"), [])
-
-        if self.tp_backend == "mp" and loras:
-            xlogger.warning(
-                "LoRAs are not supported with the MP tensor-parallel backend "
-                "(workers load sharded weights without LoRA support)."
-            )
-            return {
-                "success": [],
-                "failure": [lora.get("name") for lora in loras],
-            }
+        _mp = self.tp_backend == "mp"
 
         try:
             await self.load_lock.acquire()
@@ -1463,6 +1454,7 @@ class ExllamaV2Container(BaseModelContainer):
             await self.wait_for_jobs(kwargs.get("skip_wait"))
 
             loras_to_load: List[ExLlamaV2Lora] = []
+            mp_specs: List[tuple] = []
             success: List[str] = []
             failure: List[str] = []
 
@@ -1481,13 +1473,21 @@ class ExllamaV2Container(BaseModelContainer):
                 xlogger.info(f"Adding lora: {lora_name} at scaling {lora_scaling}")
                 lora_path = lora_directory / lora_name
 
-                loras_to_load.append(
-                    ExLlamaV2Lora.from_directory(self.model, lora_path, lora_scaling)
-                )
+                if _mp:
+                    # MP: the adapter loads on EVERY rank via the pipe protocol
+                    # (theplan.md §13); routing is per-request by model name.
+                    mp_specs.append((lora_name, lora_path, lora_scaling))
+                else:
+                    loras_to_load.append(
+                        ExLlamaV2Lora.from_directory(self.model, lora_path, lora_scaling)
+                    )
                 xlogger.info(f"Lora successfully added: {lora_name}")
                 success.append(lora_name)
 
-            self.generator.generator.set_loras(loras_to_load)
+            if _mp:
+                self.generator.generator.load_loras_mp(mp_specs)
+            else:
+                self.generator.generator.set_loras(loras_to_load)
             xlogger.info("All loras successfully loaded")
 
             # Return success and failure names
@@ -2126,8 +2126,16 @@ class ExllamaV2Container(BaseModelContainer):
         else:
             job_cls = ExLlamaV2DynamicJobAsync
 
-        job = job_cls(
-            self.generator,
+        # Per-request LoRA routing (theplan.md §13): the OAI `model` field selects a
+        # loaded adapter by name; unknown/absent -> base (lora_id 0). MP fork only --
+        # the row identity drives the per-row masks on every rank.
+        _lora_id = 0
+        if self.fork_mode and getattr(self.generator.generator, "mp", False):
+            _lname = getattr(params, "model", None)
+            if _lname:
+                _lora_id = self.generator.generator.lora_id_for(_lname)
+
+        job_kwargs = dict(
             input_ids=input_ids,
             max_new_tokens=max_tokens,
             min_new_tokens=params.min_tokens,
@@ -2144,6 +2152,9 @@ class ExllamaV2Container(BaseModelContainer):
             identifier=request_id,
             embeddings=mm_embeddings_content,
         )
+        if self.fork_mode:
+            job_kwargs["lora_id"] = _lora_id
+        job = job_cls(self.generator, **job_kwargs)
         await disconnect_handler.add_cleanup_task(id(job), job.cancel, ())
 
         # Assign the active job to the request ID

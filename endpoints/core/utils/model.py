@@ -56,7 +56,31 @@ async def get_current_model_list(model_type: str = "model"):
     if model_path:
         current_models.append(ModelCard(id=model_path.name))
 
+    if model_type == "model":
+        current_models.extend(get_lora_model_cards())
+
     return ModelList(data=current_models)
+
+
+def get_lora_model_cards():
+    """Loaded LoRA adapters are routable model names (theplan.md §13): a request
+    whose `model` field equals an adapter name activates it for that job."""
+    cards = []
+    if model.container:
+        try:
+            gen = getattr(model.container.generator, "generator", None)
+            names = list(getattr(gen, "_lora_ids", {}) or {})
+            if not names:
+                import os
+                for l in getattr(gen, "current_loras", []) or []:
+                    cfg_path = getattr(l, "lora_config_path", None)
+                    if cfg_path:
+                        names.append(os.path.basename(os.path.dirname(cfg_path)))
+            for n in names:
+                cards.append(ModelCard(id=n))
+        except Exception:
+            pass
+    return cards
 
 
 def get_current_model():
