@@ -73,9 +73,12 @@ supports the [ReadyArt ExLlamaV2 fork](https://github.com/Ready-Art/exllamav2-Fo
 and multiprocess (`mp`) tensor parallelism, MTP speculative decoding on both, TP CUDA graphs, the
 **EXL2.5 quantization format**, and Gemma-4 thinking / tool calls.
 
-> **Scope.** Built and tested on **SM86 (Ampere — RTX 3090)**, end-to-end on **Gemma-4-31B-IT** only.
-> **Qwen3.8-27B** is a **work in progress and not yet usable** (base decode made coherent, but
-> eager hybrid decode, broken built-in MTP + multi-batch, and gen tok/s far below target).
+> **Scope.** Built and tested on **SM86 (Ampere — RTX 3090)**, end-to-end on **Gemma-4-31B-IT**
+> and **Qwen3.8-27B**. **Qwen3.8-27B is fully supported** on the MP path: hybrid GDN CUDA kernel
+> + graphs, built-in MTP with **batch 1–4**, `kv_cache_int8`, `mtp_int8_weights`, `mtp_int8_kv`,
+> `sparse_draft_head`, `prompt_cache_offload` (hybrid GDN state travels with the lineage),
+> `priority_queue` + `priority_preempt` (alias `prompt_preempt`) — verified on a real EXL2.5
+> checkpoint (B=1 greedy parity vs plain decode).
 > **Qwen3.8-Flash-Next** and **Gemma-4-26B-A4B-it** are **not yet implemented** (planned);
 > see [docs/11](docs/11.-ReadyArt-ExLlamaV2-Fork.md).
 > The primary, optimized path is **MP + CUDA graphs + MTP** on **4× RTX 3090, PCIe P2P

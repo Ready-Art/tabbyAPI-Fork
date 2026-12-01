@@ -266,6 +266,18 @@ class ExllamaV2Container(BaseModelContainer):
                 getattr(self.config.arch.lm, "builtin_mtp", False):
             self.use_builtin_mtp = True
             self._draft_window_cfg = draft_args.get("draft_num_tokens")
+            # Built-in drafter feature knobs (same keys as the assistant branch):
+            # sparse draft head + INT8 weight-only GEMVs + INT8 own-KV + draft graph.
+            self._sparse_head_cfg = unwrap(draft_args.get("sparse_draft_head"), 0)
+            os.environ["EXL2_MTP_INT8_W"] = (
+                "1" if unwrap(draft_args.get("mtp_int8_weights"), False) else "0"
+            )
+            os.environ["EXL2_MTP_INT8_KV"] = (
+                "1" if unwrap(draft_args.get("mtp_int8_kv"), False) else "0"
+            )
+            os.environ["EXL2_MTP_DRAFT_GRAPH"] = (
+                "1" if unwrap(draft_args.get("mtp_draft_graph"), False) else "0"
+            )
             xlogger.info(
                 "Using the model's built-in MTP drafter (experimental, greedy decoding only)."
             )
@@ -398,7 +410,10 @@ class ExllamaV2Container(BaseModelContainer):
         self.reprocess_window_s = unwrap(kwargs.get("reprocess_window_s"), 300)
         self.reprocess_hold_ms = unwrap(kwargs.get("reprocess_hold_ms"), 5000)
         self.reprocess_max_wait_ms = unwrap(kwargs.get("reprocess_max_wait_ms"), 120000)
-        self.priority_preempt = unwrap(kwargs.get("priority_preempt"), False)
+        self.priority_preempt = unwrap(
+            kwargs.get("prompt_preempt"),
+            unwrap(kwargs.get("priority_preempt"), False),
+        )
 
         # Catch exllamav3 cache_mode
         if self.cache_mode != "FP16" and not self.cache_mode.startswith("Q"):
@@ -595,15 +610,19 @@ class ExllamaV2Container(BaseModelContainer):
         # host RAM under a byte cap instead of being discarded when a cache row
         # is reused. MP + MTP only (the shadow/snapshot mechanics ride the MTP
         # gather protocol); DFlash keeps its own draft KV and is not supported.
+        # Built-in Qwen3.5/Qwen3.8 MTP IS supported (the bundle carries the
+        # drafter's own KV row + the hybrid GDN state); Qwen4-Exp (hc_residual)
+        # has no append-capable drafter prefill, so it stays excluded.
         self.prompt_cache_offload = unwrap(kwargs.get("prompt_cache_offload"), False)
         self.prompt_cache_ram_limit_mb = unwrap(kwargs.get("prompt_cache_ram_limit_mb"), 8192)
         if self.prompt_cache_offload:
+            _hc_off = getattr(self.config.arch.lm, "hc_residual", False)
             if not (self.tp_backend == "mp" and self.use_mtp and not self.use_dflash
-                    and not self.use_builtin_mtp):
+                    and (not self.use_builtin_mtp or not _hc_off)):
                 xlogger.warning(
                     "prompt_cache_offload requires the mp tensor-parallel backend "
-                    "with MTP drafting (DFlash / built-in MTP are not supported). "
-                    "Disabling offload."
+                    "with MTP drafting (DFlash / Qwen4-Exp built-in MTP are not "
+                    "supported). Disabling offload."
                 )
                 self.prompt_cache_offload = False
             else:
@@ -1188,6 +1207,7 @@ class ExllamaV2Container(BaseModelContainer):
                     )
                     if not _hc:
                         _dkw["max_batch"] = self.max_batch_size or 1
+                        _dkw["sparse_head_columns"] = getattr(self, "_sparse_head_cfg", 0)
                     _drafter = _cls(self.model, **_dkw)
                     if self.tp_group is not None:
                         self.mtp_drafter = BuiltinMTPMPAdapter(_drafter, self.tp_group)

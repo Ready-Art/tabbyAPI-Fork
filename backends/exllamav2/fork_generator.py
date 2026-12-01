@@ -423,6 +423,11 @@ def _cache_slot_kv_bytes(cache):
         total += vi.numel() * vi.element_size()
         total += ksc.numel() * ksc.element_size()
         total += vsc.numel() * vsc.element_size()
+    for lst in (getattr(cache, "gdn_conv_states", []) or [],
+                getattr(cache, "gdn_ssm_states", []) or []):
+        for t in lst:
+            if t is not None:
+                total += t.numel() * t.element_size()
     return total // batch
 
 
@@ -451,7 +456,7 @@ def _estimate_offload_bytes(pg, row, pos, wb):
     Used to evict cold entries BEFORE the offload allocates."""
     cache = pg.cache
     world = len(pg.workers) + 1
-    ring = cache.kv_state_size
+    ring = getattr(cache, "kv_state_size", 0)
     n = max(0, min(pos - wb, ring))
     kv = 0
     snap = 0
@@ -471,7 +476,29 @@ def _estimate_offload_bytes(pg, row, pos, wb):
             snap += 4 * ring * kh * hd
         else:
             kv += 4 * pos * kh * hd
-    return (kv + snap) * world
+    # Hybrid GDN recurrent state (conv fp16 + SSM fp32), one row per layer --
+    # both the live frontier pack and the prompt-boundary snapshot travel.
+    for t in getattr(cache, "gdn_conv_states", []) or []:
+        if t is not None:
+            kv += 2 * t.shape[1] * t.shape[2]
+            snap += 2 * t.shape[1] * t.shape[2]
+    for t in getattr(cache, "gdn_ssm_states", []) or []:
+        if t is not None:
+            kv += 4 * t.shape[1] * t.shape[2] * t.shape[3]
+            snap += 4 * t.shape[1] * t.shape[2] * t.shape[3]
+    total = (kv + snap) * world
+    # Built-in MTP drafter's own KV row (master-local): fp16 K/V + the INT8 copy
+    # when enabled, over the committed prefix.
+    d = getattr(pg, "mtp_drafter", None)
+    if d is not None and getattr(d, "is_builtin", False):
+        dd = getattr(d, "d", None)
+        if dd is not None and getattr(dd, "k_cache", None) is not None:
+            ntok = dd.kv_lens[row] if row < len(dd.kv_lens) else 0
+            per = dd.nkv * dd.hd
+            total += 4 * ntok * per          # fp16 K + V
+            if getattr(dd, "_int8_kv", False):
+                total += 2 * ntok * per + 4 * ntok * dd.nkv
+    return total
 
 
 class _ColdPromptStore:
@@ -730,6 +757,16 @@ class ExLlamaV2ForkGeneratorAsync:
         self.mtp_drafter = mtp_drafter
         self.mtp_window = mtp_window
         self.mp = tp_group is not None
+        # Hybrid recurrent backbone (Qwen3.5 / Qwen3.8 GDN): the per-slot state is
+        # destructive -- it cannot be truncated to a prefix or rewound without the
+        # verify staging. Prompt-cache partial reuse / boundary rewind / truncated
+        # clone are gated OFF for it (reset + re-prefill instead); full-lineage
+        # clone/restore carry the recurrent state with the K/V.
+        self._hybrid = (
+            self.mp and getattr(tp_group.cache, "gdn_conv_states", None) is not None
+            and len(tp_group.cache.gdn_conv_states) > 0
+            and tp_group.cache.gdn_conv_states[0] is not None
+        )
 
         if self.mp:
             self.streaming = ExLlamaV2StreamingGenerator(
@@ -791,13 +828,15 @@ class ExLlamaV2ForkGeneratorAsync:
         # Prompt-cache RAM offload (opt-in, EXPERIMENTAL): a capped host-RAM cold tier
         # for idle lineages, on both the sequential and multi-batch MP+MTP paths.
         # EXL2_PROMPT_OFFLOAD=0 is a debug kill switch. DFlash keeps its own draft KV
-        # (no gather shadow) and is not supported. Off => every path below is unchanged.
+        # (no gather shadow) and is not supported. Built-in MTP IS supported: the
+        # bundle carries the drafter's own KV row (+ the hybrid GDN recurrent state
+        # when present); hybrid lineages restore only at their full committed
+        # position (recurrent state cannot be truncated). Off => paths unchanged.
         self.offload_enabled = (
             bool(prompt_cache_offload)
             and self.mp
             and mtp_drafter is not None
             and not getattr(mtp_drafter, "is_dflash", False)
-            and not getattr(mtp_drafter, "is_builtin", False)
             and os.environ.get("EXL2_PROMPT_OFFLOAD", "1") != "0"
         )
         self._cold_store = (
@@ -1218,6 +1257,42 @@ class ExLlamaV2ForkGeneratorAsync:
         finally:
             self._record_cache_state(job)
 
+    def _hybrid_trim_overshoot(self, r, clen):
+        """Job-end: rewind a hybrid row's committed-but-unemitted bonus KV (and
+        its GDN recurrent state) to the emitted frontier while the last verify
+        staging is still fresh. A cold-restored / cloned lineage carries no
+        staging, so any positive overshoot would be unrewindable later -- the
+        reuse gates would reject it and re-prefill. Skips when the row is not in
+        the staged window (a later round overwrote it); the gates then reset."""
+        pg = self.tp_group
+        cache = pg.cache
+        cpos = cache.seq_lens[r] if self.max_batch > 1 else cache.current_seq_len
+        if not (self._hybrid and 0 < cpos - clen <= self.mtp_window + 1):
+            return cpos
+        stage = getattr(cache, "gdn_stage", None)
+        if not stage:
+            return cpos
+        st = next(iter(stage.values()), None)
+        if st is None:
+            return cpos
+        rmap = st.get("row_map")
+        if rmap is not None:
+            if r not in rmap:
+                return cpos
+            bi = rmap.index(r)
+        else:
+            bi = 0
+        ss = cache.gdn_stage_start
+        ss = ss[bi] if isinstance(ss, (list, tuple)) else ss
+        n = clen - ss
+        if n < 0 or n > cache.gdn_stage_len:
+            return cpos
+        if self.max_batch > 1:
+            pg.mtp_gdn_trim_row(r, clen)
+            return cache.seq_lens[r]
+        pg.mtp_gdn_trim(clen)
+        return cache.current_seq_len
+
     def _record_cache_state(self, job):
         """Snapshot (prompt + every emitted token) and the live cache position.
 
@@ -1241,7 +1316,7 @@ class ExLlamaV2ForkGeneratorAsync:
         else:
             full = ids
         self._cached_ids = full.contiguous()
-        self._cached_pos = pg.cache.current_seq_len
+        self._cached_pos = self._hybrid_trim_overshoot(0, full.shape[-1])
         self._cache_valid = True
 
     def _offload_scalar_lineage(self):
@@ -1368,9 +1443,13 @@ class ExLlamaV2ForkGeneratorAsync:
                         self._cold_store.consume(rec["id"])
                         cached = self._cached_ids
                         wb = pg.cache.window_beg
+                        # Hybrid: the restored recurrent state sits AT cpos with no
+                        # verify staging to rewind it -- only a forward continuation
+                        # (overshoot <= 0) is valid; trims/partial prefixes reset.
                         if (match_len >= clen and n_prompt >= clen
                                 and torch.equal(ids_cpu[:, :clen], rec["ids"][:, :clen])
                                 and -(self.mtp_window + 1) <= overshoot <= 8
+                                and (not self._hybrid or overshoot <= 0)
                                 and clen >= wb):
                             start = min(cpos, clen)
                             if cpos > clen:
@@ -1378,13 +1457,26 @@ class ExLlamaV2ForkGeneratorAsync:
                             reuse = True
                             kind = "cold restore"
                         elif (has_snap and boundary > 0
-                                and pg.restore_prompt_ring(boundary)):
+                                and (pg.restore_prompt_gdn_row(0, boundary)
+                                     if self._hybrid
+                                     else pg.restore_prompt_ring(boundary))):
                             wb_now = pg.cache.window_beg
                             target = min(match_len, boundary)
-                            # Ring covers [wb_now, boundary]; generation at target needs
-                            # [target - sw, target] -> require full window coverage, else
-                            # the lower SWA window is stale ("several replies back").
-                            if target - sw >= wb_now:
+                            if self._hybrid:
+                                # GDN snapshot restores the state AT the boundary; the
+                                # prompt must share the cached prefix up to it.
+                                if target >= boundary:
+                                    start = boundary
+                                    restored = True
+                                    restore_pos = boundary
+                                    kind = "cold restore + boundary rewind"
+                                else:
+                                    pg.mtp_reset_cache()
+                                    start = 0
+                                    kind = "cold restore (reset)"
+                            elif target - sw >= wb_now:
+                                # Ring covers [wb_now, boundary]; generation at target
+                                # needs [target - sw, target] -> full window coverage.
                                 if target < boundary:
                                     pg.truncate_cache(target)
                                 start = target
@@ -1395,7 +1487,7 @@ class ExLlamaV2ForkGeneratorAsync:
                                 pg.mtp_reset_cache()
                                 start = 0
                                 kind = "cold restore (reset)"
-                        elif match_len - sw >= wb:
+                        elif not self._hybrid and match_len - sw >= wb:
                             pg.truncate_cache(match_len)
                             start = match_len
                             kind = "cold restore (partial prefix)"
@@ -1409,12 +1501,18 @@ class ExLlamaV2ForkGeneratorAsync:
                             # start (p-1), not p -- truncating to p left it one token
                             # past the prompt -> commit_base "beyond tracked tokens"
                             # (crash.txt CRASH 1). Below the ring origin: full reset.
-                            start -= 1
-                            if start - sw >= pg.cache.window_beg:
-                                pg.truncate_cache(start)
-                            else:
+                            # Hybrid: a one-token rewind needs the verify staging the
+                            # restored lineage does not carry -> full reset instead.
+                            if self._hybrid:
                                 pg.mtp_reset_cache()
                                 start = 0
+                            else:
+                                start -= 1
+                                if start - sw >= pg.cache.window_beg:
+                                    pg.truncate_cache(start)
+                                else:
+                                    pg.mtp_reset_cache()
+                                    start = 0
                         prefill_ids = ids_cpu[:, start:]
                         cold_partial = True   # cold path decided; skip the hot block
                         dt = (time.perf_counter() - t0) * 1000
@@ -1462,6 +1560,7 @@ class ExLlamaV2ForkGeneratorAsync:
             # tokens' K/V (the ring only ever moves forward here).
             if (prefix_ok and m == clen and n_prompt > start
                     and -(self.mtp_window + 1) <= overshoot <= 8
+                    and (not self._hybrid or overshoot <= 0)
                     and clen >= pg.cache.window_beg):
                 reuse = True
                 if cpos > clen:
@@ -1481,7 +1580,9 @@ class ExLlamaV2ForkGeneratorAsync:
                     and self._prompt_boundary <= clen
                     and torch.equal(ids_cpu[:, : self._prompt_boundary],
                                     cached[:, : self._prompt_boundary])
-                    and pg.restore_prompt_ring(self._prompt_boundary)):
+                    and (pg.restore_prompt_gdn_row(0, self._prompt_boundary)
+                         if self._hybrid
+                         else pg.restore_prompt_ring(self._prompt_boundary))):
                 # History diverges at/after the original prompt boundary (clients
                 # commonly strip thought channels when re-rendering assistant turns).
                 # The saved SWA ring makes the rewind EXACT -- no recompute; only the
@@ -1508,7 +1609,8 @@ class ExLlamaV2ForkGeneratorAsync:
                 xlogger.info(f"MP MTP prompt cache miss: {why}; full re-prefill")
         partial_scalar = False
         if (not reuse and not restored and not cold_partial
-                and self.offload_enabled and cached is not None):
+                and self.offload_enabled and cached is not None
+                and not self._hybrid):
             # Own-lineage partial prefix (offload tier): the prompt diverges from the
             # cached history but shares a long prefix inside the live ring. Rewind to
             # the divergence point and prefill only the suffix.
@@ -1571,6 +1673,9 @@ class ExLlamaV2ForkGeneratorAsync:
         # job re-sets it during prefill, so clearing here is safe.
         pg.abort_flag.clear()
         time_start = time.perf_counter()
+        # Absolute position the suffix prefill starts at (0 on a fresh cache) --
+        # the built-in drafter appends its own KV there on reuse/restore.
+        _prefill_p0 = pg.cache.current_seq_len
         if dflash:
             # DFlash: the prefill also returns the per-token aux states (the
             # target-layer residual taps) that become the draft KV context.
@@ -1609,7 +1714,7 @@ class ExLlamaV2ForkGeneratorAsync:
             aux_p0 = start if reuse else (restore_pos if restored else 0)
             driver.begin(job.input_ids, logits, state, aux=aux, aux_p0=aux_p0)
         else:
-            driver.begin(job.input_ids, logits, state)
+            driver.begin(job.input_ids, logits, state, prefill_start=_prefill_p0)
 
         gen_ids: List[int] = []
         all_ids: List[int] = []   # every consumed token, incl. suppressed stop tokens
@@ -2007,6 +2112,19 @@ class ExLlamaV2ForkGeneratorAsync:
                 pos = s.cached_pos
             else:
                 continue
+            if self._hybrid:
+                # Recurrent state below the source's live frontier exists only at
+                # its prompt-boundary GDN snapshot. Clone AT that boundary: the new
+                # prompt must share the source's ENTIRE prompt (the shared document
+                # / system-prefix case); the divergent suffix prefills fresh.
+                bnd = s.prompt_boundary
+                if bnd < min_len or bnd > n or bnd > src_ids.shape[-1]:
+                    continue
+                if not torch.equal(ids_cpu[0, :bnd], src_ids[0, :bnd]):
+                    continue
+                if best is None or bnd > best[1]:
+                    best = (i, bnd)
+                continue
             wb = cache.window_begs[i]
             m = min(src_ids.shape[-1], n, pos)
             if m < min_len or m - sw <= wb:
@@ -2157,6 +2275,7 @@ class ExLlamaV2ForkGeneratorAsync:
             start = min(cpos, clen)
             if (prefix_ok and m == clen and n_prompt > start
                     and -(self.mtp_window + 1) <= overshoot <= 8
+                    and (not self._hybrid or overshoot <= 0)
                     and clen >= pg.cache.window_begs[r]):
                 reuse = True
                 if cpos > clen:
@@ -2171,7 +2290,9 @@ class ExLlamaV2ForkGeneratorAsync:
                     and slot.prompt_boundary <= clen
                     and torch.equal(ids_cpu[:, :slot.prompt_boundary],
                                     cached[:, :slot.prompt_boundary])
-                    and pg.restore_prompt_ring_row(r, slot.prompt_boundary)):
+                    and (pg.restore_prompt_gdn_row(r, slot.prompt_boundary)
+                         if self._hybrid
+                         else pg.restore_prompt_ring_row(r, slot.prompt_boundary))):
                 restored = True
                 start = slot.prompt_boundary
                 prefill_ids = ids_cpu[:, slot.prompt_boundary:]
@@ -2215,7 +2336,8 @@ class ExLlamaV2ForkGeneratorAsync:
                 # -> the model reads old K/V ("several replies back"). Fall back to
                 # clone/cold/reset instead.
                 if (match >= min_len and 0 < p and p - sw >= pg.cache.window_begs[r]
-                        and (n_prompt > p or p - 1 >= pg.cache.window_begs[r])):
+                        and (n_prompt > p or p - 1 >= pg.cache.window_begs[r])
+                        and not self._hybrid):
                     p_own = p
             # Candidate 2 -- shared-prefix clone from another HOT slot: concurrent
             # requests commonly share a long system / few-shot / document prefix, and
@@ -2267,13 +2389,20 @@ class ExLlamaV2ForkGeneratorAsync:
                 # rewrite clones p-1 rows; _clone_source guarantees p > src ring
                 # origin, so p-1 stays inside it). Same off-by-one as truncate.
                 start = p if n_prompt > p else p - 1
-                pg.clone_row(i, r, start)
-                prefill_ids = ids_cpu[:, start:]
-                cloned = True
-                xlogger.info(
-                    f"MP MTP prompt cache clone (slot {r} <- slot {i}): reusing {p} "
-                    f"shared-prefix tokens, prefilling {n_prompt - start} new"
-                )
+                if self._hybrid and start != p:
+                    # Exact-match rewrite would clone p-1 rows, but the hybrid GDN
+                    # state exists only at the source's full position -> reset.
+                    pg.mtp_reset_row(r)
+                    start = 0
+                    prefill_ids = ids_cpu
+                else:
+                    pg.clone_row(i, r, start)
+                    prefill_ids = ids_cpu[:, start:]
+                    cloned = True
+                    xlogger.info(
+                        f"MP MTP prompt cache clone (slot {r} <- slot {i}): reusing {p} "
+                        f"shared-prefix tokens, prefilling {n_prompt - start} new"
+                    )
             elif best_p > 0 and cold is not None and best_p == p_cold:
                 rec, match_len, p = cold
                 # Keep the entry hot in the store while the row's old lineage is
@@ -2310,6 +2439,7 @@ class ExLlamaV2ForkGeneratorAsync:
                     if (match_len >= clen and n_prompt >= clen
                             and torch.equal(ids_cpu[:, :clen], rec["ids"][:, :clen])
                             and -(self.mtp_window + 1) <= overshoot <= 8
+                            and (not self._hybrid or overshoot <= 0)
                             and clen >= wb):
                         # strict extension -> reuse (trim uncommitted drafts)
                         start = min(cpos, clen)
@@ -2318,23 +2448,32 @@ class ExLlamaV2ForkGeneratorAsync:
                         reuse = True
                         kind = "cold restore"
                     elif (has_snap and boundary > 0
-                            and pg.restore_prompt_ring_row(r, boundary)):
-                        # Thought-stripped / re-rendered assistant turn: rewind the ring
-                        # to the boundary snapshot, then truncate to the TRUE shared
-                        # prefix (the prompt may diverge a few tokens before the boundary
-                        # at the turn cue). Works even when the final ring shifted past
-                        # the boundary (long chats) -- the snapshot restores that K/V.
+                            and (pg.restore_prompt_gdn_row(r, boundary)
+                                 if self._hybrid
+                                 else pg.restore_prompt_ring_row(r, boundary))):
+                        # Thought-stripped / re-rendered assistant turn: rewind to the
+                        # boundary snapshot, then prefill only the re-rendered tail.
+                        # Hybrid: the GDN snapshot restores the recurrent state AT the
+                        # boundary; the prompt must share the cached prefix up to it
+                        # (no truncation below the snapshot is possible). SWA: truncate
+                        # to the TRUE shared prefix inside the restored ring.
                         wb_now = pg.cache.window_begs[r]
                         target = min(match_len, boundary)
-                        # The restored ring covers [wb_now, boundary]. Generating at
-                        # `target` attends the SWA window [target - sw, target], so the
-                        # ring must cover that whole span -- not just target >= wb_now.
-                        # A thought-stripped re-render diverging well before the boundary
-                        # (target << boundary) leaves [target - sw, wb_now) MISSING from
-                        # the ring -> wrong SWA attention -> degenerate / no-thinking
-                        # replies. Require full window coverage; otherwise reset +
-                        # re-prefill (the missing SWA K/V cannot be reconstructed).
-                        if target - sw >= wb_now:
+                        if self._hybrid:
+                            if target >= boundary:
+                                start = boundary
+                                restored = True
+                                kind = "cold restore + boundary rewind"
+                            else:
+                                pg.mtp_reset_row(r)
+                                start = 0
+                                kind = "cold restore (reset)"
+                        elif target - sw >= wb_now:
+                            # The restored ring covers [wb_now, boundary]. Generating at
+                            # `target` attends the SWA window [target - sw, target], so
+                            # the ring must cover that whole span -- not just target >=
+                            # wb_now. A re-render diverging well before the boundary
+                            # leaves [target - sw, wb_now) MISSING -> reset + re-prefill.
                             if target < boundary:
                                 pg.truncate_row(r, target)
                             start = target
@@ -2344,7 +2483,7 @@ class ExLlamaV2ForkGeneratorAsync:
                             pg.mtp_reset_row(r)
                             start = 0
                             kind = "cold restore (reset)"
-                    elif match_len - sw >= wb:
+                    elif not self._hybrid and match_len - sw >= wb:
                         # No snapshot rewind: truncate to the shared prefix inside the
                         # final live ring. Require the ring to cover the SWA window at
                         # match_len ([match_len - sw, match_len]); otherwise the lower
@@ -2363,12 +2502,17 @@ class ExLlamaV2ForkGeneratorAsync:
                         # Exact-match last-token rewrite: land the row AT start
                         # (prefill appends at seq_lens[r]); below the ring origin
                         # falls back to a full reset. crash.txt CRASH 1 off-by-one.
-                        start -= 1
-                        if start - sw >= pg.cache.window_begs[r]:
-                            pg.truncate_row(r, start)
-                        else:
+                        # Hybrid: the one-token rewind has no staging -> full reset.
+                        if self._hybrid:
                             pg.mtp_reset_row(r)
                             start = 0
+                        else:
+                            start -= 1
+                            if start - sw >= pg.cache.window_begs[r]:
+                                pg.truncate_row(r, start)
+                            else:
+                                pg.mtp_reset_row(r)
+                                start = 0
                     prefill_ids = ids_cpu[:, start:]
                     cold_restored = True
                     self._cold_store.n_restore += 1
@@ -2418,6 +2562,9 @@ class ExLlamaV2ForkGeneratorAsync:
         time_start = time.perf_counter()
         pg.abort_flag.clear()
         self._prefilling_job = job
+        # Absolute position this job's suffix prefill starts at (0 fresh) -- the
+        # built-in drafter appends its own row KV there on reuse/clone/restore.
+        _prefill_p0 = pg.cache.seq_lens[r]
         chunk_size = max(256, pg.config.max_input_len)
         # Decode responsiveness during prefill: a full chunk (e.g. 4096 tok ~ 5 s)
         # between decode rounds starves active generating slots to ~0.5 t/s. When
@@ -2568,7 +2715,8 @@ class ExLlamaV2ForkGeneratorAsync:
         driver.begin_row(r, job.input_ids, logits, state,
                          settings=job.gen_settings, tokenizer=self.tokenizer,
                          seq_ids=st.seq_ids, ban_tokens=ban,
-                         full_states=torch.cat(_full_states, dim=1) if _full_states else None)
+                         full_states=torch.cat(_full_states, dim=1) if _full_states else None,
+                         prefill_start=_prefill_p0)
         slot.active = True
 
     def _batch_decode_round(self, slots, driver):
@@ -2662,7 +2810,7 @@ class ExLlamaV2ForkGeneratorAsync:
         else:
             full = ids_cpu
         slot.cached_ids = full.contiguous()
-        slot.cached_pos = self.tp_group.cache.seq_lens[r]
+        slot.cached_pos = self._hybrid_trim_overshoot(r, full.shape[-1])
         slot.cache_valid = True
         slot.last_used = time.monotonic()
         slot.active = False

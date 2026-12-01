@@ -328,7 +328,10 @@ class ModelConfig(BaseConfigModel):
             "re-prefilling the whole context. RAM usage is capped by\n"
             "prompt_cache_ram_limit_mb; the coldest entries are evicted first when the\n"
             "cap is reached. DFlash drafting is not supported (the option is ignored).\n"
-            "EXPERIMENTAL."
+            "Built-in Qwen3.5/Qwen3.8 MTP is supported (the drafter's own KV travels\n"
+            "with the lineage). Hybrid GDN lineages restore only at their full\n"
+            "committed position (recurrent state cannot be truncated); divergent\n"
+            "prompts re-prefill. EXPERIMENTAL."
         ),
     )
     prompt_cache_ram_limit_mb: Optional[int] = Field(
@@ -546,6 +549,15 @@ class ModelConfig(BaseConfigModel):
             "PENDING long prompts and the reprocess penalty applies."
         ),
     )
+    prompt_preempt: Optional[bool] = Field(
+        None,
+        description=(
+            "Alias for priority_preempt (mid-prefill preemption). When set,\n"
+            "takes precedence over priority_preempt; when unset, priority_preempt\n"
+            "applies. Same behavior and requirements (priority_queue on,\n"
+            "max_batch_size > 1)."
+        ),
+    )
 
     _metadata: Metadata = PrivateAttr(Metadata())
     model_config = ConfigDict(protected_namespaces=())
@@ -638,7 +650,9 @@ class DraftModelConfig(BaseConfigModel):
             "to the full head if the subset misses too often. The column set follows\n"
             "token frequencies seen in prompts and generations, saved per model under\n"
             "~/.cache/exllamav2-fork/token_stats. Try 16384. ReadyArt exllamav2 fork\n"
-            "MP paths only (single-sequence); ignored by the multi-batch scheduler."
+            "MP paths only. The assistant/DFlash drafters use it single-sequence\n"
+            "(ignored by their multi-batch scheduler); the built-in Qwen3.5/Qwen3.8\n"
+            "MTP drafter supports it in both single-sequence and multi-batch."
         ),
     )
     ngram_match_min: Optional[int] = Field(
@@ -678,7 +692,8 @@ class DraftModelConfig(BaseConfigModel):
             "bandwidth (the m=1 GEMV floor). Draft tokens shift slightly (quantization\n"
             "error) -- speculative acceptance keeps the OUTPUT distribution exact;\n"
             "only the acceptance rate can move. fp16 weights are kept for the sparse\n"
-            "head rebuild + fallback."
+            "head rebuild + fallback. Applies to the assistant AND the built-in\n"
+            "Qwen3.5/Qwen3.8 MTP drafters (prefill passes with >8 rows stay fp16)."
         ),
     )
     mtp_int8_kv: Optional[bool] = Field(
@@ -689,7 +704,9 @@ class DraftModelConfig(BaseConfigModel):
             "K/V shadow gets an INT8 copy (per-(token,head) scales) read by the int8\n"
             "flash-decode kernel -- halves the long-context cross-attention KV read.\n"
             "SWA rings stay fp16. Adds ~50% of the full-layer shadow VRAM on the draft\n"
-            "device. Independent of the target's kv_cache_int8."
+            "device. Independent of the target's kv_cache_int8. For the built-in\n"
+            "Qwen3.5/Qwen3.8 MTP drafter the same flag quantizes its OWN draft KV\n"
+            "(T=1 draft steps read INT8; multi-token prefill/commit stays fp16)."
         ),
     )
 
