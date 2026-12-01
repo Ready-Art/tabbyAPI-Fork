@@ -46,6 +46,25 @@ def setup():
     return router
 
 
+def _reserve_capacity(request: Request, n_jobs: int):
+    """Admission gate for the fork TP/MTP generator: when every batch slot is
+    busy (or reserved), answer 429 + Retry-After immediately instead of queueing
+    the request behind a full batch. Returns the generator when a reservation
+    was taken; the caller releases it if the request fails before enqueueing.
+    Non-fork backends are unaffected (no try_reserve -> no gate)."""
+
+    fork_gen = getattr(model.container, "generator", None)
+    if fork_gen is None or not hasattr(fork_gen, "try_reserve"):
+        return None
+    if not fork_gen.try_reserve(request.state.id, n_jobs):
+        raise HTTPException(
+            status_code=429,
+            detail="Server batch capacity is full. Retry after the delay given in Retry-After.",
+            headers={"Retry-After": str(fork_gen.retry_after_seconds())},
+        )
+    return fork_gen
+
+
 # Completions endpoint
 @router.post(
     "/v1/completions",
@@ -72,15 +91,18 @@ async def completion_request(request: Request, data: CompletionRequest) -> Compl
     # Prepare raw prompt (will be str or list[str])
     prompt = data.prompt
 
-    # Set an empty JSON schema if the request wants a JSON response
-    if data.response_format.type == "json":
-        data.json_schema = {"type": "object"}
-
-    # Also accept specific schema from response_format
-    if data.response_format.type == "json_schema":
-        data.json_schema = data.response_format.json_schema
+    n_jobs = data.n * (len(prompt) if isinstance(prompt, list) else 1)
+    fork_gen = _reserve_capacity(request, n_jobs)
 
     try:
+        # Set an empty JSON schema if the request wants a JSON response
+        if data.response_format.type == "json":
+            data.json_schema = {"type": "object"}
+
+        # Also accept specific schema from response_format
+        if data.response_format.type == "json_schema":
+            data.json_schema = data.response_format.json_schema
+
         disconnect_handler = DisconnectHandler(request, "/v1/completions")
         await disconnect_handler.poll()
 
@@ -97,7 +119,16 @@ async def completion_request(request: Request, data: CompletionRequest) -> Compl
             return response
 
     except (CancelledError, InvalidStateError) as ex:
+        if fork_gen is not None:
+            fork_gen.release_reservation(request.state.id)
         raise HTTPException(422, "/v1/completions request cancelled by user.") from ex
+
+    except BaseException:
+        # Failed before the job enqueued (template/context/auth): free the
+        # reservation. After enqueue it was already consumed -> no-op.
+        if fork_gen is not None:
+            fork_gen.release_reservation(request.state.id)
+        raise
 
 
 # Chat completions endpoint
@@ -125,24 +156,26 @@ async def chat_completion_request(
     model_path = model.container.model_dir
     load_lock.release()
 
-    # Prepare raw prompt
-    if model.container.prompt_template is None:
-        error_message = handle_request_error(
-            "Chat completions are disabled because a prompt template is not set.",
-            exc_info=False,
-        ).error.message
-        raise HTTPException(422, error_message)
-    prompt, mm_embeddings = await apply_chat_template(data)
-
-    # Set an empty JSON schema if the request wants a JSON response
-    if data.response_format.type == "json":
-        data.json_schema = {"type": "object"}
-
-    # Also accept specific schema from response_format
-    if data.response_format.type == "json_schema":
-        data.json_schema = data.response_format.json_schema
+    fork_gen = _reserve_capacity(request, data.n)
 
     try:
+        # Prepare raw prompt
+        if model.container.prompt_template is None:
+            error_message = handle_request_error(
+                "Chat completions are disabled because a prompt template is not set.",
+                exc_info=False,
+            ).error.message
+            raise HTTPException(422, error_message)
+        prompt, mm_embeddings = await apply_chat_template(data)
+
+        # Set an empty JSON schema if the request wants a JSON response
+        if data.response_format.type == "json":
+            data.json_schema = {"type": "object"}
+
+        # Also accept specific schema from response_format
+        if data.response_format.type == "json_schema":
+            data.json_schema = data.response_format.json_schema
+
         disconnect_handler = DisconnectHandler(request, "/v1/chat/completions")
         await disconnect_handler.poll()
 
@@ -161,7 +194,16 @@ async def chat_completion_request(
             return response
 
     except (CancelledError, InvalidStateError) as ex:
+        if fork_gen is not None:
+            fork_gen.release_reservation(request.state.id)
         raise HTTPException(422, "/v1/chat/completions request cancelled by user.") from ex
+
+    except BaseException:
+        # Failed before the job enqueued (template/context/auth): free the
+        # reservation. After enqueue it was already consumed -> no-op.
+        if fork_gen is not None:
+            fork_gen.release_reservation(request.state.id)
+        raise
 
 
 # Embeddings endpoint

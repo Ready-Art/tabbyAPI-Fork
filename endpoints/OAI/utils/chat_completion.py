@@ -549,6 +549,11 @@ async def _chat_stream_collector(
             return generation
 
     except Exception as e:
+        # Failed before the job enqueued -> free its admission reservation
+        # (after enqueue it was already consumed -> no-op).
+        fork_gen = getattr(mc, "generator", None)
+        if fork_gen is not None and hasattr(fork_gen, "release_reservation"):
+            fork_gen.release_reservation(str(request_id).rsplit("-", 1)[0])
         if gen_queue:
             await gen_queue.put(e)
         else:
@@ -655,10 +660,13 @@ async def stream_generate_chat_completion(
 
     except ContextLengthExceededError as exc:
         yield get_context_length_generator_error(str(exc))
+        # Every SSE stream terminates with data: [DONE], error streams included.
+        yield "[DONE]"
 
     except Exception as e:
         xlogger.error("Error during chat completion", str(e), details=f"\n{str(e)}")
         yield get_generator_error("Chat completion aborted. Please check the server console.")
+        yield "[DONE]"
 
     finally:
         await disconnect_handler.cleanup()

@@ -27,6 +27,7 @@ extension of the slot's own lineage -- slots never share K/V).
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import threading
 import time
@@ -866,6 +867,13 @@ class ExLlamaV2ForkGeneratorAsync:
         self._loop = asyncio.get_running_loop()
         self._queue: asyncio.Queue = asyncio.Queue()
         self._prefilling_job = None
+        # Admission reservations (HTTP 429 gate): request_id -> (deadline, count).
+        # Bridges the endpoint's capacity check and the job's enqueue; consumed in
+        # enqueue(), TTL-reaped if the request dies before enqueueing. Event-loop
+        # thread only. _scalar_progress = (new_tokens, max_new_tokens, gen_start)
+        # for the Retry-After estimate on the single-job path.
+        self._admission_reservations = {}
+        self._scalar_progress = None
         if self.max_batch > 1:
             import queue as _thread_queue
             self._bq = _thread_queue.Queue()
@@ -907,10 +915,85 @@ class ExLlamaV2ForkGeneratorAsync:
         return getattr(self, "_lora_ids", {}).get(name, 0)
 
     def enqueue(self, job: "ExLlamaV2ForkJobAsync"):
+        # Consume the request's admission reservation (n>1 requests reserve one
+        # slot per choice; identifiers are "<request_id>-<idx>" there).
+        if job.identifier is not None:
+            base = str(job.identifier).rsplit("-", 1)[0]
+            rec = self._admission_reservations.get(base)
+            if rec is not None:
+                if rec[1] <= 1:
+                    self._admission_reservations.pop(base, None)
+                else:
+                    self._admission_reservations[base] = (rec[0], rec[1] - 1)
         if self.max_batch > 1:
             self._bq.put_nowait(job)
         else:
             self._queue.put_nowait(job)
+
+    # ---- admission control: 429 + Retry-After when the batch is full ----
+
+    def _purge_reservations(self):
+        now = time.monotonic()
+        self._admission_reservations = {
+            k: v for k, v in self._admission_reservations.items() if v[0] > now
+        }
+
+    def _busy_count(self):
+        if self.max_batch > 1:
+            busy = sum(1 for s in self._batch_slots
+                       if s.active or s.job is not None)
+            busy += self._bq.qsize()
+        else:
+            job = self._current_job
+            # _finished is set BEFORE the eos result is queued: a client that
+            # sends its next turn right after [DONE] must not see a busy slot
+            # while the worker thread is still recording cache state.
+            busy = (1 if job is not None
+                    and not getattr(job, "_finished", False) else 0)
+            busy += self._queue.qsize()
+        return busy
+
+    def try_reserve(self, request_id, count: int = 1) -> bool:
+        """Reserve capacity before generation starts. False when the batch is
+        full -- the endpoint answers 429 + Retry-After immediately instead of
+        queueing the request behind a full batch."""
+        self._purge_reservations()
+        if self._closed:
+            return False
+        pending = sum(v[1] for v in self._admission_reservations.values())
+        if self._busy_count() + pending + count > self.max_batch:
+            return False
+        self._admission_reservations[request_id] = (time.monotonic() + 30.0, count)
+        return True
+
+    def release_reservation(self, request_id):
+        self._admission_reservations.pop(request_id, None)
+
+    def retry_after_seconds(self) -> int:
+        """Estimate when the first slot frees: soonest remaining generation among
+        busy rows at its observed rate; 10 s when nothing is measurable yet."""
+        best = None
+        now = time.perf_counter()
+        if self.max_batch > 1:
+            for s in self._batch_slots:
+                st, job = s.state, s.job
+                if not s.active or st is None or job is None:
+                    continue
+                remaining = max(0, job.max_new_tokens - st.new_tokens)
+                elapsed = now - st.time_gen_start
+                if st.new_tokens >= 8 and elapsed > 0.25:
+                    est = remaining / (st.new_tokens / elapsed)
+                    best = est if best is None else min(best, est)
+        prog = self._scalar_progress
+        if prog is not None:
+            n, cap, t0 = prog
+            elapsed = now - t0
+            if n >= 8 and elapsed > 0.25:
+                est = max(0, cap - n) / (n / elapsed)
+                best = est if best is None else min(best, est)
+        if best is None:
+            return 10
+        return max(1, min(300, math.ceil(best)))
 
     async def _run(self):
         while True:
@@ -939,6 +1022,7 @@ class ExLlamaV2ForkGeneratorAsync:
         if self._closed:
             return
         self._closed = True
+        self._admission_reservations.clear()
 
         # Abort the running job, cancel anything still queued
         job = getattr(self, "_current_job", None)
@@ -1114,6 +1198,7 @@ class ExLlamaV2ForkGeneratorAsync:
                 self._run_job_streaming(job)
         finally:
             self._current_job = None
+            self._scalar_progress = None
 
     def _mp_mtp_eligible(self, job) -> bool:
         # BUG 104: MP MTP now supports sampling (exact-resync from the target's verified
@@ -1165,6 +1250,10 @@ class ExLlamaV2ForkGeneratorAsync:
             self._cache_valid = False
             self.tp_group.set_row_lora(0, getattr(job, "lora_id", 0))
             self._cached_lora = getattr(job, "lora_id", 0)
+            depth = self.tp_group.cache.max_seq_len
+            cap = max(0, depth - job.input_ids.shape[-1] - 1)
+            if job.max_new_tokens > cap:
+                job.max_new_tokens = cap
         else:
             self._fresh_cache(g.cache)
 
@@ -1206,6 +1295,8 @@ class ExLlamaV2ForkGeneratorAsync:
             chunk_ids = r["chunk_token_ids"]
             n = chunk_ids.shape[-1] if chunk_ids is not None else 0
             new_tokens += n
+            if row is None:
+                self._scalar_progress = (new_tokens, job.max_new_tokens, time_gen_start)
             full_text += chunk
 
             result = {
@@ -1741,6 +1832,20 @@ class ExLlamaV2ForkGeneratorAsync:
             self._finish(job, "abort", 0, "", time_start, time_prefill, time_start)
             return
 
+        # Bound generation by cache depth (same cap as the batch admission path):
+        # a verify round writes W extra rows past the current position, so an
+        # uncapped client max_tokens larger than the remaining depth would push
+        # current_seq_len past max_seq_len and desync the incremental gather.
+        depth = pg.cache.max_seq_len
+        cap = max(0, depth - n_prompt - self.mtp_window)
+        if job.max_new_tokens > cap:
+            xlogger.info(
+                f"MP MTP: capping max_new_tokens {job.max_new_tokens} -> {cap} "
+                f"(cache depth {depth}, prompt {n_prompt}, verify headroom "
+                f"{self.mtp_window})"
+            )
+            job.max_new_tokens = cap
+
         # Save every rank's SWA ring at THIS prompt's end -- on every path (fresh,
         # extension, restore). A client that re-renders generated history (e.g.
         # strips thought channels) always diverges at the PREVIOUS prompt's end
@@ -1792,6 +1897,7 @@ class ExLlamaV2ForkGeneratorAsync:
             tok = int(driver.step(settings, self.tokenizer, seq_ids, ban_tokens=ban))
             all_ids.append(tok)
             new_tokens += 1
+            self._scalar_progress = (new_tokens, job.max_new_tokens, time_gen_start)
             if new_tokens % 256 == 0:
                 self._vram_watch(f"scalar {new_tokens} tok")
             seq_ids = torch.cat([seq_ids, torch.tensor([[tok]], dtype=torch.long)], dim=-1)
@@ -2008,6 +2114,9 @@ class ExLlamaV2ForkGeneratorAsync:
                     if j.cancelled:
                         continue
                     r = next(i for i, s in enumerate(slots) if not s.active)
+                    # Mark the row occupied so the admission gate (_busy_count)
+                    # sees the plain solo run as a busy slot.
+                    slots[r].job = j
                     g = ExLlamaV2StreamingGenerator(
                         _MPModelAdapterRow(pg, r), _MPCacheProxyRow(pg, r),
                         self.tokenizer,
@@ -2016,6 +2125,8 @@ class ExLlamaV2ForkGeneratorAsync:
                         self._run_job_streaming(j, streaming=g, row=r)
                     except Exception as e:
                         self._put(j, e)
+                    finally:
+                        slots[r].job = None
                 continue
 
             for j in [j for j in pending if j._fork_eligible and not self._pq_held(j)]:
@@ -2906,6 +3017,8 @@ class ExLlamaV2ForkGeneratorAsync:
         extra_ids: Optional[torch.Tensor] = None,
         cached_tokens: int = 0,
     ):
+        # Capacity frees the moment the eos result is queued (see _busy_count).
+        job._finished = True
         result = {
             "stage": "streaming",
             "identifier": job.identifier,

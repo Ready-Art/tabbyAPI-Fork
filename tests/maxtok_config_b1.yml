@@ -1,0 +1,50 @@
+# Test copy of the user's exact westfox35 config.yml (2026-12-01) for
+# tests/test_max_tokens_sse.py b1. Deviations (test-harness only):
+#   - network.disable_auth: true (probe sends no API key)
+#   - lora.lora_dir typo corrected: /home/westox35 -> /home/westfox35
+# Everything else is byte-identical to the user's config.
+network:
+  host: 127.0.0.1
+  port: 5000
+  disable_auth: true
+
+memory:
+  cuda_malloc_async: true
+
+logging:
+  log_file: logs/server.log
+
+model:
+  model_dir: /home/westfox35/exl2work/models
+  model_name: Gemma-4-31B-IT-EXL25-6U-HAD-AWQ-HB16
+  backend: exllamav2
+  max_seq_len: 65536
+  cache_size: 262144
+  chunk_size: 2048
+  tensor_parallel: true
+  tensor_parallel_backend: mp
+  gpu_split: [17, 22, 22, 22]
+  tp_graphs: true
+  reasoning: true
+  tool_format: gemma4
+  max_batch_size: 1
+  prompt_cache_offload: true
+  prompt_cache_ram_limit_mb: 92160
+  priority_queue: true
+  prompt_preempt: true
+  kv_cache_int8: true
+draft_model:
+  draft_model_dir: /home/westfox35/exl2work/models
+  draft_mode: mtp
+  draft_model_name: gemma-4-31B-it-assistant
+  draft_num_tokens: 3
+  draft_device: 0
+  sparse_draft_head: 16384
+  mtp_draft_graph: true
+  mtp_int8_weights: true
+  mtp_int8_kv: false
+lora:
+  lora_dir: /home/westfox35/exl2work/lora
+  loras:
+    - name: Vesper-31B-Nocturne
+      scaling: 1.0
