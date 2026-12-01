@@ -2433,6 +2433,10 @@ class ExLlamaV2ForkGeneratorAsync:
         pos = 0
         logits = state = None
         aborted = False
+        # Built-in MTP keeps its own draft KV: capture the target's per-position
+        # states over the prompt to prefill the drafter's row at begin_row.
+        _builtin = hasattr(driver.drafter, "prefill_target_row")
+        _full_states = []
         if n > chunk_size:
             xlogger.info(
                 f"MP batch prefill slot {r}: {n} tokens in {chunk_size}-token chunks "
@@ -2455,7 +2459,12 @@ class ExLlamaV2ForkGeneratorAsync:
                 if interleave > 0 and any(s.active for s in slots):
                     step = max(256, min(chunk_size, interleave))
                 end = min(pos + step, n)
-                if end == n:
+                if _builtin:
+                    lg, rs = pg.forward_row_states(r, prefill_ids[:, pos:end])
+                    _full_states.append(rs)
+                    if end == n:
+                        logits, state = lg, rs[:, -1:, :]
+                elif end == n:
                     logits, state = pg.forward_state_row(
                         r, prefill_ids[:, pos:end], last_id_only=True)
                 else:
@@ -2558,7 +2567,8 @@ class ExLlamaV2ForkGeneratorAsync:
         ban = list(st.stop_tokens) if job.min_new_tokens > 0 else None
         driver.begin_row(r, job.input_ids, logits, state,
                          settings=job.gen_settings, tokenizer=self.tokenizer,
-                         seq_ids=st.seq_ids, ban_tokens=ban)
+                         seq_ids=st.seq_ids, ban_tokens=ban,
+                         full_states=torch.cat(_full_states, dim=1) if _full_states else None)
         slot.active = True
 
     def _batch_decode_round(self, slots, driver):

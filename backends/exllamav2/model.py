@@ -265,6 +265,7 @@ class ExllamaV2Container(BaseModelContainer):
         if self.use_mtp and not draft_model_name and \
                 getattr(self.config.arch.lm, "builtin_mtp", False):
             self.use_builtin_mtp = True
+            self._draft_window_cfg = draft_args.get("draft_num_tokens")
             xlogger.info(
                 "Using the model's built-in MTP drafter (experimental, greedy decoding only)."
             )
@@ -581,11 +582,14 @@ class ExllamaV2Container(BaseModelContainer):
                     xlogger.info("Fork TP/MTP mode: limiting max_batch_size to 1.")
                 self.max_batch_size = 1
 
-        # Built-in MTP drafters are single-sequence (own draft KV, no per-row
-        # shadow): force max_batch_size 1 BEFORE the process group is created.
+        # Built-in MTP: Qwen3.5/Qwen3.8 (GDN) on MP now supports per-row draft KV +
+        # per-row GDN staging/rewind, so keep the user's max_batch_size. Flash-Next
+        # (hyper-connections/PLE) and non-MP paths stay single-sequence.
         if self.use_builtin_mtp and self.max_batch_size != 1:
-            xlogger.info("Built-in MTP: limiting max_batch_size to 1.")
-            self.max_batch_size = 1
+            _hc = getattr(self.config.arch.lm, "hc_residual", False)
+            if _hc or getattr(self, "tp_backend", None) != "mp":
+                xlogger.info("Built-in MTP: limiting max_batch_size to 1.")
+                self.max_batch_size = 1
 
         # Prompt-cache RAM offload (opt-in, EXPERIMENTAL): idle lineages tier to
         # host RAM under a byte cap instead of being discarded when a cache row
@@ -1157,6 +1161,9 @@ class ExllamaV2Container(BaseModelContainer):
             # the drafter runs on the master rank behind BuiltinMTPMPAdapter; the
             # target's GDN/PLE verify state is staged and restored by the
             # distributed rewind. Single-process TP is not implemented yet.
+            # Window from config (the assistant branch above doesn't run for built-in);
+            # W=3 is the proven throughput sweet spot.
+            self.mtp_window = unwrap(getattr(self, "_draft_window_cfg", None), 3)
             _hc = getattr(self.config.arch.lm, "hc_residual", False)
             _cls = Qwen4ExpMTPDrafter if _hc else Qwen35MTPDrafter
             if self.use_tp and self.tp_group is None:
@@ -1174,19 +1181,17 @@ class ExllamaV2Container(BaseModelContainer):
                 self.mtp_drafter = None
             else:
                 try:
-                    _drafter = _cls(
-                        self.model,
+                    _dkw = dict(
                         device=self.draft_device,
                         num_draft_tokens=self.mtp_window,
                         max_seq_len=self.config.max_seq_len,
                     )
+                    if not _hc:
+                        _dkw["max_batch"] = self.max_batch_size or 1
+                    _drafter = _cls(self.model, **_dkw)
                     if self.tp_group is not None:
                         self.mtp_drafter = BuiltinMTPMPAdapter(_drafter, self.tp_group)
                         self.tp_group.enable_mtp(self.mtp_drafter, num_draft_tokens=self.mtp_window)
-                        # The built-in drafter is single-sequence.
-                        if self.max_batch_size is None or self.max_batch_size > 1:
-                            xlogger.info("Built-in MTP on MP: limiting max_batch_size to 1.")
-                        self.max_batch_size = 1
                         xlogger.info(
                             f"Built-in MTP drafter ready on MP (window {self.mtp_window}, "
                             f"{'Qwen4-Exp' if _hc else 'Qwen3.5'} chain)."
