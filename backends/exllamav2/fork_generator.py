@@ -1745,6 +1745,12 @@ class ExLlamaV2ForkGeneratorAsync:
                     diff = (ids_cpu[0, :m] != cached[0, :m]).nonzero()
                     at = int(diff[0]) if diff.numel() else m
                     why = f"history diverges at token {at} (re-rendered/edited prompt?)"
+                    if os.environ.get("EXL2_PROMPT_CACHE_DEBUG", "0") == "1":
+                        a0 = max(0, at - 8)
+                        xlogger.info(
+                            f"[pcache] diverge@{at} "
+                            f"cached={self.tokenizer.decode(cached[:, a0:at + 16], decode_special_tokens=True)[0]!r} "
+                            f"incoming={self.tokenizer.decode(ids_cpu[:, a0:at + 16], decode_special_tokens=True)[0]!r}")
                 xlogger.info(f"MP MTP prompt cache miss: {why}; full re-prefill")
         partial_scalar = False
         if (not reuse and not restored and not cold_partial
@@ -2488,6 +2494,12 @@ class ExLlamaV2ForkGeneratorAsync:
                     diff = (ids_cpu[0, :m] != cached[0, :m]).nonzero()
                     at = int(diff[0]) if diff.numel() else m
                     why = f"history diverges at token {at} (re-rendered/edited prompt?)"
+                    if os.environ.get("EXL2_PROMPT_CACHE_DEBUG", "0") == "1":
+                        a0 = max(0, at - 8)
+                        xlogger.info(
+                            f"[pcache] diverge@{at} "
+                            f"cached={self.tokenizer.decode(cached[:, a0:at + 16], decode_special_tokens=True)[0]!r} "
+                            f"incoming={self.tokenizer.decode(ids_cpu[:, a0:at + 16], decode_special_tokens=True)[0]!r}")
                 xlogger.info(f"MP MTP prompt cache miss (slot {r}): {why}")
         partial = False
         cloned = False
