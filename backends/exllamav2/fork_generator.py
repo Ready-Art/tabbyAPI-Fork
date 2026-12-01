@@ -867,6 +867,9 @@ class ExLlamaV2ForkGeneratorAsync:
         self._loop = asyncio.get_running_loop()
         self._queue: asyncio.Queue = asyncio.Queue()
         self._prefilling_job = None
+        # Scalar-path busy slot read by _busy_count() on the FIRST admission check,
+        # before any job has run (_run_job sets it). Must exist from construction.
+        self._current_job = None
         # Admission reservations (HTTP 429 gate): request_id -> (deadline, count).
         # Bridges the endpoint's capacity check and the job's enqueue; consumed in
         # enqueue(), TTL-reaped if the request dies before enqueueing. Event-loop
