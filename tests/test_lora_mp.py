@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 KEY = sys.argv[1]
 PORT = sys.argv[2] if len(sys.argv) > 2 else "5000"
+LORA2 = sys.argv[3] if len(sys.argv) > 3 else None
 BASE = f"http://127.0.0.1:{PORT}"
 BASE_MODEL = "Gemma-4-31B-IT-EXL25-6U-HAD-AWQ-HB16"
 LORA_MODEL = "Vesper-31B-Nocturne"
@@ -65,12 +66,22 @@ def main():
     print(f"[{'PASS' if good else 'FAIL'}] LoRA-routed coherent")
     ok &= good
 
-    # Mixed B=4: two base + two LoRA rows concurrently. Base rows must match solo.
+    if LORA2:
+        good = LORA2 in models
+        print(f"[{'PASS' if good else 'FAIL'}] second adapter listed in /v1/models")
+        ok &= good
+        out2 = chat(LORA2, prompt)
+        print("lora2 solo:", out2[:160].replace("\n", " "))
+        good = len(out2.strip()) > 20
+        print(f"[{'PASS' if good else 'FAIL'}] second adapter coherent")
+        ok &= good
+
+    # Mixed B=4: base + adapter rows concurrently. Base rows must match solo.
     prompts = [
         (BASE_MODEL, [{"role": "user", "content": "Explain what a rainbow is in two sentences."}]),
         (LORA_MODEL, [{"role": "user", "content": "Write a haiku about the sea."}]),
         (BASE_MODEL, [{"role": "user", "content": "What is the capital of France? Answer in one sentence."}]),
-        (LORA_MODEL, [{"role": "user", "content": "Describe a stormy night in two sentences."}]),
+        (LORA2 or LORA_MODEL, [{"role": "user", "content": "Describe a stormy night in two sentences."}]),
     ]
     with ThreadPoolExecutor(max_workers=4) as ex:
         outs = list(ex.map(lambda a: chat(a[0], a[1]), prompts))
