@@ -672,9 +672,9 @@ class DraftModelConfig(BaseConfigModel):
         ge=0,
     )
     mtp_draft_graph: Optional[bool] = Field(
-        False,
+        True,
         description=(
-            "Capture the whole MTP draft window into one CUDA graph (default: False).\n"
+            "Capture the whole MTP draft window into one CUDA graph (default: True).\n"
             "ExllamaV2 ReadyArt fork only. Sets EXL2_MTP_DRAFT_GRAPH.\n"
             "FlashInfer paged-decode attention + a GPU-resident embedding table\n"
             "(+2.7 GB on the draft device); draft steps chain on-device with no\n"
@@ -710,7 +710,7 @@ class DraftModelConfig(BaseConfigModel):
         ),
     )
     mtp_tp: Optional[bool] = Field(
-        False,
+        True,
         description=(
             "Distribute the MTP drafter's full vocab head across the tensor-parallel\n"
             "ranks (default: False). Sets EXL2_MTP_TP. ExllamaV2 ReadyArt fork only,\n"
