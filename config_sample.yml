@@ -281,6 +281,15 @@ draft_model:
   # graphed path is bandwidth-bound at long context.
   mtp_draft_graph: false
 
+  # Distribute the MTP drafter's full vocab head across the TP ranks (default: false).
+  # ExllamaV2 ReadyArt fork only, MP backend. Sets EXL2_MTP_TP.
+  # Shards the head over the ranks' vocab ranges instead of keeping a full copy on
+  # the master GPU; the rare full-head uses (sparse probe/rebuild/fallback) fan out
+  # via the worker collective. The hot draft path keeps the sparse subset on the
+  # master, so generation speed is unchanged. Reclaims master head VRAM (~3.6 GB
+  # Qwen3.8 built-in, ~0.8 GB Gemma-4 assistant). Disables the drafter CUDA graph.
+  mtp_tp: false
+
 # Options for Sampling
 sampling:
   # Select a sampler override preset (default: None).

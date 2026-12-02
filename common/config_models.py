@@ -709,6 +709,21 @@ class DraftModelConfig(BaseConfigModel):
             "(T=1 draft steps read INT8; multi-token prefill/commit stays fp16)."
         ),
     )
+    mtp_tp: Optional[bool] = Field(
+        False,
+        description=(
+            "Distribute the MTP drafter's full vocab head across the tensor-parallel\n"
+            "ranks (default: False). Sets EXL2_MTP_TP. ExllamaV2 ReadyArt fork only,\n"
+            "MP backend. Instead of keeping a full lm_head copy on the master GPU, the\n"
+            "head is sharded over the ranks' vocab ranges and the rare full-head uses\n"
+            "(sparse-head probe / rebuild / full-head fallback) fan out via the worker\n"
+            "collective. The hot draft path keeps the sparse subset on the master, so\n"
+            "generation speed is unchanged. Reclaims the full-head VRAM on the master\n"
+            "(~3.6 GB Qwen3.8 built-in; ~0.8 GB Gemma-4 assistant). Requires\n"
+            "tensor_parallel + mp. The drafter CUDA graph is disabled while this is on\n"
+            "(it cannot bake the fan-out collective); eager drafting is used."
+        ),
+    )
 
 
 class SamplingConfig(BaseConfigModel):
