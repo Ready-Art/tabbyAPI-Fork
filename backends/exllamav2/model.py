@@ -1208,6 +1208,13 @@ class ExllamaV2Container(BaseModelContainer):
                     if not _hc:
                         _dkw["max_batch"] = self.max_batch_size or 1
                         _dkw["sparse_head_columns"] = getattr(self, "_sparse_head_cfg", 0)
+                    if os.environ.get("EXL2_VRAM_TRACE", "1") != "0":
+                        _mb = lambda n: n / 1024 ** 2
+                        _per = " ".join(f"dev{i}={_mb(torch.cuda.memory_allocated(i)):.0f}"
+                                        for i in range(torch.cuda.device_count()))
+                        print(f"[vram] pre-drafter master torch alloc MiB: {_per} "
+                              f"(reserved dev0={_mb(torch.cuda.memory_reserved(0)):.0f})",
+                              flush=True)
                     _drafter = _cls(self.model, **_dkw)
                     if self.tp_group is not None:
                         self.mtp_drafter = BuiltinMTPMPAdapter(_drafter, self.tp_group)
@@ -1222,6 +1229,31 @@ class ExllamaV2Container(BaseModelContainer):
                     self.config.max_output_len = max(16, self.mtp_window + 1)
                 except Exception as ex:
                     xlogger.warning(f"Failed to initialize built-in MTP drafter ({ex}). Disabling.")
+                    if os.environ.get("EXL2_VRAM_TRACE", "1") != "0":
+                        _mb = lambda n: n / 1024 ** 2
+                        _per = " ".join(f"dev{i}={_mb(torch.cuda.memory_allocated(i)):.0f}"
+                                        for i in range(torch.cuda.device_count()))
+                        print(f"[vram] drafter-init FAILED; master torch alloc MiB: {_per} "
+                              f"(reserved dev0={_mb(torch.cuda.memory_reserved(0)):.0f})",
+                              flush=True)
+                        if os.environ.get("EXL2_VRAM_CENSUS", "0") == "1":
+                            groups = {}
+                            for obj in gc.get_objects():
+                                try:
+                                    if torch.is_tensor(obj) and obj.is_cuda \
+                                            and obj.device.index == (self.draft_device or 0):
+                                        key = (str(obj.dtype), tuple(obj.shape))
+                                        g = groups.setdefault(key, [0, 0])
+                                        g[0] += 1
+                                        g[1] += obj.numel() * obj.element_size()
+                                except Exception:
+                                    pass
+                            top = sorted(groups.items(), key=lambda kv: -kv[1][1])[:30]
+                            print("[vram] drafter-device live-tensor census (top 30 by bytes):",
+                                  flush=True)
+                            for (dt, shp), (n, b) in top:
+                                print(f"  {dt:>14} {str(shp):>34} x{n:<4} {_mb(b):9.1f} MiB",
+                                      flush=True)
                     self.mtp_drafter = None
                     self.use_mtp = False
                     self.use_builtin_mtp = False
