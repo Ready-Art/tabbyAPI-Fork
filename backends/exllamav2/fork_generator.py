@@ -2120,7 +2120,10 @@ class ExLlamaV2ForkGeneratorAsync:
                     f"snap_seq={pg._ring_backup_seq} (match={pg._ring_backup_seq == self._prompt_boundary}) "
                     f"-> fell back to {_br}"
                 )
-        driver = MTPMPDriver(pg, self.mtp_drafter, window=self.mtp_window)
+        _d = getattr(self.mtp_drafter, "drafter", self.mtp_drafter)
+        _eagle = type(_d).__name__ == "EagleMistralDrafter"
+        driver = MTPMPDriver(pg, self.mtp_drafter, window=self.mtp_window,
+                             heal=not _eagle)
         dflash = getattr(self.mtp_drafter, "is_dflash", False)
 
         # Clear the GLOBAL MP prefill abort flag before EVERY prefill (all paths).
@@ -2363,7 +2366,15 @@ class ExLlamaV2ForkGeneratorAsync:
         from exllamav2.mtp_mp import MTPMPBatchDriver
 
         pg = self.tp_group
-        driver = MTPMPBatchDriver(pg, self.mtp_drafter, window=self.mtp_window)
+        # EAGLE seeds its draft from the PREFILL outputs (forward_row_states), which
+        # also feed its own-KV prefill -- the decode-shaped heal recommit
+        # (forward_state_row) produced a seed inconsistent with that KV (bonus/state
+        # position mismatch -> garbage drafts). Skip heal for EAGLE so the seed and
+        # the prefilled draft KV come from the same prefill forward.
+        _d = getattr(self.mtp_drafter, "drafter", self.mtp_drafter)
+        _eagle = type(_d).__name__ == "EagleMistralDrafter"
+        driver = MTPMPBatchDriver(pg, self.mtp_drafter, window=self.mtp_window,
+                                  heal=not _eagle)
         slots = self._batch_slots
         pending = []
         shutdown = False
