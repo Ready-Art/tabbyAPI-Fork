@@ -629,11 +629,11 @@ class DraftModelConfig(BaseConfigModel):
     This will use more VRAM!
     """
 
-    draft_mode: Optional[Literal["model", "disabled", "mtp", "dflash", "ngram"]] = Field(
+    draft_mode: Optional[Literal["model", "disabled", "mtp", "dflash", "eagle", "ngram"]] = Field(
         "model",
         description=(
             "Drafting mode (default: model).\n"
-            "Options: model, disabled, mtp, dflash, ngram.\n"
+            "Options: model, disabled, mtp, dflash, eagle, ngram.\n"
             "In `model` mode, drafting is disabled if no draft_model_name is provided.\n"
             "ExllamaV2 (ReadyArt fork): `mtp` loads a Gemma-4 assistant drafter\n"
             "(e.g. google/gemma-4-31B-it-assistant) that cross-attends to the target's\n"
@@ -646,6 +646,13 @@ class DraftModelConfig(BaseConfigModel):
             "parallel pass, conditioned on the target's hidden states (FlashInfer\n"
             "attention). Requires the mp tensor-parallel backend and max_batch_size 1.\n"
             "A DFlash checkpoint is also auto-detected under `mtp` mode.\n"
+            "`eagle` loads a Mistral-native EAGLE drafter\n"
+            "(e.g. mistralai/Mistral-Medium-3.5-128B-EAGLE for Behemoth-128B-v3):\n"
+            "fc(cat([embed, hidden])) + decoder layers with own per-row KV, shifted\n"
+            "EAGLE pairing, shared target embed/lm_head. Supports the mp backend\n"
+            "with multi-batch (B=1..4), INT8 KV/weights, draft graphs, sparse head\n"
+            "and the prompt-cache cold tiers. Auto-detected under `mtp` mode\n"
+            "(params.json + consolidated.safetensors).\n"
             "`ngram` is not supported by the exllamav2 fork paths."
         ),
     )

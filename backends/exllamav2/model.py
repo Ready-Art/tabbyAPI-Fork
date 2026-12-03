@@ -104,6 +104,11 @@ try:
 except ImportError:
     DFlashDrafter = None
 
+try:
+    from exllamav2.eagle_drafter import EagleMistralDrafter
+except ImportError:
+    EagleMistralDrafter = None
+
 
 class ExllamaV2Container(BaseModelContainer):
     """The model container class for ExLlamaV2 models."""
@@ -152,6 +157,7 @@ class ExllamaV2Container(BaseModelContainer):
     tp_backend: str = "native"
     use_mtp: bool = False
     use_dflash: bool = False
+    use_eagle: bool = False
     mtp_drafter: Optional[object] = None
     mtp_window: int = 6
     draft_device: int = 0
@@ -159,6 +165,7 @@ class ExllamaV2Container(BaseModelContainer):
     fork_mode: bool = False
     is_swa: bool = False
     is_gemma4: bool = False
+    is_mistral3_5: bool = False
     use_flashinfer: bool = True
 
     # Vision vars
@@ -254,12 +261,15 @@ class ExllamaV2Container(BaseModelContainer):
         draft_model_name = draft_args.get("draft_model_name")
         draft_mode = unwrap(draft_args.get("draft_mode"), "model")
 
-        # Fork speculative drafting (ReadyArt fork): either the Gemma-4 MTP
-        # assistant (cross-attends to the target's K/V) or a DFlash block-diffusion
-        # drafter (conditions on target hidden states, drafts a whole block in
-        # one parallel pass). Both ride the same verify/accept round protocol.
-        self.use_mtp = draft_mode in ("mtp", "dflash")
+        # Fork speculative drafting (ReadyArt fork): the Gemma-4 MTP assistant
+        # (cross-attends to the target's K/V), a DFlash block-diffusion drafter
+        # (conditions on target hidden states, drafts a whole block in one
+        # parallel pass), or an EAGLE drafter (Mistral Medium 3.5 style: fc over
+        # cat([embed, hidden]) + a few decoder layers, own KV, shifted EAGLE
+        # pairing). All ride the same verify/accept round protocol.
+        self.use_mtp = draft_mode in ("mtp", "dflash", "eagle")
         self.use_dflash = draft_mode == "dflash"
+        self.use_eagle = draft_mode == "eagle"
         # Built-in MTP (Qwen3.5 / Qwen3.8, experimental): the drafter is a single
         # decoder layer shipped inside the target checkpoint (mtp.* tensors), so no
         # draft_model_name is needed. Rides the same verify/accept round protocol.
@@ -289,8 +299,9 @@ class ExllamaV2Container(BaseModelContainer):
         elif self.use_mtp:
             if not draft_model_name:
                 raise ValueError(
-                    "draft_mode 'mtp'/'dflash' requires draft_model_name "
-                    "(e.g. google/gemma-4-31B-it-assistant or z-lab/gemma-4-31B-it-DFlash "
+                    "draft_mode 'mtp'/'dflash'/'eagle' requires draft_model_name "
+                    "(e.g. google/gemma-4-31B-it-assistant, z-lab/gemma-4-31B-it-DFlash "
+                    "or mistralai/Mistral-Medium-3.5-128B-EAGLE "
                     "downloaded into the draft model dir)"
                 )
             if Gemma4AssistantDrafter is None:
@@ -320,6 +331,17 @@ class ExllamaV2Container(BaseModelContainer):
                             )
                     except (OSError, ValueError):
                         pass
+                # Auto-detect EAGLE checkpoints: Mistral-native format (params.json
+                # + consolidated.safetensors, no HF config.json). Routing an 'mtp'
+                # config at an EAGLE model would fail the assistant weight load.
+                if not self.use_dflash and not self.use_eagle and \
+                        (self.draft_model_dir / "params.json").exists() and \
+                        (self.draft_model_dir / "consolidated.safetensors").exists():
+                    self.use_eagle = True
+                    xlogger.info(
+                        "Draft checkpoint is a Mistral-native EAGLE model; "
+                        "using the EAGLE drafter."
+                    )
                 if self.use_dflash and DFlashDrafter is None:
                     xlogger.warning(
                         "DFlash drafting requires the ReadyArt exllamav2 fork "
@@ -327,17 +349,25 @@ class ExllamaV2Container(BaseModelContainer):
                     )
                     self.use_mtp = False
                     self.use_dflash = False
+                elif self.use_eagle and (EagleMistralDrafter is None or BuiltinMTPMPAdapter is None):
+                    xlogger.warning(
+                        "EAGLE drafting requires the ReadyArt exllamav2 fork "
+                        "(exllamav2.eagle_drafter). Disabling drafting."
+                    )
+                    self.use_mtp = False
+                    self.use_eagle = False
                 else:
                     # DFlash default window is the checkpoint's block_size - 1
                     # (resolved at load); 16 here is provisional headroom for
                     # max_output_len until the drafter reports its window.
+                    # EAGLE defaults to the proven W=3 sweet spot.
                     self._draft_window_cfg = draft_args.get("draft_num_tokens")
                     # Stashed here (create() scope): draft_args is NOT visible in
                     # load_model_sync(), where the drafter is constructed.
                     self._sparse_head_cfg = unwrap(draft_args.get("sparse_draft_head"), 0)
                     self.mtp_window = unwrap(
                         draft_args.get("draft_num_tokens"),
-                        16 if self.use_dflash else 6,
+                        16 if self.use_dflash else (3 if self.use_eagle else 6),
                     )
                     self.draft_device = unwrap(draft_args.get("draft_device"), 0)
                     if not self.use_dflash:
@@ -354,7 +384,8 @@ class ExllamaV2Container(BaseModelContainer):
                             "1" if unwrap(draft_args.get("mtp_tp"), False) else "0"
                         )
                     xlogger.info(
-                        f"{'DFlash' if self.use_dflash else 'MTP'} drafting enabled: "
+                        f"{'DFlash' if self.use_dflash else ('EAGLE' if self.use_eagle else 'MTP')} "
+                        f"drafting enabled: "
                         f"{self.draft_model_dir} "
                         f"(window {self.mtp_window}, device cuda:{self.draft_device})"
                     )
@@ -535,10 +566,13 @@ class ExllamaV2Container(BaseModelContainer):
                 self.gpu_split_auto = True
 
         # MTP drafting rides on the streaming generator, not the dynamic one.
-        # DFlash requires the MP backend (aux states cross the worker pipes).
+        # DFlash/EAGLE require the MP backend (hidden states cross the worker pipes).
         if self.use_mtp and self.use_tp and self.tp_backend == "native":
-            if self.use_dflash:
-                xlogger.info("DFlash drafting with TP: switching to the fork 'mp' backend.")
+            if self.use_dflash or self.use_eagle:
+                xlogger.info(
+                    f"{'DFlash' if self.use_dflash else 'EAGLE'} drafting with TP: "
+                    "switching to the fork 'mp' backend."
+                )
                 self.tp_backend = "mp"
             else:
                 xlogger.info("MTP drafting with TP: switching to the fork 'sp' backend.")
@@ -550,6 +584,13 @@ class ExllamaV2Container(BaseModelContainer):
             )
             self.use_mtp = False
             self.use_dflash = False
+        if self.use_eagle and self.use_tp and self.tp_backend != "mp":
+            xlogger.warning(
+                "EAGLE drafting with tensor parallelism requires the fork 'mp' "
+                "backend (tensor_parallel_backend: mp). Disabling EAGLE."
+            )
+            self.use_mtp = False
+            self.use_eagle = False
 
         self.fork_mode = self.use_mtp or self.tp_backend in ("sp", "mp")
 
@@ -838,6 +879,41 @@ class ExllamaV2Container(BaseModelContainer):
                 self.tool_format = "qwen3_5"
                 xlogger.info("Qwen3.5/3.8 detected: defaulting tool_format to 'qwen3_5'.")
 
+        # Mistral Medium 3.5 conveniences (e.g. Behemoth-128B-v3): dense Mistral
+        # arch with YaRN rope. Its template emits [THINK]...[/THINK] reasoning
+        # chunks, [TOOL_CALLS]name[ARGS]{...} calls (the 'mistral' format), and a
+        # [MODEL_SETTINGS] block gated on reasoning_effort in {none, high} -- it
+        # RAISES on any other value, so OAI levels alias onto the two tiers
+        # (none/minimal/low -> none, medium/high/xhigh -> high).
+        _rope_params = getattr(_hf_cfg, "rope_parameters", None) or \
+            getattr(_hf_cfg, "rope_scaling", None) or {}
+        _is_yarn = isinstance(_rope_params, dict) and \
+            (_rope_params.get("rope_type") or _rope_params.get("type")) == "yarn"
+        self.is_mistral3_5 = (_hf_cfg.model_type or "") == "mistral" and _is_yarn
+        if self.is_mistral3_5:
+            self.reasoning_effort_aliases = {
+                "minimal": "none",
+                "low": "none",
+                "medium": "high",
+                "xhigh": "high",
+            }
+            if (
+                self.reasoning
+                and self.reasoning_start_token == " assistant"
+                and self.reasoning_end_token == "\n"
+            ):
+                self.reasoning_start_token = "[THINK]"
+                self.reasoning_end_token = "[/THINK]"
+                xlogger.info(
+                    "Mistral Medium 3.5 detected: using [THINK] / [/THINK] "
+                    "reasoning tags."
+                )
+            if not self.tool_format:
+                self.tool_format = "mistral"
+                xlogger.info(
+                    "Mistral Medium 3.5 detected: defaulting tool_format to 'mistral'."
+                )
+
         # Return the created instance
         return self
 
@@ -912,7 +988,7 @@ class ExllamaV2Container(BaseModelContainer):
             draft_model_card = ModelCard(
                 id=self.draft_model_dir.name,
                 parameters=ModelCardParameters(
-                    draft_mode="dflash" if self.use_dflash else "mtp"),
+                    draft_mode="dflash" if self.use_dflash else ("eagle" if self.use_eagle else "mtp")),
             )
 
         model_params = ModelCardParameters(
@@ -1284,15 +1360,35 @@ class ExllamaV2Container(BaseModelContainer):
                     self.use_builtin_mtp = False
         elif self.use_mtp:
             xlogger.info(
-                f"Loading {'DFlash' if self.use_dflash else 'MTP'} drafter: "
-                f"{self.draft_model_dir}"
+                f"Loading {'DFlash' if self.use_dflash else ('EAGLE' if self.use_eagle else 'MTP')} "
+                f"drafter: {self.draft_model_dir}"
             )
             try:
                 # MP: the drafter's target must be the process group itself so
                 # gathers / aux states go through the worker pipes.
                 drafter_target = self.tp_group if self.tp_group is not None else self.model
                 sparse_cols = getattr(self, "_sparse_head_cfg", 0)
-                if self.use_dflash:
+                if self.use_eagle:
+                    # EAGLE (Mistral Medium 3.5): own per-row KV + shifted EAGLE
+                    # pairing; rides the built-in-MTP MP adapter (no target-KV
+                    # shadow). Reads embed/head/norm from the master's modules,
+                    # weights from the Mistral-native draft checkpoint.
+                    _drafter = EagleMistralDrafter(
+                        self.model,
+                        str(self.draft_model_dir.resolve()),
+                        device=self.draft_device,
+                        num_draft_tokens=self.mtp_window,
+                        max_seq_len=self.config.max_seq_len,
+                        max_batch=self.max_batch_size or 1,
+                        sparse_head_columns=sparse_cols,
+                    )
+                    if self.tp_group is not None:
+                        self.mtp_drafter = BuiltinMTPMPAdapter(_drafter, self.tp_group)
+                        self.tp_group.enable_mtp(self.mtp_drafter, num_draft_tokens=self.mtp_window)
+                    else:
+                        self.mtp_drafter = _drafter
+                    self.config.max_output_len = max(16, self.mtp_window + 1)
+                elif self.use_dflash:
                     self.mtp_drafter = DFlashDrafter(
                         drafter_target,
                         str(self.draft_model_dir.resolve()),
@@ -1311,17 +1407,18 @@ class ExllamaV2Container(BaseModelContainer):
                         num_draft_tokens=self.mtp_window,
                         sparse_head_columns=sparse_cols,
                     )
-                if self.tp_group is not None:
+                if self.tp_group is not None and not self.use_eagle:
                     self.tp_group.enable_mtp(self.mtp_drafter, num_draft_tokens=self.mtp_window)
             except Exception as ex:
                 xlogger.warning(
                     f"Failed to initialize the "
-                    f"{'DFlash' if self.use_dflash else 'MTP'} drafter ({ex}). "
-                    f"Disabling drafting."
+                    f"{'DFlash' if self.use_dflash else ('EAGLE' if self.use_eagle else 'MTP')} "
+                    f"drafter ({ex}). Disabling drafting."
                 )
                 self.mtp_drafter = None
                 self.use_mtp = False
                 self.use_dflash = False
+                self.use_eagle = False
                 self.fork_mode = self.tp_backend in ("sp", "mp")
 
     # TODO: Maybe make a wrapper class with an ID instead of a utility function
