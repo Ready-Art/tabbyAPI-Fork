@@ -453,6 +453,22 @@ class ModelConfig(BaseConfigModel):
             "layers with head_dim 256/512; models with logit softcapping stay fp16."
         ),
     )
+    head_int8: Optional[bool] = Field(
+        False,
+        description=(
+            "INT8 weight-only lm_head (default: False = fp16).\n"
+            "ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_INT8. Requires an fp16\n"
+            "(HB16) head checkpoint: at load, the head is quantized to symmetric\n"
+            "per-vocab-row INT8 with fp16 scales (same scheme as the drafter INT8\n"
+            "weights) and the fp16 copy is DROPPED — INT8 is primary, halving head\n"
+            "VRAM (~-336 MB/rank on a 4-way vocab-parallel Gemma-4-31B head) and\n"
+            "halving the logits GEMV weight traffic (decode, MTP verify and\n"
+            "prefill last-token logits all run the INT8 kernel; graph-safe).\n"
+            "Quantized HB8/HB6 heads are unaffected (still unsupported on MP).\n"
+            "LoRA replacement heads stay fp16. Logits are slightly perturbed vs\n"
+            "fp16 (per-row absmax INT8); greedy argmax is preserved in practice."
+        ),
+    )
     moe_offload_experts: Optional[int] = Field(
         0,
         description=(

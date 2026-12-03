@@ -396,6 +396,12 @@ class ExllamaV2Container(BaseModelContainer):
             "1" if unwrap(kwargs.get("kv_cache_int8"), False) else "0"
         )
 
+        # INT8 weight-only lm_head (ReadyArt fork; default fp16). Read by the fork's
+        # linear load path (HB16 heads only), so set it before load.
+        os.environ["EXL2_HEAD_INT8"] = (
+            "1" if unwrap(kwargs.get("head_int8"), False) else "0"
+        )
+
         # MoE expert CPU/RAM offload by count (ReadyArt fork; default 0 = off). Read
         # by the MoE MLP constructor, so set it before load.
         os.environ["EXL2_MOE_OFFLOAD"] = str(

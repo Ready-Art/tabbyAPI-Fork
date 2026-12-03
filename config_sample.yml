@@ -266,6 +266,19 @@ model:
   # layers with head_dim 256/512; models with logit softcapping stay fp16.
   kv_cache_int8: false
 
+  # INT8 weight-only lm_head (default: False = fp16).
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_INT8. Requires an fp16 (HB16)
+  # head checkpoint: at load, the head is quantized to symmetric per-vocab-row
+  # INT8 with fp16 scales (same scheme as the drafter INT8 weights) and the
+  # fp16 copy is DROPPED — INT8 is primary, halving head VRAM (~-336 MB/rank on
+  # a 4-way vocab-parallel Gemma-4-31B head) and halving the logits GEMV weight
+  # traffic (decode, MTP verify and prefill last-token logits all run the INT8
+  # kernel; graph-safe). Quantized HB8/HB6 heads are unaffected (still
+  # unsupported on MP). LoRA replacement heads stay fp16. Logits are slightly
+  # perturbed vs fp16 (per-row absmax INT8); greedy argmax is preserved in
+  # practice.
+  head_int8: false
+
   # MoE expert CPU/RAM offload BY EXPERT COUNT (default: 0 = off).
   # ExllamaV2 ReadyArt fork only. Sets EXL2_MOE_OFFLOAD. The last N experts
   # of every MoE layer live in pinned host RAM; one shared GPU staging slot
