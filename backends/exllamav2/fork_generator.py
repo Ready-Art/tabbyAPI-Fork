@@ -2008,7 +2008,9 @@ class ExLlamaV2ForkGeneratorAsync:
                     f"prefilling {n_prompt - start} new"
                 )
             elif (self._prompt_boundary > 0
-                    and n_prompt > self._prompt_boundary
+                    and (n_prompt > self._prompt_boundary
+                         or (n_prompt == self._prompt_boundary
+                             and not self._hybrid))
                     and self._prompt_boundary <= clen
                     and torch.equal(ids_cpu[:, : self._prompt_boundary],
                                     cached[:, : self._prompt_boundary])
@@ -2022,11 +2024,21 @@ class ExLlamaV2ForkGeneratorAsync:
                 restored = True
                 restore_pos = self._prompt_boundary
                 pg.abort_flag.clear()
-                prefill_ids = ids_cpu[:, self._prompt_boundary:]
+                if n_prompt == self._prompt_boundary:
+                    # Exact prompt restart (e.g. concurrent identical requests): the
+                    # lineage generated past the boundary, so the live ring no longer
+                    # covers it -- but the boundary snapshot does. Restore and rewrite
+                    # the last token for fresh logits (same semantics as the cold-path
+                    # exact match and the batch clone; prefill appends at
+                    # current_seq_len, so the cache must sit AT boundary-1). Hybrid
+                    # is excluded above: a one-token GDN rewind needs verify staging.
+                    restore_pos -= 1
+                    pg.truncate_cache(restore_pos)
+                prefill_ids = ids_cpu[:, restore_pos:]
                 xlogger.info(
                     f"MP MTP prompt cache restore: rewound to prompt boundary "
                     f"{self._prompt_boundary}, prefilling "
-                    f"{n_prompt - self._prompt_boundary} re-rendered/new tokens"
+                    f"{n_prompt - restore_pos} re-rendered/new tokens"
                 )
             else:
                 if prefix_ok:
@@ -2775,7 +2787,9 @@ class ExLlamaV2ForkGeneratorAsync:
                     f"prefilling {n_prompt - start} new"
                 )
             elif (slot.prompt_boundary > 0
-                    and n_prompt > slot.prompt_boundary
+                    and (n_prompt > slot.prompt_boundary
+                         or (n_prompt == slot.prompt_boundary
+                             and not self._hybrid))
                     and slot.prompt_boundary <= clen
                     and torch.equal(ids_cpu[:, :slot.prompt_boundary],
                                     cached[:, :slot.prompt_boundary])
@@ -2784,11 +2798,16 @@ class ExLlamaV2ForkGeneratorAsync:
                          else pg.restore_prompt_ring_row(r, slot.prompt_boundary))):
                 restored = True
                 start = slot.prompt_boundary
-                prefill_ids = ids_cpu[:, slot.prompt_boundary:]
+                if n_prompt == slot.prompt_boundary:
+                    # Exact prompt restart: ride the boundary snapshot and rewrite
+                    # the last token (mirrors the clone/partial exact-match path).
+                    start -= 1
+                    pg.truncate_row(r, start)
+                prefill_ids = ids_cpu[:, start:]
                 xlogger.info(
                     f"MP MTP prompt cache restore (slot {r}): rewound to prompt "
                     f"boundary {slot.prompt_boundary}, prefilling "
-                    f"{n_prompt - slot.prompt_boundary} re-rendered/new tokens"
+                    f"{n_prompt - start} re-rendered/new tokens"
                 )
             else:
                 if prefix_ok:
