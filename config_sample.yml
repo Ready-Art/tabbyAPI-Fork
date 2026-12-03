@@ -44,16 +44,15 @@ logging:
   log_requests: false
 
   # Write every /v1/chat/completions request to logs/debug/ as JSON (default: False).
-  # PRIVACY WARNING: Enabling this creates a comprehensive request log, including the
-  # full message history and generation parameters. API keys are redacted, but prompts
-  # and user-provided content are preserved for bug-report reproduction.
+  # PRIVACY WARNING: Enabling this creates a comprehensive request log, including the full message history and generation parameters. API keys are redacted, but prompts and user-provided content are preserved for bug-report reproduction.
   log_chat_completion_requests: false
 
-  # Mirror ALL console output (stdout + stderr) to this file, keeping terminal output.
-  # Unlike the logs/ loguru files, this ALSO captures TP worker crash tracebacks
-  # ([rankN] worker error), print() output and native CUDA/NCCL messages.
-  # Appends, no rotation. Uncomment to enable (default: off).
-  # log_file: logs/server.log
+  # Mirror ALL console output (stdout + stderr) to this file while keeping the
+  # terminal output. Unlike the logs/ loguru sink, this also captures spawned TP
+  # worker tracebacks ([rankN] worker error), print() output and native CUDA/NCCL
+  # crash messages, because workers inherit the tee'd descriptors. Appends, no
+  # rotation (default: None = off). Example: logs/server.log
+  log_file:
 
 # Options for model overrides and loading
 # Please read the comments to understand how arguments are handled
@@ -90,14 +89,13 @@ model:
   # Options: exllamav2, exllamav3
   backend:
 
-  # Max sequence length (default: min(max_position_embeddings, cache_size)).
+  # Max sequence length (default: 4096).
   # Set to -1 to fetch from the model's config.json
   max_seq_len:
 
-  # Size of the key/value cache to allocate, in tokens (default: 4096).
-  # Must be a multiple of 256.
-  # ExllamaV2 note: On AMD GPUs and NVIDIA GPUs older than Ampere, this value
-  # is ignored. Please use max_seq_len
+  # Size of the prompt cache to allocate (default: max_seq_len).
+  # Must be a multiple of 256 and can't be less than max_seq_len.
+  # For CFG, set this to 2 * max_seq_len.
   cache_size:
 
   # Enable different cache modes for VRAM savings (default: FP16).
@@ -105,7 +103,7 @@ model:
   # For exllamav3, specify the pair k_bits,v_bits where k_bits and v_bits are integers from 2-8 (i.e. 8,8).
   cache_mode: FP16
 
-  # Load model with tensor parallelism.
+  # Load model with tensor parallelism (default: False).
   # Falls back to autosplit if GPU split isn't provided.
   # This ignores the gpu_split_auto value.
   tensor_parallel: false
@@ -115,21 +113,19 @@ model:
   # Native is recommended for PCIe GPUs
   # NCCL is recommended for NVLink.
   # ExllamaV2 (ReadyArt fork) additionally supports: sp, mp
-  #   sp: single-process TP driven by the streaming generator. Required for
-  #       sliding-window models (Gemma-4) and supports MTP drafting.
-  #   mp (alias: nccl): one worker process per GPU. Supports MTP drafting
-  #       (greedy requests; non-greedy requests fall back to plain MP decode).
+  # sp: single-process TP with the streaming generator (required for
+  # sliding-window models like Gemma-4) and optional MTP drafting.
+  # mp (alias: nccl): one worker process per GPU, optional MTP drafting.
   tensor_parallel_backend: native
 
-  # Capture TP decode steps into CUDA graphs (default: true).
-  # ExllamaV2 ReadyArt fork only (sp/mp backends). Sets EXL2_TP_GRAPHS.
+  # Capture TP decode steps into CUDA graphs (default: True).
+  # ExllamaV2 ReadyArt fork only (sp/mp backends).
+  # Sets EXL2_TP_GRAPHS. Disable to fall back to eager TP decode.
   tp_graphs: true
 
-  # Cache FlashInfer attention plans keyed on shape (default: false).
+  # Cache FlashInfer attention plans keyed on shape (default: False).
   # ExllamaV2 ReadyArt fork only. Sets EXLLAMA_FLASHINFER_PLAN_CACHE.
-  # Experimental; re-planning per call is the correctness-first default.
-  # FlashInfer itself is a hard requirement of the fork (>= 0.7.4) and is
-  # always enabled; there is no disable switch.
+  # Experimental: re-planning on every call is the correctness-first default.
   flashinfer_plan_cache: false
 
   # Automatically allocate resources to GPUs (default: True).
@@ -143,9 +139,6 @@ model:
   # Array of VRAM sizes to split between GPUs, in GB (default: []).
   # Used with tensor parallelism.
   gpu_split: []
-
-  # NOTE: If a model has YaRN rope scaling, it will automatically be enabled by ExLlama.
-  # rope_scale and rope_alpha settings won't apply in this case.
 
   # Rope scale (default: 1.0).
   # Same as compress_pos_emb.
@@ -176,18 +169,49 @@ model:
   # can reduce it further to minimize VRAM overhead.
   max_batch_size:
 
-  # Offload idle prompt-cache lineages to host RAM (default: false). EXPERIMENTAL.
-  # ExllamaV2 ReadyArt fork only: mp backend + MTP drafting (batch 1 and multi-batch).
-  # VRAM rows keep the hot conversations; the oldest/least-used idle lineage is
-  # copied to RAM when a new job needs its row, and a later request matching it
-  # restores the K/V + MTP draft shadow in milliseconds instead of re-prefilling.
-  # Ignored for DFlash drafting. The cache never allocates extra VRAM.
+  # Offload idle prompt-cache lineages to host RAM (default: False).
+  # ExllamaV2 ReadyArt fork only: mp tensor-parallel backend + MTP drafting
+  # (single-sequence and multi-batch). The VRAM cache rows keep the hot
+  # lineages; when a new job needs a row, the oldest/least-used idle lineage
+  # is copied to RAM instead of being discarded, and a later request matching
+  # it restores the K/V (plus the MTP draft shadow) in milliseconds instead of
+  # re-prefilling the whole context. RAM usage is capped by
+  # prompt_cache_ram_limit_mb; the coldest entries are evicted first when the
+  # cap is reached. DFlash drafting is not supported (the option is ignored).
+  # Built-in Qwen3.5/Qwen3.8 MTP is supported (the drafter's own KV travels
+  # with the lineage). Hybrid GDN lineages restore only at their full
+  # committed position (recurrent state cannot be truncated); divergent
+  # prompts re-prefill. EXPERIMENTAL.
   prompt_cache_offload: false
 
   # Host RAM cap for offloaded prompt-cache lineages, in MB (default: 8192).
-  # Only used when prompt_cache_offload is true. Oldest/least-used entries are
-  # evicted first when the cap is reached; the budget is never exceeded.
+  # Only used when prompt_cache_offload is enabled. When the store is full,
+  # the oldest/least-used lineages are evicted first -- to the DISK tier when
+  # prompt_cache_disk_path is set, otherwise dropped (a later request
+  # re-prefills them). The cap is enforced before every offload; the cache
+  # system never allocates VRAM and never exceeds this budget. EXPERIMENTAL.
   prompt_cache_ram_limit_mb: 8192
+
+  # Directory for the DISK tier of the prompt cache (default: None = off).
+  # ExllamaV2 ReadyArt fork only, mp backend + MTP drafting. User-configured
+  # path on NVMe/SSD. Works as VRAM+DISK (prompt_cache_offload false) or
+  # VRAM+RAM+DISK (both enabled): RAM-cap evictions tier to disk instead of
+  # being dropped, and disk-cap evictions delete the oldest/least-used
+  # lineages. Each rank writes/reads its OWN shard files in parallel (KV
+  # never crosses the process pipes); prompts are identified from a tiny
+  # in-RAM index (token ids + metadata) without reading the multi-GB
+  # payloads. Hard byte cap: prompt_cache_disk_limit_mb. The disk cache is
+  # EPHEMERAL: reset on server restart and model change. Env overrides:
+  # EXL2_PROMPT_DISK_PATH / EXL2_PROMPT_DISK_LIMIT_MB; EXL2_PROMPT_DISK=0
+  # disables the disk tier. EXPERIMENTAL.
+  prompt_cache_disk_path:
+
+  # Hard DISK cap for the prompt-cache disk tier, in MB (default: 102400
+  # = 100 GB). Only used when prompt_cache_disk_path is set. When the store
+  # is near full, the oldest/least-used lineages' files are deleted to make
+  # room (same LRU semantics as the RAM tier); the disk never overfills
+  # past this budget. EXPERIMENTAL.
+  prompt_cache_disk_limit_mb: 102400
 
   # Set the prompt template for this model. (default: None)
   # If empty, attempts to look for the model's chat template.
@@ -205,33 +229,165 @@ model:
   # not explicitly enable this and some models need it to properly enter reasoning mode.
   force_enable_thinking: false
 
-  # Enable reasoning parser (default: False).
-  # Do NOT enable this if the model is not a reasoning model (e.g. deepseek-r1 series)
+  # Prefill the reasoning opener so the model must think (default: False).
+  # Appends the reasoning start token (+ suppress_header, e.g. Gemma-4's
+  # '<|channel>thought\n') to the prompt when reasoning is enabled and the template
+  # did not already open the channel. Many finetunes do not spontaneously emit the
+  # thought opener; prefilling it forces them into the reasoning channel. Requires
+  # reasoning: true. Skipped when thinking is disabled or the opener is already present.
+  force_thought_block: false
+
+  # Enable the reasoning parser (default: False).
+  # Split response message into reasoning_content and content fields.
   reasoning: false
 
-  # The start token for reasoning content (default: "<think>")
-  reasoning_start_token: "<think>"
+  # Start token for the reasoning parser (default: <think>).
+  reasoning_start_token: <think>
 
-  # The end token for reasoning content (default: "</think>")
-  reasoning_end_token: "</think>"
+  # End token for the reasoning parser (default: </think>).
+  reasoning_end_token: </think>
 
-  # Suppress this text whenever it appears in the beginning of a reasoning block (default: None)
+  # Suppress this text whenever it appears in the beginning of a reasoning block (default: None).
   reasoning_suppress_header:
 
-  # Tool format, e.g. 'qwen3_coder'. See docs for supported formats. If left blank,
+  # Tool format, e.g. 'qwen3_coder'. See docs for supported formats. If left blank, 
   # tool calls from the model will not be parsed by the server.
   tool_format:
+
+  # INT8 PRIMARY KV cache (default: False = fp16).
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_KV_INT8. Ampere has no FP8, so
+  # K/V are symmetric per-(token,head) INT8 with fp16 scales, read by a
+  # custom multi-warp split-KV attention kernel (decode AND MTP verify).
+  # INT8 is the ONLY full-depth KV storage on the full-attention layers —
+  # no fp16 shadow alongside — halving KV VRAM (~-50% vs fp16). fp16
+  # full-depth buffers exist only as transient prefill staging (freed when
+  # prefill ends); SWA rings stay fp16. With MTP, the drafter's joined KV
+  # shadow goes INT8 too (half the gather pipe bytes). MP backend, full
+  # layers with head_dim 256/512; models with logit softcapping stay fp16.
+  kv_cache_int8: false
+
+  # MoE expert CPU/RAM offload BY EXPERT COUNT (default: 0 = off).
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_MOE_OFFLOAD. The last N experts
+  # of every MoE layer live in pinned host RAM; one shared GPU staging slot
+  # per layer is H2D-filled on demand when routing selects them. N >= the
+  # model's expert count offloads ALL experts. Forces the per-expert torch
+  # loop (the fused MoE kernel needs every expert resident) — slower decode,
+  # much lower VRAM. Single-device load path (no TP sharding) in this release.
+  moe_offload_experts: 0
+
+  # Shortest-prompt-first admission for MP+MTP multi-batch (default: False).
+  # ExllamaV2 ReadyArt fork only, requires max_batch_size > 1. Large prefills
+  # stall concurrent generation, so short prompts are admitted first and long
+  # prompts last. A small batching window (batch_window_ms) collects arriving
+  # short prompts so they can be admitted together into the batch slots.
+  # priority_max_wait_ms ages long prompts forward to bound starvation.
+  # Also enables the reprocess-abuse penalty (reprocess_* options).
+  priority_queue: false
+
+  # Micro-batch admission window in milliseconds (default: 50).
+  # When priority_queue is on, an idle batch waits up to this long for more
+  # arrivals before admitting, so short prompts arriving alongside a long
+  # prompt go first and batch together. Keep small to avoid frustrating API
+  # latency. 0 disables the window (pure shortest-first ordering).
+  batch_window_ms: 50
+
+  # Prompt-length threshold for the batching window (default: 4096 tokens).
+  # Prompts at or below this length are 'short' for scheduling purposes.
+  batch_window_max_tokens: 4096
+
+  # Starvation guard for priority_queue (default: 30000 ms).
+  # A pending prompt that has waited longer than this is promoted ahead of
+  # shorter prompts, so a continuous stream of short requests cannot block
+  # a long prompt indefinitely.
+  priority_max_wait_ms: 30000
+
+  # Reprocess-abuse penalty threshold (default: 8192 tokens).
+  # With priority_queue on, prompts at least this long that FULLY re-prefill
+  # from scratch (cache miss — not a continuation or re-rendered last reply)
+  # are tracked by prompt fingerprint. Repeated full reprocesses of the same
+  # long document are deprioritized behind well-behaved traffic.
+  reprocess_min_tokens: 8192
+
+  # Full-reprocess strikes before deprioritization (default: 2).
+  # The first full prefill of a long document is normal; from this many full
+  # reprocesses within reprocess_window_s, repeats of that fingerprint rank
+  # last and are held briefly before admission.
+  reprocess_strikes: 2
+
+  # Strike counting window in seconds (default: 300).
+  # Full-reprocess strikes older than this expire.
+  reprocess_window_s: 300
+
+  # Admission hold for flagged reprocess abusers (default: 5000 ms).
+  # Flagged prompts wait this long before admission so well-behaved arrivals
+  # can jump ahead. reprocess_max_wait_ms overrides the hold.
+  reprocess_hold_ms: 5000
+
+  # Starvation guard for flagged abusers (default: 120000 ms).
+  # Longer than priority_max_wait_ms — delays for abusers are intentional,
+  # but they still eventually run.
+  reprocess_max_wait_ms: 120000
+
+  # Hard cap on FULL from-scratch prompt prefills (default: 0 = off).
+  # ExllamaV2 ReadyArt fork only, MP+MTP prompt-cache paths (scalar and
+  # multi-batch). When > 0, ANY request whose prompt is longer than this
+  # many tokens and would prefill from scratch — a brand-new prompt or a
+  # full re-process of cached context — is rejected with HTTP 400
+  # (code full_reprocess_disabled). Partial re-processing is never
+  # gated: conversations may grow naturally past the cap through
+  # continuations, boundary restores, shared-prefix rewinds and clones,
+  # so edits to recent history keep working. Env override:
+  # EXL2_MAX_REPROCESS_TOKENS.
+  max_reprocess_tokens: 0
+
+  # Engram (hashed n-gram embedding) table storage (default: disk).
+  # ExllamaV2 ReadyArt fork only, for models with engram tables (e.g.
+  # Qwen3.8-Flash-Next). 'disk': pread rows from the safetensors file on
+  # SSD/NVMe per lookup (no host RAM cost). 'ram': full table resident in
+  # host RAM (fastest, can be tens of GB). 'hybrid': disk + a bounded LRU
+  # row cache in host RAM (ngram_hybrid_mb) — hot n-grams serve from RAM,
+  # cold rows pread. Sets EXL2_NGRAM_MODE. Never resident in VRAM.
+  ngram_mode: disk
+
+  # Host-RAM budget for the hybrid ngram row cache in MB (default: 1024).
+  # Only used when ngram_mode is 'hybrid'. Sets EXL2_NGRAM_HYBRID_MB.
+  ngram_hybrid_mb: 1024
+
+  # Mid-prefill preemption (default: False, opt-in).
+  # With priority_queue on, admit newly arrived single-chunk short jobs
+  # between chunks of a long prefill so they decode while it continues.
+  # The earlier slot-reuse crash chain (negative gather delta, pending-list
+  # races, batch MTP 'recommit: invalid position') is fixed: a slot is free
+  # only when it holds no job, so a nested admission can never reset the
+  # prefilling row. Verified under contention (batch 4, 21k prefill + 5
+  # shorts mid-prefill). Without it, short prompts still go ahead of
+  # PENDING long prompts and the reprocess penalty applies.
+  priority_preempt: false
+
+  # Alias for priority_preempt (mid-prefill preemption). When set,
+  # takes precedence over priority_preempt; when unset, priority_preempt
+  # applies. Same behavior and requirements (priority_queue on,
+  # max_batch_size > 1).
+  prompt_preempt:
 
 # Options for draft models (speculative decoding)
 # This will use more VRAM!
 draft_model:
   # Drafting mode (default: model).
-  # Options: model, disabled, mtp, ngram.
+  # Options: model, disabled, mtp, dflash, ngram.
   # In `model` mode, drafting is disabled if no draft_model_name is provided.
   # ExllamaV2 (ReadyArt fork): `mtp` loads a Gemma-4 assistant drafter
   # (e.g. google/gemma-4-31B-it-assistant) that cross-attends to the target's
-  # K/V. Works with the sp and mp tensor-parallel backends (and single GPU).
-  # `ngram` is exllamav3-only; use the speculative_ngram sampler option for exl2.
+  # K/V. Works with the sp and mp tensor-parallel backends.
+  # For Qwen3.8-27B / Qwen3.5 (experimental), `mtp` with NO draft_model_name
+  # uses the model's built-in MTP drafter (mtp.* weights in the checkpoint).
+  # Built-in MTP is greedy-only and single-GPU/autosplit for now.
+  # `dflash` loads a DFlash block-diffusion drafter
+  # (e.g. z-lab/gemma-4-31B-it-DFlash) that drafts a whole block in one
+  # parallel pass, conditioned on the target's hidden states (FlashInfer
+  # attention). Requires the mp tensor-parallel backend and max_batch_size 1.
+  # A DFlash checkpoint is also auto-detected under `mtp` mode.
+  # `ngram` is not supported by the exllamav2 fork paths.
   draft_mode: model
 
   # Directory to look for draft models (default: models)
@@ -252,8 +408,7 @@ draft_model:
   draft_rope_alpha:
 
   # Cache mode for draft models to save VRAM (default: FP16).
-  # Possible values for exllamav2: 'FP16', 'Q8', 'Q6', 'Q4'.
-  # For exllamav3, specify the pair k_bits,v_bits where k_bits and v_bits are integers from 2-8 (i.e. 8,8).
+  # Possible values: 'FP16', 'Q8', 'Q6', 'Q4'.
   draft_cache_mode: FP16
 
   # Array of VRAM sizes to split between GPUs, in GB (default: []).
@@ -266,6 +421,18 @@ draft_model:
   # (e.g. DFlash with 15 tokens by default) shorter drafts may be preferable.
   draft_num_tokens:
 
+  # Draft through a dynamic sparse LM head of this many vocabulary columns;
+  # 0 uses the full head (default). Cuts draft latency for the MTP and DFlash
+  # drafters, which read a full-vocab head per draft step. Verification keeps
+  # the full head, so output is unaffected; a probe-based miss gate falls back
+  # to the full head if the subset misses too often. The column set follows
+  # token frequencies seen in prompts and generations, saved per model under
+  # ~/.cache/exllamav2-fork/token_stats. Try 16384. ReadyArt exllamav2 fork
+  # MP paths only. The assistant/DFlash drafters use it single-sequence
+  # (ignored by their multi-batch scheduler); the built-in Qwen3.5/Qwen3.8
+  # MTP drafter supports it in both single-sequence and multi-batch.
+  sparse_draft_head: 0
+
   # Minimum match length for exllamav3 n-gram drafting (default: 2).
   # Only used when draft_mode is ngram.
   ngram_match_min: 2
@@ -275,29 +442,47 @@ draft_model:
   # when the target runs tensor-parallel.
   draft_device: 0
 
-  # Capture the MTP drafter step into a CUDA graph (default: false).
+  # Capture the whole MTP draft window into one CUDA graph (default: True).
   # ExllamaV2 ReadyArt fork only. Sets EXL2_MTP_DRAFT_GRAPH.
-  # Experimental: eager FlashInfer drafting is the verified default; the
-  # graphed path is bandwidth-bound at long context.
-  mtp_draft_graph: false
+  # FlashInfer paged-decode attention + a GPU-resident embedding table
+  # (+2.7 GB on the draft device); draft steps chain on-device with no
+  # per-step host round trips. Measured ~68 tok/s generation on
+  # Gemma-4-31B-IT (4x3090 200W cap, temp 1, draft_num_tokens 3, ~1.3k ctx).
+  # Eager drafting remains the fallback if capture fails.
+  mtp_draft_graph: true
 
-  # Distribute the MTP drafter's full vocab head across the TP ranks (default: false).
-  # ExllamaV2 ReadyArt fork only, MP backend. Sets EXL2_MTP_TP.
-  # Shards the head over the ranks' vocab ranges instead of keeping a full copy on
-  # the master GPU; the rare full-head uses (sparse probe/rebuild/fallback) fan out
-  # via the worker collective. The hot draft path keeps the sparse subset on the
-  # master, so generation speed is unchanged. Reclaims master head VRAM (~3.6 GB
-  # Qwen3.8 built-in, ~0.8 GB Gemma-4 assistant). Disables the drafter CUDA graph.
-  mtp_tp: false
+  # INT8 weight-only MTP drafter GEMVs (default: False). Sets EXL2_MTP_INT8_W.
+  # ExllamaV2 ReadyArt fork only. Per-output-row symmetric INT8 + fp16 scales,
+  # custom CUDA GEMV kernel (no Triton); halves the drafter's weight-read
+  # bandwidth (the m=1 GEMV floor). Draft tokens shift slightly (quantization
+  # error) -- speculative acceptance keeps the OUTPUT distribution exact;
+  # only the acceptance rate can move. fp16 weights are kept for the sparse
+  # head rebuild + fallback. Applies to the assistant AND the built-in
+  # Qwen3.5/Qwen3.8 MTP drafters (prefill passes with >8 rows stay fp16).
+  mtp_int8_weights: false
 
-# Options for Sampling
-sampling:
-  # Select a sampler override preset (default: None).
-  # Find this in the sampler-overrides folder.
-  # This overrides default fallbacks for sampler values that are passed to the API.
-  # NOTE: safe_defaults is noob friendly and provides fallbacks for frontends that don't send sampling parameters.
-  # Remove this for any advanced usage.
-  override_preset: safe_defaults
+  # INT8 MTP KV shadow (default: False). Sets EXL2_MTP_INT8_KV.
+  # ExllamaV2 ReadyArt fork only. The drafter's gathered FULL-layer target
+  # K/V shadow gets an INT8 copy (per-(token,head) scales) read by the int8
+  # flash-decode kernel -- halves the long-context cross-attention KV read.
+  # SWA rings stay fp16. Adds ~50% of the full-layer shadow VRAM on the draft
+  # device. Independent of the target's kv_cache_int8. For the built-in
+  # Qwen3.5/Qwen3.8 MTP drafter the same flag quantizes its OWN draft KV
+  # (T=1 draft steps read INT8; multi-token prefill/commit stays fp16).
+  mtp_int8_kv: false
+
+  # Distribute the MTP drafter's full vocab head across the tensor-parallel
+  # ranks (default: True). Sets EXL2_MTP_TP. ExllamaV2 ReadyArt fork only,
+  # MP backend. Instead of keeping a full lm_head copy on the master GPU, the
+  # head is sharded over the ranks' vocab ranges and the rare full-head uses
+  # (sparse-head probe / rebuild / full-head fallback) fan out via the worker
+  # collective. The hot draft path keeps the sparse subset on the master, so
+  # generation speed is unchanged. Reclaims the full-head VRAM on the master
+  # (~3.6 GB Qwen3.8 built-in; ~0.8 GB Gemma-4 assistant). Requires
+  # tensor_parallel + mp. The drafter CUDA graph coexists with this: the hot
+  # sparse-subset draft path stays graphed on the master; the rare full-head
+  # fan-out (probe / rebuild / fallback) runs eager outside the graph.
+  mtp_tp: true
 
 # Options for Loras
 lora:
@@ -326,9 +511,17 @@ embeddings:
   # An initial embedding model to load on the infinity backend.
   embedding_model_name:
 
-# Global memory settings
-memory:
+# Options for Sampling
+sampling:
+  # Select a sampler override preset (default: None).
+  # Find this in the sampler-overrides folder.
+  # This overrides default fallbacks for sampler values that are passed to the API.
+  # NOTE: safe_defaults preset provides a fallback for frontends that do not pass sampling params.
+  # Remove it if not necessary.
+  override_preset:
 
+# Options for development and experimentation
+memory:
   # Max size of recurrent cache in system memory, in MB (default: 4096)
   sysmem_recurrent_cache: 4096
 
@@ -336,7 +529,7 @@ memory:
   # Enabling this is generally preferable, but it may cause issues with certain
   # workloads. Try disabling it if you experience intermittent OoM errors. If
   # False, Torch will use the allocator defined by the system env
-  cuda_malloc_async: True
+  cuda_malloc_async: true
 
 # Options for development and experimentation
 developer:
