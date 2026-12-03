@@ -516,6 +516,21 @@ class ModelConfig(BaseConfigModel):
             "but they still eventually run."
         ),
     )
+    max_reprocess_tokens: Optional[int] = Field(
+        0,
+        description=(
+            "Hard cap on FULL from-scratch prompt prefills (default: 0 = off).\n"
+            "ExllamaV2 ReadyArt fork only, MP+MTP prompt-cache paths (scalar and\n"
+            "multi-batch). When > 0, ANY request whose prompt is longer than this\n"
+            "many tokens and would prefill from scratch — a brand-new prompt or a\n"
+            "full re-process of cached context — is rejected with HTTP 400\n"
+            "(code full_reprocess_disabled). Partial re-processing is never\n"
+            "gated: conversations may grow naturally past the cap through\n"
+            "continuations, boundary restores, shared-prefix rewinds and clones,\n"
+            "so edits to recent history keep working. Env override:\n"
+            "EXL2_MAX_REPROCESS_TOKENS."
+        ),
+    )
     ngram_mode: Optional[str] = Field(
         "disk",
         description=(

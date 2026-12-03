@@ -36,6 +36,7 @@ from typing import List, Optional
 import numpy as np
 import torch
 
+from common.errors import FullReprocessExceededError
 from common.logger import xlogger
 from exllamav2 import ExLlamaV2Tokenizer
 from exllamav2.ext import exllamav2_ext as ext_c
@@ -746,6 +747,7 @@ class ExLlamaV2ForkGeneratorAsync:
         reprocess_window_s: int = 300,
         reprocess_hold_ms: int = 5000,
         reprocess_max_wait_ms: int = 120000,
+        max_reprocess_tokens: int = 0,
         priority_preempt: bool = False,
     ):
         self.tokenizer = tokenizer
@@ -813,6 +815,20 @@ class ExLlamaV2ForkGeneratorAsync:
         self.reprocess_window_s = max(1, int(reprocess_window_s))
         self.reprocess_hold_ms = max(0, int(reprocess_hold_ms))
         self.reprocess_max_wait_ms = max(0, int(reprocess_max_wait_ms))
+        # Hard full-prefill cap (opt-in, default 0 = off): ANY prompt longer than
+        # this that would prefill from scratch (brand-new or full re-process) is
+        # rejected with FullReprocessExceededError -> HTTP 400. Partial reuse
+        # paths (extend / boundary restore / prefix rewind / clone / cold
+        # restore) are never gated, so conversations grow past the cap naturally
+        # and edits keep working. EXL2_MAX_REPROCESS_TOKENS overrides config.
+        self.max_reprocess_tokens = max(0, int(os.environ.get(
+            "EXL2_MAX_REPROCESS_TOKENS", str(max_reprocess_tokens))))
+        if self.max_reprocess_tokens > 0:
+            xlogger.info(
+                f"MP MTP prompt cache: full prefills capped at "
+                f"{self.max_reprocess_tokens} tokens (longer from-scratch prefills "
+                f"are rejected with HTTP 400; partial reuse / growth unaffected)"
+            )
         self.priority_preempt = bool(priority_preempt)
         self._reprocess_hits = {}
         # EXL2_SCHED_DEBUG=1: confirm whether priority/preempt are actually active.
@@ -1426,6 +1442,35 @@ class ExLlamaV2ForkGeneratorAsync:
         pg.mtp_gdn_trim(clen)
         return cache.current_seq_len
 
+    def _reprocess_gate(self, n_prompt, why=None):
+        """Hard full-prefill cap (max_reprocess_tokens, default 0 = off).
+
+        Called on EVERY full-from-scratch prefill branch (brand-new prompts
+        included) -- never on partial reuse paths, so conversations may grow
+        past the cap through continuations and edits. Raises
+        FullReprocessExceededError (-> HTTP 400, code full_reprocess_disabled)
+        before the prompt is prefilled.
+        """
+        cap = self.max_reprocess_tokens
+        if cap <= 0 or n_prompt <= cap:
+            return
+        reason = f" ({why})" if why else ""
+        xlogger.info(
+            f"MP MTP prompt cache: full prefill of {n_prompt} tok BLOCKED "
+            f"(max_reprocess_tokens {cap}){reason}"
+        )
+        # Scalar path: the job-end _record_cache_state must NOT invalidate the
+        # snapshot for a gated job (no prefill ran). The batch path ignores it.
+        self._skip_cache_record = True
+        raise FullReprocessExceededError(
+            f"Full prompt processing above {cap} tokens is disabled "
+            f"(max_reprocess_tokens); this request would prefill {n_prompt} "
+            f"tokens from scratch{reason}. Conversations may grow past the "
+            f"limit through continuations and partial re-use (edits to recent "
+            f"history included): start with a prompt under {cap} tokens and "
+            f"extend it, or keep full prompts under the limit."
+        )
+
     def _record_cache_state(self, job):
         """Snapshot (prompt + every emitted token) and the live cache position.
 
@@ -1441,6 +1486,12 @@ class ExLlamaV2ForkGeneratorAsync:
         all_ids = getattr(self, "_job_all_ids", None)
         self._job_prompt_ids = None
         self._job_all_ids = None
+        if getattr(self, "_skip_cache_record", False):
+            # Reprocess-gated job: raised before prefill, so keep the existing
+            # snapshot/KV state untouched (a corrected retry must still reuse it).
+            # Gate paths that already reset the cache invalidate it themselves.
+            self._skip_cache_record = False
+            return
         if ids is None or all_ids is None or pg is None:
             self._cache_valid = False
             return
@@ -1517,6 +1568,7 @@ class ExLlamaV2ForkGeneratorAsync:
         if _reuse_off:
             cached = None
         reuse = False
+        why = None
         restored = False
         restore_pos = 0   # the OLD prompt boundary restored to (DFlash aux_p0);
                           # captured here because _prompt_boundary is overwritten
@@ -1652,6 +1704,12 @@ class ExLlamaV2ForkGeneratorAsync:
                                 else:
                                     pg.mtp_reset_cache()
                                     start = 0
+                        if start == 0:
+                            # Cold restore degenerated to a FULL re-prefill of a known
+                            # lineage; the row was already reset above, so the snapshot
+                            # no longer describes live K/V.
+                            self._cache_valid = False
+                            self._reprocess_gate(n_prompt, kind)
                         prefill_ids = ids_cpu[:, start:]
                         cold_partial = True   # cold path decided; skip the hot block
                         dt = (time.perf_counter() - t0) * 1000
@@ -1782,6 +1840,11 @@ class ExLlamaV2ForkGeneratorAsync:
                     f"{p}, prefilling {n_prompt - start} new"
                 )
         if not reuse and not restored and not cold_partial and not partial_scalar:
+            # ANY full from-scratch prefill over the cap is blocked (brand-new
+            # prompts included); natural growth past the cap rides the partial
+            # paths above. Gate BEFORE any mutation so a corrected retry still
+            # finds a live lineage intact.
+            self._reprocess_gate(n_prompt, why)
             # Tier the discarded lineage to RAM (opt-in) before the full reset.
             self._offload_scalar_lineage()
             pg.mtp_reset_cache()
@@ -2160,7 +2223,12 @@ class ExLlamaV2ForkGeneratorAsync:
                     if slots[r].job in (None, j):
                         slots[r].active = False
                         slots[r].job = None
-                        slots[r].cache_valid = False
+                        # A reprocess-gated job raised before any reset (or already
+                        # invalidated the snapshot itself): keep the lineage so a
+                        # corrected retry still reuses it instead of sailing through
+                        # as "first-time" and fully re-prefilling anyway.
+                        if not isinstance(e, FullReprocessExceededError):
+                            slots[r].cache_valid = False
                     self._put(j, e)
 
             # Held abusers (or transient no-free-slot): avoid a busy spin while waiting.
@@ -2446,6 +2514,7 @@ class ExLlamaV2ForkGeneratorAsync:
             slot.cached_ids = None
         cached = slot.cached_ids if slot.cache_valid else None
         reuse = False
+        why = None
         restored = False
         prefill_ids = ids_cpu
         start = 0
@@ -2568,6 +2637,11 @@ class ExLlamaV2ForkGeneratorAsync:
                     )
                 else:
                     # Ring can't cover the SWA window at start -> full re-prefill.
+                    # Gate BEFORE the reset: the slot's lineage is still live, so a
+                    # corrected retry must still find it (scheduler cleanup keeps
+                    # cache_valid for FullReprocessExceededError).
+                    self._reprocess_gate(
+                        n_prompt, "shared prefix outside the live SWA ring")
                     pg.mtp_reset_row(r)
                     start = 0
                     prefill_ids = ids_cpu
@@ -2581,6 +2655,9 @@ class ExLlamaV2ForkGeneratorAsync:
                 if self._hybrid and start != p:
                     # Exact-match rewrite would clone p-1 rows, but the hybrid GDN
                     # state exists only at the source's full position -> reset.
+                    # The prompt was processed before (source slot holds it) -> gate.
+                    self._reprocess_gate(
+                        n_prompt, "hybrid exact-match clone unsupported")
                     pg.mtp_reset_row(r)
                     start = 0
                     prefill_ids = ids_cpu
@@ -2702,6 +2779,13 @@ class ExLlamaV2ForkGeneratorAsync:
                             else:
                                 pg.mtp_reset_row(r)
                                 start = 0
+                    if start == 0:
+                        # Cold restore degenerated to a FULL re-prefill of a known
+                        # lineage; the row was already reset above, so the snapshot
+                        # no longer describes live K/V.
+                        slot.cache_valid = False
+                        slot.cached_ids = None
+                        self._reprocess_gate(n_prompt, kind)
                     prefill_ids = ids_cpu[:, start:]
                     cold_restored = True
                     self._cold_store.n_restore += 1
@@ -2723,7 +2807,14 @@ class ExLlamaV2ForkGeneratorAsync:
                     pg.mtp_reset_row(r)
                     start = 0
                     prefill_ids = ids_cpu
+                    slot.cache_valid = False
+                    slot.cached_ids = None
+                    self._reprocess_gate(n_prompt, "cold restore failed")
             else:
+                # ANY full from-scratch prefill over the cap is blocked (brand-new
+                # prompts included). Gate BEFORE any mutation so a corrected retry
+                # still reuses a live lineage.
+                self._reprocess_gate(n_prompt, why)
                 self._offload_slot(slot, r)
                 pg.mtp_reset_row(r)
                 start = 0

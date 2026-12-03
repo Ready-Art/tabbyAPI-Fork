@@ -37,6 +37,44 @@ async def context_length_exception_handler(
     )
 
 
+class FullReprocessExceededError(ValueError):
+    """Raised when a prompt over the max_reprocess_tokens cap would prefill from
+    scratch (brand-new or full re-process) on the MP+MTP prompt-cache paths.
+    Partial reuse (continuations, boundary restores, prefix rewinds) is never
+    gated, so conversations may grow past the cap naturally."""
+
+
+class FullReprocessHTTPException(HTTPException):
+    """HTTP error for full-reprocess-disabled responses."""
+
+    def __init__(self, message: str):
+        super().__init__(status_code=400, detail=message)
+
+
+def full_reprocess_error_content(message: str) -> dict:
+    """Build an OpenAI-compatible full-reprocess-disabled error."""
+
+    return {
+        "error": {
+            "message": message,
+            "type": "invalid_request_error",
+            "param": None,
+            "code": "full_reprocess_disabled",
+        }
+    }
+
+
+async def full_reprocess_exception_handler(
+    request: Request, exc: FullReprocessHTTPException
+) -> JSONResponse:
+    """Return the OpenAI error shape expected by compatible clients."""
+
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=full_reprocess_error_content(exc.detail),
+    )
+
+
 def validate_context_requirements(
     context_len: int,
     max_seq_len: int,

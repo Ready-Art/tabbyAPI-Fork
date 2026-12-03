@@ -258,7 +258,9 @@ budget is not a hard limit on cached conversations when sharing the API; **INT8 
 opt-in via `kv_cache_int8` (default fp16) — INT8-primary storage (no fp16 shadow) halving
 KV VRAM and long-context decode/verify KV reads; **priority
 prompt scheduler** opt-in via `priority_queue` — shortest-first admission plus a
-reprocess-abuse penalty for shared-API serving; **engram storage modes** `ngram_mode`
+reprocess-abuse penalty for shared-API serving; **hard full-prefill cap**
+`max_reprocess_tokens` (default off) — from-scratch prefills over the limit get
+HTTP 400 while continuations and edits keep working; **engram storage modes** `ngram_mode`
 disk/ram/hybrid for n-gram models; full-sampler
 MTP on both SP and MP, no LoRAs on MP, CUDA graphs and FlashInfer knobs) are documented in
 **[docs/11.-ReadyArt-ExLlamaV2-Fork.md](docs/11.-ReadyArt-ExLlamaV2-Fork.md)**.
