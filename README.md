@@ -80,6 +80,11 @@ and multiprocess (`mp`) tensor parallelism, MTP speculative decoding on both, TP
 > `prompt_cache_offload` (hybrid GDN state travels with the lineage),
 > `priority_queue` + `priority_preempt` (alias `prompt_preempt`) — verified on a real EXL2.5
 > checkpoint (B=1 greedy parity vs plain decode).
+> **Behemoth-123B-v3** (Mistral Medium 3.5 — dense 128B, 96q/8kv, head_dim 128, YaRN) is
+> **supported on EXL2.5**: conversion, MP tensor parallel and `kv_cache_int8` verified on a real
+> `Behemoth-123B-v3-EXL25-4U-HAD-AWQ-HB16` checkpoint (4× RTX 3090). `draft_mode: eagle`
+> (Mistral-native fp8 EAGLE checkpoint) loads and runs on MP; its speculative acceptance on this
+> finetune is **still being debugged** — expect base-decode speed until that lands.
 > **Qwen3.8-Flash-Next** and **Gemma-4-26B-A4B-it** are **not yet implemented** (planned);
 > see [docs/11](docs/11.-ReadyArt-ExLlamaV2-Fork.md).
 > The primary, optimized path is **MP + CUDA graphs + MTP** on **4× RTX 3090, PCIe P2P
