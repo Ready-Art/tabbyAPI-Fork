@@ -9,6 +9,11 @@ Covers the max_reprocess_tokens gate (MP+MTP prompt-cache paths):
     message carries cap + prompt length + reason.
   * _record_cache_state skip flag: a gated job preserves the existing snapshot
     (a corrected retry must still reuse the lineage).
+  * generate_gen: a gated job's FullReprocessExceededError propagates to the
+    endpoint WITHOUT recreating the generator (recreation cancels every
+    unrelated job and wipes all slot lineages + the cold store -- the
+    2026-12-02 cascade where one legit 400 blocked a naturally-grown 29k
+    conversation). A genuine generation fault still recreates.
 
 Usage: cd tabbyAPI-Fork && python tests/test_full_reprocess_gate.py
 (The gate-helper tests import fork_generator, which needs exllamav2 + torch --
@@ -176,6 +181,111 @@ class TestGateHelper(unittest.TestCase):
         g._job_all_ids = None
         g._record_cache_state(job=None)
         self.assertFalse(g._cache_valid)
+
+
+class TestGenerateGenNoRecreate(unittest.TestCase):
+    """generate_gen must NOT recreate the generator on a gate error.
+
+    Recreation cancels every unrelated job and wipes all slot lineages + the
+    cold store, so one legit 400 used to turn other conversations' natural
+    continuations into blocked from-scratch prefills (2026-12-02 cascade).
+    A genuine generation fault must still recreate (control test).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import torch
+        from backends.exllamav2 import model as bm
+        from common.sampling import BaseSamplerRequest
+        cls.bm = bm
+        cls.torch = torch
+        cls.params_cls = BaseSamplerRequest
+
+    def _container(self, job_exc):
+        bm = self.bm
+        torch = self.torch
+
+        class FakeJob:
+            def __init__(self, generator, **kwargs):
+                self.cancelled = False
+                self.identifier = kwargs.get("identifier")
+
+            async def __aiter__(self):
+                raise job_exc
+                yield  # pragma: no cover
+
+            async def cancel(self):
+                self.cancelled = True
+
+        class FakeDisconnect:
+            async def add_cleanup_task(self, *a):
+                pass
+
+            async def poll(self):
+                pass
+
+            async def finish(self, *a):
+                pass
+
+            async def cleanup(self):
+                pass
+
+        c = bm.ExllamaV2Container.__new__(bm.ExllamaV2Container)
+        c.fork_mode = True
+        c.paged = False
+        c.is_gemma4 = False
+        c.cache_size = 4096
+        c.active_job_ids = {}
+        c.config = types.SimpleNamespace(max_seq_len=4096)
+        c.hf_model = types.SimpleNamespace(
+            add_bos_token=lambda: False, eos_tokens=lambda: [])
+        c.tokenizer = types.SimpleNamespace(
+            encode=lambda *a, **k: torch.ones((1, 8), dtype=torch.long),
+            eos_token_id=0, bos_token="", bos_token_id=0,
+            single_id=lambda s: -1)
+        c.generator = types.SimpleNamespace(
+            generator=types.SimpleNamespace(mp=False))
+        c.assign_gen_params = mock.Mock()
+        c.create_generator = mock.AsyncMock()
+        return c, FakeJob, FakeDisconnect()
+
+    def _run(self, job_exc):
+        bm = self.bm
+        c, fake_job, dh = self._container(job_exc)
+        params = self.params_cls(max_tokens=16)
+
+        async def drive():
+            with mock.patch.object(bm, "ExLlamaV2ForkJobAsync", fake_job), \
+                    mock.patch.object(bm, "ExLlamaV2Grammar",
+                                      lambda: types.SimpleNamespace(filters=[])), \
+                    mock.patch.object(bm, "log_prompt", mock.Mock()), \
+                    mock.patch.object(bm, "log_generation_params", mock.Mock()), \
+                    mock.patch.object(bm.HealthManager, "add_unhealthy_event",
+                                      new=mock.AsyncMock()) as unhealthy:
+                try:
+                    async for _ in c.generate_gen(
+                            request_id="unittestid", prompt="hi", params=params,
+                            disconnect_handler=dh):
+                        pass
+                except Exception as ex:
+                    await asyncio.sleep(0)  # let ensure_future(create_generator) run
+                    return ex, unhealthy
+                return None, unhealthy
+
+        return asyncio.run(drive()) + (c,)
+
+    def test_gate_error_no_recreate(self):
+        exc, unhealthy, c = self._run(
+            FullReprocessExceededError("cap 24768, prompt 29199"))
+        self.assertIsInstance(exc, FullReprocessExceededError)
+        c.create_generator.assert_not_called()
+        unhealthy.assert_not_called()
+
+    def test_real_fault_still_recreates(self):
+        exc, unhealthy, c = self._run(RuntimeError("worker died"))
+        self.assertIsInstance(exc, RuntimeError)
+        c.create_generator.assert_called_once()
+        unhealthy.assert_called_once()
 
 
 if __name__ == "__main__":

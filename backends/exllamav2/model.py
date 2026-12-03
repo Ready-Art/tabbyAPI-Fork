@@ -46,7 +46,7 @@ from common.gen_logging import (
     log_prompt,
     log_response,
 )
-from common.errors import ContextLengthExceededError
+from common.errors import ContextLengthExceededError, FullReprocessExceededError
 from common.logger import xlogger
 from common.hardware import hardware_supports_flash_attn
 from common.health import HealthManager
@@ -2271,6 +2271,14 @@ class ExllamaV2Container(BaseModelContainer):
         except asyncio.CancelledError:
             if not job.cancelled:
                 await job.cancel()
+
+        except FullReprocessExceededError:
+            # Client-side 400 (max_reprocess_tokens gate), NOT a generator fault.
+            # Recreating here would cancel every unrelated job and wipe all slot
+            # lineages + the cold store, turning other conversations' natural
+            # continuations into blocked from-scratch prefills (2026-12-02 cascade).
+            # The endpoint maps this to HTTP 400 full_reprocess_disabled.
+            raise
 
         except Exception as ex:
             # Create a new generator since the current state is broken
