@@ -2344,10 +2344,13 @@ class ExLlamaV2ForkGeneratorAsync:
         """
         Slot-based concurrency for MP + MTP (max_batch > 1).
 
-        Phases: admit pending jobs into free cache rows (serialized chunked prefill,
-        with decode rounds interleaved between chunks so active jobs stall at most one
-        chunk), then shared batched MTP rounds until every active job finishes or new
-        work arrives. Plain (filters/banned-strings) jobs run solo between batches:
+        Phases: admit pending jobs into free cache rows as ONE consolidated prefill
+        phase (serialized full-chunk prefills back-to-back, no decode rounds between
+        admissions; jobs arriving mid-phase join it), then shared batched MTP rounds
+        until every active job finishes or new work arrives. Active decode jobs pause
+        for the prefill phase and resume at full speed when it ends -- the old
+        per-chunk decode interleave starved them to a few t/s for the whole prefill.
+        Plain (filters/banned-strings) jobs run solo between batches:
         admission stops, the active batch drains, the plain job runs on its own row
         through the verified streaming path, then batching resumes.
 
@@ -2448,9 +2451,40 @@ class ExLlamaV2ForkGeneratorAsync:
                         slots[r].job = None
                 continue
 
-            for j in [j for j in pending if j._fork_eligible and not self._pq_held(j)]:
-                if j not in pending:
-                    continue  # admitted by mid-prefill preemption during a prior admission
+            # Consolidated prefill phase: admit every queued eligible job back-to-back
+            # (full-chunk prefills, NO decode rounds between admissions). Jobs arriving
+            # DURING the phase are drained from _bq at each admission boundary and join
+            # the same phase -- one decode pause instead of one per arrival. The drain
+            # is non-blocking, so no waiting is added: the phase ends as soon as the
+            # queue is empty or slots / VRAM headroom run out. Active decode jobs pause
+            # for the phase and resume at full speed when it ends.
+            phase_admits = 0
+            phase_tokens = 0
+            while not shutdown:
+                while True:
+                    try:
+                        item = self._bq.get_nowait()
+                    except _thread_queue.Empty:
+                        break
+                    if item is None:
+                        shutdown = True
+                        break
+                    _tag(item)
+                    pending.append(item)
+                if shutdown:
+                    break
+                pending = [j for j in pending if not j.cancelled]
+                for j in pending:
+                    if not hasattr(j, "_fork_eligible"):
+                        j._fork_eligible = self._mp_mtp_eligible(j)
+                eligible = [j for j in pending
+                            if j._fork_eligible and not self._pq_held(j)]
+                if not eligible:
+                    break
+                # Shortest-prompt-first; aged jobs promote ahead (see _pq_key).
+                if self.priority_queue and len(eligible) > 1:
+                    eligible.sort(key=self._pq_key)
+                j = eligible[0]
                 free = [i for i, s in enumerate(slots)
                         if not s.active and s.job is None]
                 if not free:
@@ -2466,6 +2500,9 @@ class ExLlamaV2ForkGeneratorAsync:
                     continue
                 try:
                     self._admit_job(j, slots[r], r, driver, slots, pending)
+                    if slots[r].active:
+                        phase_admits += 1
+                        phase_tokens += j.input_ids.shape[-1]
                 except Exception as e:
                     if slots[r].job in (None, j):
                         slots[r].active = False
@@ -2477,6 +2514,10 @@ class ExLlamaV2ForkGeneratorAsync:
                         if not isinstance(e, FullReprocessExceededError):
                             slots[r].cache_valid = False
                     self._put(j, e)
+            if phase_admits > 1:
+                xlogger.info(
+                    f"MP batch: consolidated prefill phase -- {phase_admits} jobs "
+                    f"({phase_tokens} tok) prefilled back-to-back; decode resumes now")
 
             # Held abusers (or transient no-free-slot): avoid a busy spin while waiting.
             if pending and not any(s.active for s in slots):
@@ -2745,7 +2786,9 @@ class ExLlamaV2ForkGeneratorAsync:
 
     def _admit_job(self, job, slot, r, driver, slots, pending=None):
         """Prompt-cache decision + chunked prefill into row r, then arm the MTP row.
-        Decode rounds for already-active slots interleave between prefill chunks."""
+        Prefill runs full chunks with no decode rounds (consolidated phase); active
+        slots resume when the phase ends. Legacy per-chunk decode interleave is
+        opt-in via EXL2_PREFILL_DECODE_INTERLEAVE."""
         # `active` stays False through the whole chunked prefill, so a busy slot is
         # identified by its job reference; admitting into one would reset the row
         # under a running prefill / live driver state.
@@ -3112,16 +3155,19 @@ class ExLlamaV2ForkGeneratorAsync:
         # built-in drafter appends its own row KV there on reuse/clone/restore.
         _prefill_p0 = pg.cache.seq_lens[r]
         chunk_size = max(256, pg.config.max_input_len)
-        # Decode responsiveness during prefill: a full chunk (e.g. 4096 tok ~ 5 s)
-        # between decode rounds starves active generating slots to ~0.5 t/s. When
-        # other slots are active, cap the prefill STEP so a decode round runs every
-        # ~interleave tokens instead of every full chunk. Safe now that the INT8
-        # attention dispatch checks staging PER BATCH ROW (attn.py) -- a decode/verify
-        # round for non-prefilling rows reads INT8 primary even while another row
-        # prefills (the old global staging check routed it to stale fp16 staging ->
-        # degeneration). EXL2_PREFILL_DECODE_INTERLEAVE tokens (default 512; 0 = old
-        # full-chunk behavior). Step never exceeds chunk_size (SWA ring cap).
-        interleave = int(os.environ.get("EXL2_PREFILL_DECODE_INTERLEAVE", "512"))
+        # Consolidated prefill phase (DEFAULT): prefill runs full chunks with NO
+        # decode rounds between steps -- active slots pause until the phase ends,
+        # then resume at full speed. The old 512-token interleave gave active slots
+        # a round only every ~0.5-0.8 s (~3-5 t/s) for the WHOLE prefill, and the
+        # per-step regime switches slowed prefill itself; with several large prompts
+        # queued it destroyed decode throughput for minutes (user order 2026-12-03).
+        # Legacy opt-in: EXL2_PREFILL_DECODE_INTERLEAVE=<tokens> caps the prefill step
+        # and runs a decode round after each step. Safe because the INT8 attention
+        # dispatch checks staging PER BATCH ROW (attn.py) -- a decode/verify round for
+        # non-prefilling rows reads INT8 primary even while another row prefills (the
+        # old global staging check routed it to stale fp16 staging -> degeneration).
+        # Step never exceeds chunk_size (SWA ring cap).
+        interleave = int(os.environ.get("EXL2_PREFILL_DECODE_INTERLEAVE", "0"))
         n = prefill_ids.shape[-1]
         pos = 0
         logits = state = None
@@ -3137,9 +3183,9 @@ class ExLlamaV2ForkGeneratorAsync:
                 f"this counter is the cumulative progress)"
             )
         # INT8-primary KV: open the fp16 prefill staging for this row on every
-        # rank. Each chunk quantizes into the INT8 primary as it lands, so the
-        # decode rounds interleaved below read consistent INT8; the staging is
-        # freed in the finally (also on abort). No-op when INT8 KV is off.
+        # rank. Each chunk quantizes into the INT8 primary as it lands, so decode
+        # rounds (legacy interleave, or after the phase) read consistent INT8; the
+        # staging is freed in the finally (also on abort). No-op when INT8 KV is off.
         pg.prefill_staging_begin(r, pg.cache.seq_lens[r] + n)
         try:
             while pos < n:
@@ -3169,8 +3215,9 @@ class ExLlamaV2ForkGeneratorAsync:
                 if job.abort_event.is_set():
                     aborted = True
                     break
-                # Keep active jobs decoding during long prefills: stall <= one step.
-                if any(s.active for s in slots):
+                # Legacy opt-in interleave only (default 0 = consolidated phase:
+                # active slots pause until the whole prefill phase ends).
+                if interleave > 0 and any(s.active for s in slots):
                     self._batch_decode_round_safe(slots, driver)
                 # Priority preemption (opt-in priority_preempt): admit newly arrived
                 # SHORT jobs between chunks of a long prefill. Single-chunk jobs only,
