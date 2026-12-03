@@ -138,6 +138,8 @@ class ExllamaV2Container(BaseModelContainer):
     max_batch_size: Optional[int] = None
     prompt_cache_offload: bool = False
     prompt_cache_ram_limit_mb: int = 8192
+    prompt_cache_disk_path: str = ""
+    prompt_cache_disk_limit_mb: int = 102400
 
     # GPU split vars
     gpu_split: List[float] = []
@@ -622,21 +624,31 @@ class ExllamaV2Container(BaseModelContainer):
         # has no append-capable drafter prefill, so it stays excluded.
         self.prompt_cache_offload = unwrap(kwargs.get("prompt_cache_offload"), False)
         self.prompt_cache_ram_limit_mb = unwrap(kwargs.get("prompt_cache_ram_limit_mb"), 8192)
-        if self.prompt_cache_offload:
+        self.prompt_cache_disk_path = unwrap(kwargs.get("prompt_cache_disk_path"), "") or ""
+        self.prompt_cache_disk_limit_mb = unwrap(kwargs.get("prompt_cache_disk_limit_mb"), 102400)
+        if self.prompt_cache_offload or self.prompt_cache_disk_path:
             _hc_off = getattr(self.config.arch.lm, "hc_residual", False)
             if not (self.tp_backend == "mp" and self.use_mtp and not self.use_dflash
                     and (not self.use_builtin_mtp or not _hc_off)):
                 xlogger.warning(
-                    "prompt_cache_offload requires the mp tensor-parallel backend "
-                    "with MTP drafting (DFlash / Qwen4-Exp built-in MTP are not "
-                    "supported). Disabling offload."
+                    "prompt_cache_offload / prompt_cache_disk_path require the mp "
+                    "tensor-parallel backend with MTP drafting (DFlash / Qwen4-Exp "
+                    "built-in MTP are not supported). Disabling the cold tiers."
                 )
                 self.prompt_cache_offload = False
+                self.prompt_cache_disk_path = ""
             else:
+                _tiers = []
+                if self.prompt_cache_offload:
+                    _tiers.append(f"RAM cap {self.prompt_cache_ram_limit_mb} MB")
+                if self.prompt_cache_disk_path:
+                    _tiers.append(
+                        f"DISK cap {self.prompt_cache_disk_limit_mb} MB at "
+                        f"{self.prompt_cache_disk_path}")
                 xlogger.info(
-                    f"Fork MP+MTP: prompt-cache RAM offload enabled "
-                    f"(cap {self.prompt_cache_ram_limit_mb} MB, oldest/least-used "
-                    f"lineages evicted first)."
+                    f"Fork MP+MTP: prompt-cache cold tier enabled "
+                    f"({', '.join(_tiers)}; oldest/least-used lineages evicted first; "
+                    f"disk cache resets on restart/model change)."
                 )
 
         # Check whether the user's configuration supports flash/paged attention
@@ -1410,6 +1422,8 @@ class ExllamaV2Container(BaseModelContainer):
                     max_batch=self.max_batch_size,
                     prompt_cache_offload=self.prompt_cache_offload,
                     prompt_cache_ram_limit_mb=self.prompt_cache_ram_limit_mb,
+                    prompt_cache_disk_path=self.prompt_cache_disk_path,
+                    prompt_cache_disk_limit_mb=self.prompt_cache_disk_limit_mb,
                     priority_queue=self.priority_queue,
                     batch_window_ms=self.batch_window_ms,
                     batch_window_max_tokens=self.batch_window_max_tokens,

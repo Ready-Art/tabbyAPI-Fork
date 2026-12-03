@@ -339,9 +339,38 @@ class ModelConfig(BaseConfigModel):
         description=(
             "Host RAM cap for offloaded prompt-cache lineages, in MB (default: 8192).\n"
             "Only used when prompt_cache_offload is enabled. When the store is full,\n"
-            "the oldest/least-used lineages are dropped (a later request re-prefills\n"
-            "them). The cap is enforced before every offload; the cache system never\n"
-            "allocates VRAM and never exceeds this budget. EXPERIMENTAL."
+            "the oldest/least-used lineages are evicted first -- to the DISK tier when\n"
+            "prompt_cache_disk_path is set, otherwise dropped (a later request\n"
+            "re-prefills them). The cap is enforced before every offload; the cache\n"
+            "system never allocates VRAM and never exceeds this budget. EXPERIMENTAL."
+        ),
+        ge=256,
+    )
+    prompt_cache_disk_path: Optional[str] = Field(
+        None,
+        description=(
+            "Directory for the DISK tier of the prompt cache (default: None = off).\n"
+            "ExllamaV2 ReadyArt fork only, mp backend + MTP drafting. User-configured\n"
+            "path on NVMe/SSD. Works as VRAM+DISK (prompt_cache_offload false) or\n"
+            "VRAM+RAM+DISK (both enabled): RAM-cap evictions tier to disk instead of\n"
+            "being dropped, and disk-cap evictions delete the oldest/least-used\n"
+            "lineages. Each rank writes/reads its OWN shard files in parallel (KV\n"
+            "never crosses the process pipes); prompts are identified from a tiny\n"
+            "in-RAM index (token ids + metadata) without reading the multi-GB\n"
+            "payloads. Hard byte cap: prompt_cache_disk_limit_mb. The disk cache is\n"
+            "EPHEMERAL: reset on server restart and model change. Env overrides:\n"
+            "EXL2_PROMPT_DISK_PATH / EXL2_PROMPT_DISK_LIMIT_MB; EXL2_PROMPT_DISK=0\n"
+            "disables the disk tier. EXPERIMENTAL."
+        ),
+    )
+    prompt_cache_disk_limit_mb: Optional[int] = Field(
+        102400,
+        description=(
+            "Hard DISK cap for the prompt-cache disk tier, in MB (default: 102400\n"
+            "= 100 GB). Only used when prompt_cache_disk_path is set. When the store\n"
+            "is near full, the oldest/least-used lineages' files are deleted to make\n"
+            "room (same LRU semantics as the RAM tier); the disk never overfills\n"
+            "past this budget. EXPERIMENTAL."
         ),
         ge=256,
     )
