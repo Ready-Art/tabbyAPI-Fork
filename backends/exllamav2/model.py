@@ -110,6 +110,16 @@ except ImportError:
     EagleMistralDrafter = None
 
 
+def _resolve_weight_mode(new_val, legacy_bool) -> str:
+    """Resolve the fork's weight-precision options: the string option
+    (head_weights / mtp_weights: f16/fp16/int8/int4) wins when set; otherwise
+    the legacy bool (head_int8 / mtp_int8_weights) maps to int8."""
+    if new_val is not None:
+        v = str(new_val).lower()
+        return "fp16" if v in ("f16", "fp16") else v
+    return "int8" if legacy_bool else "fp16"
+
+
 class ExllamaV2Container(BaseModelContainer):
     """The model container class for ExLlamaV2 models."""
 
@@ -279,11 +289,14 @@ class ExllamaV2Container(BaseModelContainer):
             self.use_builtin_mtp = True
             self._draft_window_cfg = draft_args.get("draft_num_tokens")
             # Built-in drafter feature knobs (same keys as the assistant branch):
-            # sparse draft head + INT8 weight-only GEMVs + INT8 own-KV + draft graph.
+            # sparse draft head + INT8/INT4 weight-only GEMVs + INT8 own-KV + draft graph.
             self._sparse_head_cfg = unwrap(draft_args.get("sparse_draft_head"), 0)
-            os.environ["EXL2_MTP_INT8_W"] = (
-                "1" if unwrap(draft_args.get("mtp_int8_weights"), False) else "0"
+            _mtp_wmode = _resolve_weight_mode(
+                draft_args.get("mtp_weights"),
+                unwrap(draft_args.get("mtp_int8_weights"), False),
             )
+            os.environ["EXL2_MTP_WEIGHTS"] = _mtp_wmode
+            os.environ["EXL2_MTP_INT8_W"] = "1" if _mtp_wmode == "int8" else "0"
             os.environ["EXL2_MTP_INT8_KV"] = (
                 "1" if unwrap(draft_args.get("mtp_int8_kv"), False) else "0"
             )
@@ -374,9 +387,12 @@ class ExllamaV2Container(BaseModelContainer):
                         os.environ["EXL2_MTP_DRAFT_GRAPH"] = (
                             "1" if unwrap(draft_args.get("mtp_draft_graph"), False) else "0"
                         )
-                        os.environ["EXL2_MTP_INT8_W"] = (
-                            "1" if unwrap(draft_args.get("mtp_int8_weights"), False) else "0"
+                        _mtp_wmode = _resolve_weight_mode(
+                            draft_args.get("mtp_weights"),
+                            unwrap(draft_args.get("mtp_int8_weights"), False),
                         )
+                        os.environ["EXL2_MTP_WEIGHTS"] = _mtp_wmode
+                        os.environ["EXL2_MTP_INT8_W"] = "1" if _mtp_wmode == "int8" else "0"
                         os.environ["EXL2_MTP_INT8_KV"] = (
                             "1" if unwrap(draft_args.get("mtp_int8_kv"), False) else "0"
                         )
@@ -427,11 +443,13 @@ class ExllamaV2Container(BaseModelContainer):
             "1" if unwrap(kwargs.get("kv_cache_int8"), False) else "0"
         )
 
-        # INT8 weight-only lm_head (ReadyArt fork; default fp16). Read by the fork's
-        # linear load path (HB16 heads only), so set it before load.
-        os.environ["EXL2_HEAD_INT8"] = (
-            "1" if unwrap(kwargs.get("head_int8"), False) else "0"
+        # INT8/INT4 weight-only lm_head (ReadyArt fork; default fp16). Read by the
+        # fork's linear load path (HB16 heads only), so set it before load.
+        _head_wmode = _resolve_weight_mode(
+            kwargs.get("head_weights"), unwrap(kwargs.get("head_int8"), False)
         )
+        os.environ["EXL2_HEAD_WEIGHTS"] = _head_wmode
+        os.environ["EXL2_HEAD_INT8"] = "1" if _head_wmode == "int8" else "0"
 
         # MoE expert CPU/RAM offload by count (ReadyArt fork; default 0 = off). Read
         # by the MoE MLP constructor, so set it before load.

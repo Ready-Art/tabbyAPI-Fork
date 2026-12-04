@@ -456,17 +456,33 @@ class ModelConfig(BaseConfigModel):
     head_int8: Optional[bool] = Field(
         False,
         description=(
-            "INT8 weight-only lm_head (default: False = fp16).\n"
+            "DEPRECATED alias for head_weights: true = int8, false = fp16.\n"
+            "Kept for existing configs; head_weights takes precedence when set.\n"
             "ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_INT8. Requires an fp16\n"
             "(HB16) head checkpoint: at load, the head is quantized to symmetric\n"
-            "per-vocab-row INT8 with fp16 scales (same scheme as the drafter INT8\n"
+            "per-group(128) INT8 with fp16 scales (same scheme as the drafter INT8\n"
             "weights) and the fp16 copy is DROPPED — INT8 is primary, halving head\n"
             "VRAM (~-336 MB/rank on a 4-way vocab-parallel Gemma-4-31B head) and\n"
             "halving the logits GEMV weight traffic (decode, MTP verify and\n"
             "prefill last-token logits all run the INT8 kernel; graph-safe).\n"
             "Quantized HB8/HB6 heads are unaffected (still unsupported on MP).\n"
             "LoRA replacement heads stay fp16. Logits are slightly perturbed vs\n"
-            "fp16 (per-row absmax INT8); greedy argmax is preserved in practice."
+            "fp16; greedy argmax is preserved in practice."
+        ),
+    )
+    head_weights: Optional[Literal["f16", "fp16", "int8", "int4"]] = Field(
+        None,
+        description=(
+            "lm_head weight precision (default: fp16). Overrides head_int8.\n"
+            "ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_WEIGHTS. Requires an\n"
+            "fp16 (HB16) head checkpoint. int8: per-group(128) symmetric INT8,\n"
+            "~50% head VRAM, ~2x logits GEMV. int4: per-group(32) symmetric INT4\n"
+            "(packed nibbles), ~72% head VRAM, ~4x logits GEMV — coarser logits,\n"
+            "so MTP/EAGLE acceptance can drop more than INT8; A/B against int8.\n"
+            "The quantized copy is PRIMARY (fp16 dropped); decode, MTP verify and\n"
+            "prefill last-token logits all run the weight-only kernel (graph-safe).\n"
+            "Quantized HB8/HB6 heads are unaffected (still unsupported on MP).\n"
+            "LoRA replacement heads stay fp16."
         ),
     )
     moe_offload_experts: Optional[int] = Field(
@@ -753,14 +769,32 @@ class DraftModelConfig(BaseConfigModel):
     mtp_int8_weights: Optional[bool] = Field(
         False,
         description=(
-            "INT8 weight-only MTP drafter GEMVs (default: False). Sets EXL2_MTP_INT8_W.\n"
-            "ExllamaV2 ReadyArt fork only. Per-output-row symmetric INT8 + fp16 scales,\n"
-            "custom CUDA GEMV kernel (no Triton); halves the drafter's weight-read\n"
-            "bandwidth (the m=1 GEMV floor). Draft tokens shift slightly (quantization\n"
-            "error) -- speculative acceptance keeps the OUTPUT distribution exact;\n"
-            "only the acceptance rate can move. fp16 weights are kept for the sparse\n"
-            "head rebuild + fallback. Applies to the assistant AND the built-in\n"
-            "Qwen3.5/Qwen3.8 MTP drafters (prefill passes with >8 rows stay fp16)."
+            "DEPRECATED alias for mtp_weights: true = int8, false = fp16.\n"
+            "Kept for existing configs; mtp_weights takes precedence when set.\n"
+            "Sets EXL2_MTP_INT8_W. ExllamaV2 ReadyArt fork only. Per-output-row\n"
+            "symmetric INT8 + fp16 scales, custom CUDA GEMV kernel (no Triton);\n"
+            "halves the drafter's weight-read bandwidth (the m=1 GEMV floor).\n"
+            "Draft tokens shift slightly (quantization error) -- speculative\n"
+            "acceptance keeps the OUTPUT distribution exact; only the acceptance\n"
+            "rate can move. fp16 weights are kept for the sparse head rebuild +\n"
+            "fallback. Applies to the assistant AND the built-in Qwen3.5/Qwen3.8\n"
+            "MTP drafters (prefill passes with >8 rows stay fp16)."
+        ),
+    )
+    mtp_weights: Optional[Literal["f16", "fp16", "int8", "int4"]] = Field(
+        None,
+        description=(
+            "MTP drafter weight precision (default: fp16). Overrides mtp_int8_weights.\n"
+            "ExllamaV2 ReadyArt fork only. Sets EXL2_MTP_WEIGHTS. int8: symmetric\n"
+            "INT8 weight-only GEMVs (assistant/built-in: per-output-row; EAGLE:\n"
+            "per-group(128)), ~50% drafter weight VRAM. int4: per-group(32)\n"
+            "symmetric INT4 (packed nibbles), ~72% weight VRAM — coarser weights,\n"
+            "so draft acceptance can drop more than INT8; A/B against int8.\n"
+            "Custom CUDA GEMV kernels (no Triton). Speculative acceptance keeps\n"
+            "the OUTPUT distribution exact; only the acceptance rate can move.\n"
+            "Applies to the assistant, EAGLE AND the built-in Qwen3.5/Qwen3.8 MTP\n"
+            "drafters. Assistant/built-in keep fp16 originals for prefill (>8 rows)\n"
+            "+ sparse-head rebuild; EAGLE drops them (W8A16 block-dequant prefill)."
         ),
     )
     mtp_int8_kv: Optional[bool] = Field(

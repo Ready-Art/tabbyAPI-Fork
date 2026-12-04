@@ -266,18 +266,19 @@ model:
   # layers with head_dim 256/512; models with logit softcapping stay fp16.
   kv_cache_int8: false
 
-  # INT8 weight-only lm_head (default: False = fp16).
-  # ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_INT8. Requires an fp16 (HB16)
-  # head checkpoint: at load, the head is quantized to symmetric per-vocab-row
-  # INT8 with fp16 scales (same scheme as the drafter INT8 weights) and the
-  # fp16 copy is DROPPED — INT8 is primary, halving head VRAM (~-336 MB/rank on
-  # a 4-way vocab-parallel Gemma-4-31B head) and halving the logits GEMV weight
-  # traffic (decode, MTP verify and prefill last-token logits all run the INT8
-  # kernel; graph-safe). Quantized HB8/HB6 heads are unaffected (still
-  # unsupported on MP). LoRA replacement heads stay fp16. Logits are slightly
-  # perturbed vs fp16 (per-row absmax INT8); greedy argmax is preserved in
-  # practice.
-  head_int8: false
+  # lm_head weight precision: fp16 (default), int8 or int4.
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_WEIGHTS. Requires an fp16
+  # (HB16) head checkpoint: at load, the head is quantized to symmetric
+  # per-group INT8 (group 128) or INT4 (group 32, packed nibbles) with fp16
+  # scales and the fp16 copy is DROPPED — the quantized copy is primary.
+  # int8: ~50% head VRAM (~-336 MB/rank on a 4-way vocab-parallel Gemma-4-31B
+  # head), ~2x logits GEMV. int4: ~72% head VRAM, ~4x logits GEMV — coarser
+  # logits, so MTP/EAGLE acceptance can drop more than int8; A/B against int8.
+  # Decode, MTP verify and prefill last-token logits all run the weight-only
+  # kernel (graph-safe). Quantized HB8/HB6 heads are unaffected (still
+  # unsupported on MP). LoRA replacement heads stay fp16.
+  # Legacy alias: head_int8: true == head_weights: int8 (head_weights wins).
+  head_weights: fp16
 
   # MoE expert CPU/RAM offload BY EXPERT COUNT (default: 0 = off).
   # ExllamaV2 ReadyArt fork only. Sets EXL2_MOE_OFFLOAD. The last N experts
@@ -464,15 +465,18 @@ draft_model:
   # Eager drafting remains the fallback if capture fails.
   mtp_draft_graph: true
 
-  # INT8 weight-only MTP drafter GEMVs (default: False). Sets EXL2_MTP_INT8_W.
-  # ExllamaV2 ReadyArt fork only. Per-output-row symmetric INT8 + fp16 scales,
-  # custom CUDA GEMV kernel (no Triton); halves the drafter's weight-read
-  # bandwidth (the m=1 GEMV floor). Draft tokens shift slightly (quantization
-  # error) -- speculative acceptance keeps the OUTPUT distribution exact;
-  # only the acceptance rate can move. fp16 weights are kept for the sparse
-  # head rebuild + fallback. Applies to the assistant AND the built-in
-  # Qwen3.5/Qwen3.8 MTP drafters (prefill passes with >8 rows stay fp16).
-  mtp_int8_weights: false
+  # MTP drafter weight precision: fp16 (default), int8 or int4.
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_MTP_WEIGHTS. Weight-only GEMVs via
+  # custom CUDA kernels (no Triton). int8: ~50% drafter weight VRAM (assistant/
+  # built-in: per-output-row scales; EAGLE: per-group(128)). int4: per-group(32)
+  # packed nibbles, ~72% weight VRAM — coarser weights, so draft acceptance can
+  # drop more than int8; A/B against int8. Speculative acceptance keeps the
+  # OUTPUT distribution exact; only the acceptance rate can move. Applies to
+  # the assistant, EAGLE AND the built-in Qwen3.5/Qwen3.8 MTP drafters.
+  # Assistant/built-in keep fp16 originals for prefill (>8 rows) + sparse-head
+  # rebuild; EAGLE drops them (W8A16 block-dequant prefill).
+  # Legacy alias: mtp_int8_weights: true == mtp_weights: int8 (mtp_weights wins).
+  mtp_weights: fp16
 
   # INT8 MTP KV shadow (default: False). Sets EXL2_MTP_INT8_KV.
   # ExllamaV2 ReadyArt fork only. The drafter's gathered FULL-layer target
