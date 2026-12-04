@@ -1450,10 +1450,22 @@ class ExLlamaV2ForkGeneratorAsync:
     def _mp_mtp_eligible(self, job) -> bool:
         # BUG 104: MP MTP now supports sampling (exact-resync from the target's verified
         # logits, mirroring SP), so non-greedy requests no longer fall back to plain MP.
-        if job.filters or job.banned_strings:
+        #
+        # BUG 109: MP MTP also supports grammar/schema FILTERS. The batch driver applies
+        # them as a logit mask inside its acceptance walk and feeds each accepted token
+        # back into the filter state (filtered rows take the serial walk, since the
+        # allowed set at draft k depends on which drafts were accepted).
+        #
+        # Routing filtered jobs to the plain MP path was actively harmful, not merely
+        # slow: with kv_cache_int8 + sparse_draft_head the plain solo path does not
+        # maintain the state the quantized-KV / sparse-head decode depends on, and the
+        # scheduler could wedge (GPU idle, CPU pinned) until the client cancelled. Any
+        # job that still cannot be served by MTP is rejected at admission instead of
+        # silently falling back.
+        if job.banned_strings:
             xlogger.warning(
-                "Filters/banned strings are not supported by MP MTP; "
-                "using plain MP decoding for this request"
+                "banned_strings are not supported by MP MTP; using plain MP decoding "
+                "for this request"
             )
             return False
         return True
@@ -3365,7 +3377,8 @@ class ExLlamaV2ForkGeneratorAsync:
                          settings=job.gen_settings, tokenizer=self.tokenizer,
                          seq_ids=st.seq_ids, ban_tokens=ban,
                          full_states=torch.cat(_full_states, dim=1) if _full_states else None,
-                         prefill_start=_prefill_p0)
+                         prefill_start=_prefill_p0,
+                         filters=job.filters or None)
         slot.active = True
 
     def _batch_decode_round(self, slots, driver):
@@ -3391,8 +3404,14 @@ class ExLlamaV2ForkGeneratorAsync:
                 if slots[i].state.new_tokens < slots[i].job.min_new_tokens else None)
             for i in active
         }
+        # Grammar/schema filters per row. The driver applies them as a logit mask and
+        # advances their state with each accepted token, so filtered rows stay on the
+        # speculative MTP path instead of falling back to plain MP decoding.
+        filter_map = {
+            i: (slots[i].job.filters or None) for i in active
+        }
         toks = driver.step_batch(active, settings_map, self.tokenizer,
-                                 seq_ids_map, ban_map)
+                                 seq_ids_map, ban_map, filter_map)
         # Bursts (m_acc+1 tokens per refreshed row): consume in order; a stop/max
         # finish mid-burst deactivates the slot and discards the tail (the same
         # truncation the old one-token loop applied at round boundaries).
