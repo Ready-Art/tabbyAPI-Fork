@@ -1,7 +1,8 @@
+import json
 import traceback
 import typing
 from functools import lru_cache
-from typing import List
+from typing import List, Optional
 
 import torch
 from exllamav2 import ExLlamaV2, ExLlamaV2Tokenizer
@@ -11,6 +12,183 @@ from formatron.formatter import FormatterBuilder
 from formatron.integrations.exllamav2 import FormatterFilter, create_engine_vocabulary
 from formatron.schemas import json_schema
 from common.logger import xlogger
+
+
+def unwrap_oai_json_schema(schema) -> Optional[dict]:
+    """
+    Normalize the many shapes a JSON schema can arrive in and return the bare
+    schema document (the part formatron understands).
+
+    Clients send at least four different things:
+
+    1. A bare JSON Schema:            {"type": "object", "properties": {...}}
+    2. The OAI named-schema wrapper:  {"name": "x", "strict": true,
+                                       "schema": {"type": "object", ...}}
+       (this is what `response_format: {type: "json_schema", json_schema: {...}}`
+       carries, and it is also what most SDKs put in `json_schema`)
+    3. The wrapper with an extra nesting level from some SDKs:
+                                      {"json_schema": {"name": ..., "schema": ...}}
+    4. A JSON-encoded string of any of the above.
+
+    Returns None when the value cannot be interpreted as a schema.
+    """
+
+    # 4. JSON string
+    if isinstance(schema, str):
+        try:
+            schema = json.loads(schema)
+        except (json.JSONDecodeError, ValueError):
+            xlogger.error(
+                "Skipping because the JSON schema is a string that could not be parsed.",
+                {"schema": schema},
+            )
+            return None
+
+    if not isinstance(schema, dict):
+        return None
+
+    # 3. `{"json_schema": {...}}` (some SDKs wrap the wrapper)
+    inner = schema.get("json_schema")
+    if isinstance(inner, dict) and ("schema" in inner or "name" in inner):
+        schema = inner
+    elif isinstance(inner, str):
+        try:
+            schema = json.loads(inner)
+        except (json.JSONDecodeError, ValueError):
+            return None
+
+    # 2. OAI named-schema wrapper: `{"name": ..., "strict": ..., "schema": {...}}`
+    #    Only unwrap when `schema` really is a nested schema document, so a
+    #    legitimate schema that happens to have a `schema` property is untouched.
+    if isinstance(schema, dict) and "name" in schema and isinstance(schema.get("schema"), dict):
+        schema = schema["schema"]
+
+    if not isinstance(schema, dict):
+        return None
+
+    # Copy so we never mutate the request object that the caller still owns.
+    schema = dict(schema)
+
+    # Formatron compatibility: it cannot handle a union `type` list, and it
+    # rejects a schema with no `type` at all. Both are common in real payloads
+    # (nullable objects from pydantic/zod, and shorthand object schemas).
+    t = schema.get("type")
+    if isinstance(t, list):
+        non_null = [x for x in t if x != "null"]
+        if len(non_null) == 1:
+            schema["type"] = non_null[0]
+    elif t is None and any(
+        k in schema for k in ("properties", "required", "additionalProperties", "patternProperties")
+    ):
+        schema["type"] = "object"
+
+    return schema
+
+
+class LeadingCharacterFilter(ExLlamaV2Filter):
+    """
+    Force the first sampled character of a generation to be `char`.
+
+    A JSON-schema formatter accepts arbitrary leading whitespace before the value
+    and does not require the value to be an object/array, so under sampling the
+    model can open with newlines/indentation and then hit max_tokens inside that
+    whitespace -- the client receives a blank/whitespace "string" where it
+    expected an object. Pinning the first character removes that failure mode.
+
+    This filter constrains exactly one token and then goes completely inert. It
+    stays on the fast precomputed logit-mask path so it does not degrade the
+    schema filter's performance.
+    """
+
+    def __init__(self, model: ExLlamaV2, tokenizer: ExLlamaV2Tokenizer, char: str):
+        super().__init__(model, tokenizer)
+        self.char = char
+        self._done = False
+        self._mask: Optional[torch.Tensor] = None
+
+    def clone(self, c=None):
+        if c is None:
+            c = LeadingCharacterFilter.__new__(LeadingCharacterFilter)
+        c.model = self.model
+        c.tokenizer = self.tokenizer
+        c.sequence_str = self.sequence_str
+        c.char = self.char
+        c._done = self._done
+        c._mask = self._mask
+        return c
+
+    def _allowed_mask(self) -> torch.Tensor:
+        """Boolean mask (size = vocab) of tokens whose piece starts with `char`."""
+
+        if self._mask is None:
+            pieces = self.tokenizer.get_id_to_piece_list()
+            self._mask = torch.tensor(
+                [bool(p) and p[0] == self.char for p in pieces], dtype=torch.bool
+            )
+        return self._mask
+
+    def begin(self, prefix_str: str) -> None:
+        self._done = False
+
+    def reset(self) -> None:
+        self._done = False
+
+    def feed(self, token: int):
+        # One token is all we constrain; afterwards this filter is inert.
+        self._done = True
+
+    # Fast path: precomputed logit mask.
+
+    def can_mask_logits(self) -> bool:
+        return True
+
+    def use_background_worker(self) -> bool:
+        return False
+
+    def prepare_logit_mask(self) -> bool:
+        return True
+
+    def mask_logits(self, logits: torch.Tensor) -> torch.Tensor:
+        if self._done:
+            return logits
+        mask = self._allowed_mask()
+        if mask.numel() != logits.numel():
+            return logits
+        out = logits.clone()
+        out[~mask.to(logits.device)] = float("-inf")
+        return out
+
+    def get_next(self, mask: bool = False):
+        if mask:
+            # The sampler asserts this is True when using the logit-mask path.
+            return True
+        if self._done:
+            return None, None
+        return self._allowed_mask().nonzero().flatten().tolist(), set()
+
+
+def _leading_character(schema: dict) -> Optional[str]:
+    """Return the character a valid instance of `schema` must start with, if known."""
+
+    t = schema.get("type")
+
+    # `type` may legitimately be a list of alternatives, e.g. ["object", "null"]
+    if isinstance(t, list):
+        non_null = [x for x in t if x != "null"]
+        t = non_null[0] if len(non_null) == 1 else None
+
+    if t == "array":
+        return "["
+    if t == "object":
+        return "{"
+
+    # Untyped but structurally object-ish: still must be a JSON object.
+    if t is None and any(
+        k in schema for k in ("properties", "required", "additionalProperties", "patternProperties")
+    ):
+        return "{"
+
+    return None
 
 
 class ExLlamaV2Grammar:
@@ -31,6 +209,17 @@ class ExLlamaV2Grammar:
 
         # Create the parser
         try:
+            # Normalize OAI wrapper / JSON-string shapes down to a bare schema.
+            schema = unwrap_oai_json_schema(schema)
+            if schema is None:
+                xlogger.error(
+                    "Skipping because the JSON schema couldn't be interpreted.",
+                    {"schema": schema},
+                )
+                return
+
+            leading_character = _leading_character(schema)
+
             # Add fields required by formatron if not present
             if "$id" not in schema:
                 schema["$id"] = "https://example.com/example.json"
@@ -55,6 +244,24 @@ class ExLlamaV2Grammar:
 
         # Append the filters
         self.filters.append(lmfilter)
+
+        # A JSON schema formatter accepts any amount of leading whitespace before
+        # the value, and it does not force the value to be an object/array. Under
+        # sampling the model can therefore open with newlines/indentation and then
+        # run out of max_tokens inside that whitespace, returning an empty-looking
+        # response (and a client-side "expected object, received string" error).
+        # Pin the first character so the value always starts as JSON.
+        if leading_character is not None:
+            try:
+                self.filters.append(
+                    LeadingCharacterFilter(model, tokenizer, leading_character)
+                )
+            except Exception:
+                xlogger.error(
+                    "Could not build the JSON leading-character guard filter; "
+                    "continuing with the schema filter only.",
+                    {"exception": traceback.format_exc()},
+                )
 
     def add_regex_filter(
         self,

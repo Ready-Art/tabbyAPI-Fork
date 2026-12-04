@@ -65,6 +65,45 @@ def _reserve_capacity(request: Request, n_jobs: int):
     return fork_gen
 
 
+def _apply_response_format(data) -> None:
+    """Normalize the OAI `response_format` into a `json_schema` grammar constraint.
+
+    Supported forms:
+      - {"type": "json_object"}                        -> any JSON object
+      - {"type": "json_schema", "json_schema": {...}}   -> the given schema
+      - {"type": "json"}                               -> tabbyAPI's historical alias
+
+    A schema passed directly as the top-level `json_schema` argument (a tabbyAPI
+    extension) is left untouched; an explicit `response_format` wins over it.
+    """
+
+    rf = getattr(data, "response_format", None)
+    rf_type = (getattr(rf, "type", None) or "text").strip().lower()
+
+    if rf_type in ("json", "json_object"):
+        # `json_object` is the standard OAI name, `json` is tabbyAPI's alias for
+        # it. Constrain to a JSON object instead of leaving the model
+        # unconstrained -- previously `json_object` was not recognized at all, so
+        # the model replied with prose or ```json fenced blocks.
+        data.json_schema = {"type": "object"}
+        return
+
+    if rf_type == "json_schema":
+        schema = getattr(rf, "json_schema", None)
+        if schema is None:
+            xlogger.warning(
+                "response_format.type is 'json_schema' but no schema was supplied. "
+                "Falling back to a bare JSON object."
+            )
+            data.json_schema = {"type": "object"}
+        else:
+            data.json_schema = schema
+        return
+
+    # "text" (or an unknown type): no grammar constraint from response_format.
+    # Leave any top-level `json_schema` the client supplied in place.
+
+
 # Completions endpoint
 @router.post(
     "/v1/completions",
@@ -95,13 +134,7 @@ async def completion_request(request: Request, data: CompletionRequest) -> Compl
     fork_gen = _reserve_capacity(request, n_jobs)
 
     try:
-        # Set an empty JSON schema if the request wants a JSON response
-        if data.response_format.type == "json":
-            data.json_schema = {"type": "object"}
-
-        # Also accept specific schema from response_format
-        if data.response_format.type == "json_schema":
-            data.json_schema = data.response_format.json_schema
+        _apply_response_format(data)
 
         disconnect_handler = DisconnectHandler(request, "/v1/completions")
         await disconnect_handler.poll()
@@ -168,13 +201,7 @@ async def chat_completion_request(
             raise HTTPException(422, error_message)
         prompt, mm_embeddings = await apply_chat_template(data)
 
-        # Set an empty JSON schema if the request wants a JSON response
-        if data.response_format.type == "json":
-            data.json_schema = {"type": "object"}
-
-        # Also accept specific schema from response_format
-        if data.response_format.type == "json_schema":
-            data.json_schema = data.response_format.json_schema
+        _apply_response_format(data)
 
         disconnect_handler = DisconnectHandler(request, "/v1/chat/completions")
         await disconnect_handler.poll()
