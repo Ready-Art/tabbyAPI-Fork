@@ -191,6 +191,65 @@ def _leading_character(schema: dict) -> Optional[str]:
     return None
 
 
+# formatron's JSON-schema engine only accepts a root of type object or array:
+#
+#     ValueError: Root schema type must be 'object' or 'array'
+#
+# A root scalar is legal JSON Schema (and clients do send it -- a bare
+# {"type": "string"} for a classification reply, a nullable {"type": ["string",
+# "null"]}, and so on). Rather than drop the constraint entirely and let the
+# model emit prose, fall back to an equivalent regex constraint for the root
+# scalar. Returns (pattern, leading_character) or None when the schema is not a
+# plain scalar we can express.
+_SCALAR_PATTERNS = {
+    "string": r'"[^"\\]*(\\.[^"\\]*)*"',
+    "integer": r"-?(0|[1-9][0-9]*)",
+    "number": r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?",
+    "boolean": r"true|false",
+    "null": r"null",
+}
+
+_SCALAR_LEADING = {
+    "string": '"',
+    "integer": "-",
+    "number": "-",
+    "boolean": None,   # 't' or 'f'
+    "null": "n",
+}
+
+
+def _scalar_root_pattern(schema: dict) -> Optional[tuple]:
+    """Regex + leading character for a scalar-root schema, else None."""
+
+    t = schema.get("type")
+    if isinstance(t, list):
+        non_null = [x for x in t if x != "null"]
+        if len(non_null) != 1:
+            return None
+        t = non_null[0]
+    if t not in _SCALAR_PATTERNS:
+        return None
+    # An enum/const root is expressible exactly; prefer that over the broad type.
+    values = schema.get("enum")
+    if isinstance(values, list) and values:
+        import json as _json
+        alts = []
+        for v in values:
+            try:
+                alts.append(_json.dumps(v, ensure_ascii=False))
+            except Exception:
+                return None
+        return ("|".join(alts), alts[0][:1] if alts else None)
+    if "const" in schema:
+        import json as _json
+        try:
+            lit = _json.dumps(schema["const"], ensure_ascii=False)
+        except Exception:
+            return None
+        return (lit, lit[:1])
+    return (_SCALAR_PATTERNS[t], _SCALAR_LEADING.get(t))
+
+
 class ExLlamaV2Grammar:
     """ExLlamaV2 class for various grammar filters/parsers."""
 
@@ -220,16 +279,32 @@ class ExLlamaV2Grammar:
 
             leading_character = _leading_character(schema)
 
-            # Add fields required by formatron if not present
-            if "$id" not in schema:
-                schema["$id"] = "https://example.com/example.json"
-            if "$schema" not in schema:
-                schema["$schema"] = "http://json-schema.org/draft-07/schema#"
+            # formatron rejects a scalar root. Express it as a regex instead of
+            # silently dropping the constraint (which let the model answer in
+            # prose for a schema that asked for a bare string/number).
+            scalar = None
+            root_type = schema.get("type")
+            if isinstance(root_type, list):
+                non_null = [x for x in root_type if x != "null"]
+                root_type = non_null[0] if len(non_null) == 1 else root_type
+            if root_type not in ("object", "array") and root_type is not None:
+                scalar = _scalar_root_pattern(schema)
 
-            # Validate schema and create formatter
-            schema = json_schema.create_schema(schema)
-            f = FormatterBuilder()
-            f.append_line(f"{f.json(schema)}")
+            if scalar is not None:
+                pattern, leading_character = scalar
+                f = FormatterBuilder()
+                f.append_line(f"{f.regex(pattern)}")
+            else:
+                # Add fields required by formatron if not present
+                if "$id" not in schema:
+                    schema["$id"] = "https://example.com/example.json"
+                if "$schema" not in schema:
+                    schema["$schema"] = "http://json-schema.org/draft-07/schema#"
+
+                # Validate schema and create formatter
+                schema = json_schema.create_schema(schema)
+                f = FormatterBuilder()
+                f.append_line(f"{f.json(schema)}")
         except Exception:
             traceback.print_exc()
             xlogger.error(

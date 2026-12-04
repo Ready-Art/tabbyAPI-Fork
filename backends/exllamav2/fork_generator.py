@@ -2534,10 +2534,45 @@ class ExLlamaV2ForkGeneratorAsync:
             if pending and not any(s.active for s in slots):
                 time.sleep(0.02)
 
+            # Decode the active batch. Two separate hazards are handled here:
+            #
+            # 1. `pending` is non-empty but nothing could be admitted (every queued
+            #    job is held as a reprocess abuser, or no slot / VRAM headroom is
+            #    free). Breaking out of this loop immediately would send the outer
+            #    loop straight back to the admission phase, which cannot admit
+            #    anything either -- a 100% CPU spin with the GPU idle until the
+            #    held jobs age out or a client gives up. So only break for pending
+            #    work when a slot is actually free to take it.
+            #
+            # 2. A round that emits no tokens for any active row (all rows blocked
+            #    on a filter/mask edge, or a driver round that produced nothing)
+            #    would otherwise re-enter the round instantly and spin the CPU
+            #    while the GPU sits at 0%. Back off briefly and bail out after a
+            #    bounded number of consecutive empty rounds so the outer loop can
+            #    make progress instead of hanging forever.
+            empty_rounds = 0
             while any(s.active for s in slots):
-                self._batch_decode_round_safe(slots, driver)
+                emitted = self._batch_decode_round_safe(slots, driver)
+                if not emitted:
+                    empty_rounds += 1
+                    if empty_rounds >= 64:
+                        xlogger.warning(
+                            "MP batch: 64 consecutive decode rounds produced no tokens; "
+                            "yielding to the scheduler to avoid a busy spin."
+                        )
+                        break
+                    time.sleep(0.002)
+                else:
+                    empty_rounds = 0
                 if pending or shutdown:
-                    break
+                    # Only stop decoding when a free row can actually take the
+                    # queued work; otherwise keep generating and let the held jobs
+                    # age out (see hazard 1 above).
+                    if shutdown or any(
+                        not s.active and s.job is None for s in slots
+                    ):
+                        break
+                    continue
                 try:
                     item = self._bq.get_nowait()
                 except _thread_queue.Empty:
@@ -2565,11 +2600,13 @@ class ExLlamaV2ForkGeneratorAsync:
                 })
 
     def _batch_decode_round_safe(self, slots, driver):
+        """One decode round. Returns the number of tokens emitted (0 when the round
+        produced nothing, which the caller uses to detect a busy spin)."""
         self._watch_rounds = getattr(self, "_watch_rounds", 0) + 1
         if self._watch_rounds % 100 == 0:
             self._vram_watch(f"round {self._watch_rounds}")
         try:
-            self._batch_decode_round(slots, driver)
+            return self._batch_decode_round(slots, driver)
         except Exception as e:
             # A failed round (worker crash, CUDA error) must surface to every live job
             # instead of hanging their streams; invalidate the affected slots.
@@ -3346,7 +3383,7 @@ class ExLlamaV2ForkGeneratorAsync:
                 self._finish_slot(slots, i, driver, "max_new_tokens", extra_text=flush)
         active = [i for i, s in enumerate(slots) if s.active]
         if not active:
-            return
+            return 0
         settings_map = {i: slots[i].job.gen_settings for i in active}
         seq_ids_map = {i: slots[i].state.seq_ids for i in active}
         ban_map = {
@@ -3359,11 +3396,14 @@ class ExLlamaV2ForkGeneratorAsync:
         # Bursts (m_acc+1 tokens per refreshed row): consume in order; a stop/max
         # finish mid-burst deactivates the slot and discards the tail (the same
         # truncation the old one-token loop applied at round boundaries).
+        emitted = 0
         for i in active:
             for tok in toks.get(i, ()):
                 if not slots[i].active:
                     break
                 self._consume_token(slots, i, driver, tok)
+                emitted += 1
+        return emitted
 
     def _consume_token(self, slots, r, driver, tok):
         """One emitted token for slot r -- the sequential MTP token loop body, scoped
