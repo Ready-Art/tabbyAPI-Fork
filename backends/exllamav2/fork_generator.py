@@ -1836,7 +1836,7 @@ class ExLlamaV2ForkGeneratorAsync:
                     m1 = min(cached.shape[-1], n_prompt)
                     match1 = _prefix_match_len(ids_cpu, cached, m1)
                     p1 = min(match1, self._cached_pos)
-                    if match1 >= min_len and p1 > 0 and p1 - sw >= pg.cache.window_beg:
+                    if match1 >= min_len and p1 > 0 and max(0, p1 - sw) >= pg.cache.window_beg:
                         p_own = p1
                 if cold is not None and cold[2] > p_own:
                     rec, match_len, p = cold
@@ -1899,7 +1899,7 @@ class ExLlamaV2ForkGeneratorAsync:
                                     pg.mtp_reset_cache()
                                     start = 0
                                     kind = "cold restore (reset)"
-                            elif target - sw >= wb_now:
+                            elif max(0, target - sw) >= wb_now:
                                 # Ring covers [wb_now, boundary]; generation at target
                                 # needs [target - sw, target] -> full window coverage.
                                 if target < boundary:
@@ -1912,7 +1912,7 @@ class ExLlamaV2ForkGeneratorAsync:
                                 pg.mtp_reset_cache()
                                 start = 0
                                 kind = "cold restore (reset)"
-                        elif not self._hybrid and match_len - sw >= wb:
+                        elif not self._hybrid and max(0, match_len - sw) >= wb:
                             pg.truncate_cache(match_len)
                             start = match_len
                             kind = "cold restore (partial prefix)"
@@ -1933,7 +1933,7 @@ class ExLlamaV2ForkGeneratorAsync:
                                 start = 0
                             else:
                                 start -= 1
-                                if start - sw >= pg.cache.window_beg:
+                                if max(0, start - sw) >= pg.cache.window_beg:
                                     pg.truncate_cache(start)
                                 else:
                                     pg.mtp_reset_cache()
@@ -2073,7 +2073,7 @@ class ExLlamaV2ForkGeneratorAsync:
             # Require the live ring to cover the SWA window at start_p
             # ([start_p - sw, start_p]); truncating further back reads stale K/V
             # ("several replies back") -> fall through to a full reset + re-prefill.
-            if match >= min_len and p > 0 and start_p - sw >= pg.cache.window_beg:
+            if match >= min_len and p > 0 and max(0, start_p - sw) >= pg.cache.window_beg:
                 self._offload_scalar_lineage()
                 # Rewind to the ACTUAL prefill start: prefill appends at
                 # current_seq_len, so the exact-match last-token rewrite (start=p-1)
@@ -2671,7 +2671,7 @@ class ExLlamaV2ForkGeneratorAsync:
                 continue
             wb = cache.window_begs[i]
             m = min(src_ids.shape[-1], n, pos)
-            if m < min_len or m - sw <= wb:
+            if m < min_len or max(0, m - sw) < wb:
                 continue
             a, b = ids_cpu[0, :m], src_ids[0, :m]
             if torch.equal(a, b):
@@ -2680,9 +2680,11 @@ class ExLlamaV2ForkGeneratorAsync:
                 diff = (a != b).nonzero()
                 match = int(diff[0]) if diff.numel() else m
             # The cloned ring must cover the SWA window at the clone position
-            # ([match - sw, match]); a source whose ring shifted past that cannot
-            # serve a valid state (lower window K/V gone -> stale attention).
-            if match < min_len or match - sw <= wb:
+            # ([max(0, match - sw), match]); a source whose ring shifted past that
+            # cannot serve a valid state (lower window K/V gone -> stale attention).
+            # The window lower bound CLAMPS at 0: a position below the window size
+            # attends [0, match), which a ring from origin 0 fully covers.
+            if match < min_len or max(0, match - sw) < wb:
                 continue
             if best is None or match > best[1]:
                 best = (i, match)
@@ -2899,11 +2901,12 @@ class ExLlamaV2ForkGeneratorAsync:
                 match = _prefix_match_len(ids_cpu, slot.cached_ids, m)
                 p = min(match, slot.cached_pos)
                 # The live ring covers [window_begs[r], cached_pos]; generating at p
-                # attends [p - sw, p], so require p - sw >= window_begs[r] (full window
+                # attends [max(0, p - sw), p] (window lower bound clamps at 0), so
+                # require max(0, p - sw) >= window_begs[r] (full window
                 # coverage). Truncating further back leaves the lower SWA window stale
                 # -> the model reads old K/V ("several replies back"). Fall back to
                 # clone/cold/reset instead.
-                if (match >= min_len and 0 < p and p - sw >= pg.cache.window_begs[r]
+                if (match >= min_len and 0 < p and max(0, p - sw) >= pg.cache.window_begs[r]
                         and (n_prompt > p or p - 1 >= pg.cache.window_begs[r])
                         and not self._hybrid):
                     p_own = p
@@ -2936,7 +2939,7 @@ class ExLlamaV2ForkGeneratorAsync:
                 # while prefilling from p-1 left the row one token past the prompt
                 # (crash.txt CRASH 1 off-by-one).
                 start = p_own if n_prompt > p_own else p_own - 1
-                if start - sw >= pg.cache.window_begs[r]:
+                if max(0, start - sw) >= pg.cache.window_begs[r]:
                     pg.truncate_row(r, start)
                     prefill_ids = ids_cpu[:, start:]
                     partial = True
@@ -3048,12 +3051,13 @@ class ExLlamaV2ForkGeneratorAsync:
                                 pg.mtp_reset_row(r)
                                 start = 0
                                 kind = "cold restore (reset)"
-                        elif target - sw >= wb_now:
+                        elif max(0, target - sw) >= wb_now:
                             # The restored ring covers [wb_now, boundary]. Generating at
-                            # `target` attends the SWA window [target - sw, target], so
-                            # the ring must cover that whole span -- not just target >=
-                            # wb_now. A re-render diverging well before the boundary
-                            # leaves [target - sw, wb_now) MISSING -> reset + re-prefill.
+                            # `target` attends the SWA window [max(0, target - sw), target]
+                            # (lower bound clamps at 0), so the ring must cover that whole
+                            # span -- not just target >= wb_now. A re-render diverging well
+                            # before the boundary leaves [target - sw, wb_now) MISSING ->
+                            # reset + re-prefill.
                             if target < boundary:
                                 pg.truncate_row(r, target)
                             start = target
@@ -3063,7 +3067,7 @@ class ExLlamaV2ForkGeneratorAsync:
                             pg.mtp_reset_row(r)
                             start = 0
                             kind = "cold restore (reset)"
-                    elif not self._hybrid and match_len - sw >= wb:
+                    elif not self._hybrid and max(0, match_len - sw) >= wb:
                         # No snapshot rewind: truncate to the shared prefix inside the
                         # final live ring. Require the ring to cover the SWA window at
                         # match_len ([match_len - sw, match_len]); otherwise the lower
@@ -3088,7 +3092,7 @@ class ExLlamaV2ForkGeneratorAsync:
                             start = 0
                         else:
                             start -= 1
-                            if start - sw >= pg.cache.window_begs[r]:
+                            if max(0, start - sw) >= pg.cache.window_begs[r]:
                                 pg.truncate_row(r, start)
                             else:
                                 pg.mtp_reset_row(r)
@@ -3096,7 +3100,11 @@ class ExLlamaV2ForkGeneratorAsync:
                     if start == 0:
                         # Cold restore degenerated to a FULL re-prefill of a known
                         # lineage; the row was already reset above, so the snapshot
-                        # no longer describes live K/V.
+                        # no longer describes live K/V. Fields FIRST (log lines truncate).
+                        xlogger.info(
+                            f"[pcache-cold-reset] match={match_len} boundary={boundary} "
+                            f"sw={sw} wb={pg.cache.window_begs[r]} pos={cpos} "
+                            f"snap={has_snap} n_prompt={n_prompt} kind={kind}")
                         slot.cache_valid = False
                         slot.cached_ids = None
                         self._reprocess_gate(n_prompt, kind)
