@@ -430,7 +430,21 @@ def _create_formatter_filter(
 
     vocab = _create_cached_engine_vocabulary(tokenizer)
     f = formatter_builder.build(vocab, lambda tokens: tokenizer.decode(torch.tensor(tokens)))
-    return FormatterFilter(model, tokenizer, f)
+    filt = FormatterFilter(model, tokenizer, f)
+    # Force the CPU logit-mask path. formatron picks kbnf's TRITON kernel whenever
+    # triton is importable (get_fastest_compatible_logits_mask_fn), and that kernel
+    # launches CUDA work from whichever thread applies the mask. The batch scheduler
+    # applies masks from its own worker thread, which does not own the device
+    # context -- the launch hangs there while the other TP ranks block in the next
+    # NCCL collective, and after the 120 s watchdog the job dies with
+    # "Fatal Python error: Aborted". The pure-CPU mask is O(vocab) and negligible
+    # next to a decode round, so always prefer it.
+    try:
+        from formatron.integrations.utils import default_mask_logits_fn
+        filt._mask_logits_fn = default_mask_logits_fn
+    except Exception:
+        pass
+    return filt
 
 
 def clear_grammar_func_cache():
