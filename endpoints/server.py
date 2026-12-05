@@ -11,6 +11,8 @@ from common.errors import (
     context_length_exception_handler,
     FullReprocessHTTPException,
     full_reprocess_exception_handler,
+    GrammarHTTPException,
+    grammar_exception_handler,
 )
 from common.networking import get_global_depends
 from common.tabby_config import config
@@ -33,6 +35,7 @@ def setup_app(host: Optional[str] = None, port: Optional[int] = None):
     )
     app.add_exception_handler(ContextLengthHTTPException, context_length_exception_handler)
     app.add_exception_handler(FullReprocessHTTPException, full_reprocess_exception_handler)
+    app.add_exception_handler(GrammarHTTPException, grammar_exception_handler)
 
     # ALlow CORS requests
     app.add_middleware(

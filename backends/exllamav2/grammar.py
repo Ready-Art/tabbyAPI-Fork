@@ -12,6 +12,7 @@ from formatron.extractor import NonterminalExtractor
 from formatron.formatter import FormatterBuilder
 from formatron.integrations.exllamav2 import FormatterFilter, create_engine_vocabulary
 from formatron.schemas import json_schema
+from common.errors import GrammarTooComplexError
 from common.logger import xlogger
 
 
@@ -260,19 +261,25 @@ def _scalar_root_pattern(schema: dict) -> Optional[tuple]:
 # object -- every subset and ordering of absent keys is a distinct production --
 # and in the width of array cardinality ranges.
 #
-# For a perfectly legal schema it does not merely get slow: it spins forever at
-# 100% CPU *while holding the GIL*, on the asyncio event-loop thread, inside
-# ``assign_gen_params``. The whole server wedges: no new request is accepted,
-# every GPU sits at 0%, and only a client abort / process restart recovers it.
-# (Reproduced with ``{"type": "object", "properties": {30 x {"type": "string"}},
-# "additionalProperties": true}`` -- 30 optional properties, no ``required``.)
+# For a perfectly legal schema it does not merely get slow: it spins at 100%
+# CPU for minutes to forever. Run synchronously on the asyncio event-loop
+# thread (as it was inside ``assign_gen_params``), that wedges the WHOLE
+# server: no new request is accepted, every GPU sits at 0%, and only a process
+# restart recovers it. (Reproduced with ``{"type": "object", "properties":
+# {30 x {"type": "string"}}, "additionalProperties": true}``.)
 #
-# A wedged process cannot be rescued from Python: the C/Rust call never returns
-# to the interpreter, so no watchdog thread, signal or timeout can preempt it.
-# The only safe defence is to refuse to hand a pathological schema to the
-# compiler, so the request fails fast with a clear error instead of taking the
-# whole server down. Limits are generous for real tool-calling schemas and can
-# be tuned (or the guard disabled) via the environment.
+# Defence is two-layered:
+#   1. This structural guard rejects known-pathological shapes up front
+#      (cheap single tree walk, no formatron/kbnf work).
+#   2. The actual build runs OFF the event loop with a timeout (see
+#      ``generate_gen`` in backends/exllamav2/model.py). kbnf's compiler
+#      RELEASES the GIL (measured), so a slow build in a worker thread cannot
+#      wedge the loop; on timeout the request fails with a 400 while the
+#      server keeps serving. The guard alone is NOT sufficient: measured
+#      compile times show guard-passing schemas (12 optional props, 8 optional
+#      + additionalProperties:false, string maxLength 1000) still exceeding
+#      25 s, which is why the off-loop build is the hard guarantee.
+# Limits are tunable (or the guard disabled) via the environment.
 
 def _env_int(name: str, default: int) -> int:
     try:
@@ -291,13 +298,13 @@ _MAX_ARRAY_SPAN = _env_int("TABBY_GRAMMAR_MAX_ARRAY_SPAN", 64)
 # This score sums 2**optional over every object, which grows multiplicatively
 # with depth while staying additive across siblings.
 _MAX_SCHEMA_SCORE = _env_int("TABBY_GRAMMAR_MAX_SCORE", 8192)
+# kbnf expands counted character repetition like array cardinality: a string
+# with maxLength 1000 compiles for >25 s (measured), so the length SPAN needs
+# the same structural cap as minItems/maxItems.
+_MAX_STRING_SPAN = _env_int("TABBY_GRAMMAR_MAX_STRING_SPAN", 64)
 _GRAMMAR_GUARD_OFF = os.environ.get("TABBY_GRAMMAR_GUARD", "on").lower() in (
     "0", "off", "false", "no"
 )
-
-
-class GrammarTooComplexError(ValueError):
-    """A JSON schema that would hang (not merely slow down) the KBNF compiler."""
 
 
 def _resolve_local_ref(root, ref):
@@ -334,6 +341,8 @@ def _schema_complexity(schema: dict) -> dict:
         "worst_object_path": "",
         "worst_array_span": 0,
         "worst_array_path": "",
+        "worst_string_span": 0,
+        "worst_string_path": "",
         "score": 0,
         "score_path": "",
     }
@@ -402,6 +411,17 @@ def _schema_complexity(schema: dict) -> dict:
                 stats["worst_array_span"] = span
                 stats["worst_array_path"] = path
 
+        # Counted character repetition: maxLength expands per-length in the
+        # compiler. Unbounded strings (no maxLength) are a Kleene star and
+        # cheap; only a finite span costs productions.
+        smx = node.get("maxLength")
+        if isinstance(smx, int) and smx >= 0:
+            smn = node.get("minLength")
+            span = smx - (smn if isinstance(smn, int) and smn >= 0 else 0)
+            if span > stats["worst_string_span"]:
+                stats["worst_string_span"] = span
+                stats["worst_string_path"] = path
+
     walk(schema, "$", 0)
     return stats
 
@@ -445,6 +465,12 @@ def guard_schema_complexity(schema: dict) -> None:
             % (stats["worst_array_span"], stats["worst_array_path"],
                _MAX_ARRAY_SPAN)
         )
+    if stats["worst_string_span"] > _MAX_STRING_SPAN:
+        problems.append(
+            "string length span %d at %s (limit %d)"
+            % (stats["worst_string_span"], stats["worst_string_path"],
+               _MAX_STRING_SPAN)
+        )
     if not problems:
         return
 
@@ -453,11 +479,12 @@ def guard_schema_complexity(schema: dict) -> None:
         "and would hang the server: "
         + "; ".join(problems)
         + ". Mark the fields you need in `required` (optional properties are "
-        "exponential for the grammar compiler), narrow `minItems`/`maxItems`, "
+        "exponential for the grammar compiler), narrow `minItems`/`maxItems` "
+        "and `minLength`/`maxLength`, "
         "or split the schema into smaller objects. Limits are tunable via "
         "TABBY_GRAMMAR_MAX_OPTIONAL_PROPS / _MAX_OPTIONAL_TOTAL / _MAX_NODES / "
-        "_MAX_ARRAY_SPAN; TABBY_GRAMMAR_GUARD=off disables the check (not "
-        "recommended -- a pathological schema wedges the whole server)."
+        "_MAX_ARRAY_SPAN / _MAX_STRING_SPAN; TABBY_GRAMMAR_GUARD=off disables "
+        "the check (the off-loop build timeout still applies)."
     )
 
 
@@ -488,10 +515,10 @@ class ExLlamaV2Grammar:
                 )
                 return
 
-            # Refuse schemas that would hang the KBNF compiler (structured-output
-            # freeze). This must run BEFORE json_schema.create_schema /
-            # _create_formatter_filter: the compiler holds the GIL forever on a
-            # pathological schema and no in-process timeout can interrupt it.
+            # Refuse known-pathological schemas up front (structured-output
+            # freeze, BUG 123). The off-loop build timeout in generate_gen is
+            # the hard guarantee; this guard fails fast without burning a
+            # worker thread on a schema that can never compile.
             guard_schema_complexity(schema)
 
             leading_character = _leading_character(schema)
@@ -522,6 +549,11 @@ class ExLlamaV2Grammar:
                 schema = json_schema.create_schema(schema)
                 f = FormatterBuilder()
                 f.append_line(f"{f.json(schema)}")
+        except GrammarTooComplexError:
+            # Surface to the client as a 400 (see generate_gen / endpoints).
+            # Silently dropping the constraint here would hand back unconstrained
+            # prose for a request that demanded structured output.
+            raise
         except Exception:
             traceback.print_exc()
             xlogger.error(

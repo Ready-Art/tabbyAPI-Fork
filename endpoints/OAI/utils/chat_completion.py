@@ -12,6 +12,8 @@ from common.errors import (
     ContextLengthHTTPException,
     FullReprocessExceededError,
     FullReprocessHTTPException,
+    GrammarTooComplexError,
+    GrammarHTTPException,
 )
 from common.logger import xlogger
 import re
@@ -21,6 +23,7 @@ from common.multimodal import MultimodalEmbeddingWrapper
 from common.networking import (
     get_context_length_generator_error,
     get_full_reprocess_generator_error,
+    get_grammar_generator_error,
     get_generator_error,
     handle_request_error,
     DisconnectHandler,
@@ -673,6 +676,10 @@ async def stream_generate_chat_completion(
         yield get_full_reprocess_generator_error(str(exc))
         yield "[DONE]"
 
+    except GrammarTooComplexError as exc:
+        yield get_grammar_generator_error(str(exc))
+        yield "[DONE]"
+
     except Exception as e:
         xlogger.error("Error during chat completion", str(e), details=f"\n{str(e)}")
         yield get_generator_error("Chat completion aborted. Please check the server console.")
@@ -749,6 +756,10 @@ async def generate_chat_completion(
     except FullReprocessExceededError as exc:
         error_message = handle_request_error(str(exc), exc_info=False).error.message
         raise FullReprocessHTTPException(error_message) from exc
+
+    except GrammarTooComplexError as exc:
+        error_message = handle_request_error(str(exc), exc_info=False).error.message
+        raise GrammarHTTPException(error_message) from exc
 
     except Exception as exc:
         error_message = handle_request_error(

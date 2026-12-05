@@ -2751,6 +2751,9 @@ class ExLlamaV2ForkGeneratorAsync:
         if pos < min_len or pos != slot.cached_pos:
             return
         try:
+            _t0 = time.perf_counter()
+            if os.environ.get("EXL2_OFFLOAD_DEBUG", "0") == "1":
+                xlogger.info(f"[offload-dbg] slot {r} save start (pos={pos})")
             if not self._cold_store.make_room(
                     _estimate_offload_bytes(pg, r, pos, pg.cache.window_begs[r])):
                 return
@@ -2759,6 +2762,12 @@ class ExLlamaV2ForkGeneratorAsync:
                 return
             rec = self._cold_store.put(bundle, slot.cached_ids, pos,
                                        pg.cache.window_begs[r], slot.prompt_boundary)
+            _dt = time.perf_counter() - _t0
+            if _dt > 5.0:
+                xlogger.warning(
+                    f"[prompt-offload] slot {r} lineage save took {_dt:.1f}s "
+                    f"(pos={pos}); see EXL2_OFFLOAD_DEBUG=1 phase traces"
+                )
             if rec is not None:
                 xlogger.info(
                     f"[prompt-offload] slot {r} lineage -> {rec['tier'].upper()} "

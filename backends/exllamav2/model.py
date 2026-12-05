@@ -46,7 +46,11 @@ from common.gen_logging import (
     log_prompt,
     log_response,
 )
-from common.errors import ContextLengthExceededError, FullReprocessExceededError
+from common.errors import (
+    ContextLengthExceededError,
+    FullReprocessExceededError,
+    GrammarTooComplexError,
+)
 from common.logger import xlogger
 from common.hardware import hardware_supports_flash_attn
 from common.health import HealthManager
@@ -59,6 +63,11 @@ from common.transformers_utils import HFModel
 from common.utils import calculate_rope_alpha, coalesce, unwrap
 from endpoints.core.types.model import ModelCard, ModelCardParameters
 from endpoints.OAI.utils.tools import is_supported_format
+
+# Off-loop grammar build timeout (BUG 123). Generous for real tool-calling
+# schemas (simple ones compile in ~0.25 s); bounds pathological compiles so a
+# single request cannot hold a worker thread forever without an error.
+_GRAMMAR_BUILD_TIMEOUT_S = float(os.environ.get("TABBY_GRAMMAR_BUILD_TIMEOUT", "20"))
 
 # ReadyArt exllamav2 fork extensions (SWA cache, TP process group, MTP drafter).
 # Guarded so the container keeps working with upstream exllamav2 installs.
@@ -1929,6 +1938,7 @@ class ExllamaV2Container(BaseModelContainer):
         params: BaseSamplerRequest,
         gen_settings: ExLlamaV2Sampler.Settings,
         grammar_handler: ExLlamaV2Grammar,
+        skip_filters: bool = False,
     ):
         # Apply settings
         gen_settings.temperature = params.temperature
@@ -2010,17 +2020,13 @@ class ExllamaV2Container(BaseModelContainer):
                     self.encode_tokens(s)[-1] for s in params.dry_sequence_breakers
                 }
 
-        # Add JSON schema filter if it exists
-        if params.json_schema:
-            grammar_handler.add_json_schema_filter(params.json_schema, self.model, self.tokenizer)
-
-        # Add regex filter if it exists
-        if params.regex_pattern:
-            grammar_handler.add_regex_filter(params.regex_pattern, self.model, self.tokenizer)
-
-        # Add EBNF filter if it exists
-        if params.grammar_string:
-            grammar_handler.add_kbnf_filter(params.grammar_string, self.model, self.tokenizer)
+        # Grammar/schema filters: built here only for callers that do NOT use
+        # the off-loop path. generate_gen passes skip_filters=True and awaits
+        # _build_grammar_filters in a worker thread instead -- the kbnf compiler
+        # can spin for minutes on a legal schema, and running it on the event
+        # loop wedges the whole server (BUG 123).
+        if not skip_filters:
+            self._build_grammar_filters(params, grammar_handler)
 
         # Speculative Ngram
         if self.use_mtp and params.speculative_ngram:
@@ -2067,6 +2073,24 @@ class ExllamaV2Container(BaseModelContainer):
                     xlogger.warning(
                         f"Logit bias: Token {token_id} not present in the model's vocab. Skipping."
                     )
+
+    def _build_grammar_filters(
+        self,
+        params: BaseSamplerRequest,
+        grammar_handler: ExLlamaV2Grammar,
+    ):
+        """Compile the request's grammar/schema filters. Runs in a worker thread
+        (see generate_gen): the kbnf compiler releases the GIL, so a slow build
+        here cannot wedge the event loop."""
+
+        if params.json_schema:
+            grammar_handler.add_json_schema_filter(params.json_schema, self.model, self.tokenizer)
+
+        if params.regex_pattern:
+            grammar_handler.add_regex_filter(params.regex_pattern, self.model, self.tokenizer)
+
+        if params.grammar_string:
+            grammar_handler.add_kbnf_filter(params.grammar_string, self.model, self.tokenizer)
 
     # Adds logprobs to a generation chunk
     def handle_logprobs(self, result: dict, generation: dict):
@@ -2167,7 +2191,33 @@ class ExllamaV2Container(BaseModelContainer):
             params,
             gen_settings,
             grammar_handler,
+            skip_filters=True,
         )
+
+        # BUG 123: compile grammar/schema filters OFF the event loop. The kbnf
+        # compiler can spin for minutes on a perfectly legal schema (measured:
+        # 12 optional properties > 25 s); run synchronously here it wedged the
+        # whole server (CPU 100%, GPUs 0%, no request served until restart).
+        # kbnf releases the GIL, so a worker-thread build keeps the loop live;
+        # the timeout bounds the request, and a timed-out build's thread is
+        # abandoned (it finishes or spins harmlessly off-loop). The structural
+        # guard in grammar.py rejects known-pathological schemas before this.
+        if params.json_schema or params.regex_pattern or params.grammar_string:
+            loop = asyncio.get_running_loop()
+            try:
+                await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None, self._build_grammar_filters, params, grammar_handler
+                    ),
+                    timeout=_GRAMMAR_BUILD_TIMEOUT_S,
+                )
+            except asyncio.TimeoutError:
+                raise GrammarTooComplexError(
+                    f"Grammar/schema compilation exceeded {_GRAMMAR_BUILD_TIMEOUT_S:.0f}s "
+                    "and was abandoned to keep the server responsive. Simplify the "
+                    "schema (mark fields `required`, narrow minItems/maxItems and "
+                    "minLength/maxLength) or raise TABBY_GRAMMAR_BUILD_TIMEOUT."
+                ) from None
 
         # Set banned strings
         banned_strings = params.banned_strings

@@ -10,10 +10,13 @@ from common.errors import (
     ContextLengthHTTPException,
     FullReprocessExceededError,
     FullReprocessHTTPException,
+    GrammarTooComplexError,
+    GrammarHTTPException,
 )
 from common.networking import (
     get_context_length_generator_error,
     get_full_reprocess_generator_error,
+    get_grammar_generator_error,
     get_generator_error,
     handle_request_disconnect,
     handle_request_error,
@@ -108,6 +111,8 @@ async def stream_generation(data: GenerateRequest, request: Request):
         yield get_context_length_generator_error(str(exc))
     except FullReprocessExceededError as exc:
         yield get_full_reprocess_generator_error(str(exc))
+    except GrammarTooComplexError as exc:
+        yield get_grammar_generator_error(str(exc))
     except Exception:
         yield get_generator_error(
             f"Kobold generation {data.genkey} aborted. Please check the server console."
@@ -134,6 +139,9 @@ async def get_generation(data: GenerateRequest, request: Request):
     except FullReprocessExceededError as exc:
         error_message = handle_request_error(str(exc), exc_info=False).error.message
         raise FullReprocessHTTPException(error_message) from exc
+    except GrammarTooComplexError as exc:
+        error_message = handle_request_error(str(exc), exc_info=False).error.message
+        raise GrammarHTTPException(error_message) from exc
     except Exception as exc:
         error_message = handle_request_error(
             f"Completion {request.state.id} aborted. Maybe the model was unloaded? "
