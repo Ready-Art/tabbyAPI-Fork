@@ -1,4 +1,5 @@
 import json
+import os
 import traceback
 import typing
 from functools import lru_cache
@@ -250,6 +251,216 @@ def _scalar_root_pattern(schema: dict) -> Optional[tuple]:
     return (_SCALAR_PATTERNS[t], _SCALAR_LEADING.get(t))
 
 
+# ---------------------------------------------------------------------------
+# Schema complexity guard (structured-output freeze, BUG 123)
+# ---------------------------------------------------------------------------
+# formatron compiles a JSON schema into a KBNF pushdown automaton inside
+# ``kbnf.InternalEngine.__init__`` (reached from ``FormatterBuilder.build``).
+# That compiler is exponential in the number of *optional* properties per
+# object -- every subset and ordering of absent keys is a distinct production --
+# and in the width of array cardinality ranges.
+#
+# For a perfectly legal schema it does not merely get slow: it spins forever at
+# 100% CPU *while holding the GIL*, on the asyncio event-loop thread, inside
+# ``assign_gen_params``. The whole server wedges: no new request is accepted,
+# every GPU sits at 0%, and only a client abort / process restart recovers it.
+# (Reproduced with ``{"type": "object", "properties": {30 x {"type": "string"}},
+# "additionalProperties": true}`` -- 30 optional properties, no ``required``.)
+#
+# A wedged process cannot be rescued from Python: the C/Rust call never returns
+# to the interpreter, so no watchdog thread, signal or timeout can preempt it.
+# The only safe defence is to refuse to hand a pathological schema to the
+# compiler, so the request fails fast with a clear error instead of taking the
+# whole server down. Limits are generous for real tool-calling schemas and can
+# be tuned (or the guard disabled) via the environment.
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+_MAX_SCHEMA_NODES = _env_int("TABBY_GRAMMAR_MAX_NODES", 4000)
+_MAX_OPTIONAL_PROPS_PER_OBJECT = _env_int("TABBY_GRAMMAR_MAX_OPTIONAL_PROPS", 12)
+_MAX_OPTIONAL_PROPS_TOTAL = _env_int("TABBY_GRAMMAR_MAX_OPTIONAL_TOTAL", 32)
+_MAX_ARRAY_SPAN = _env_int("TABBY_GRAMMAR_MAX_ARRAY_SPAN", 64)
+# Nesting MULTIPLIES the optional-property cost (each level's absent-key
+# combinations combine with the next), so a per-object cap alone is not enough:
+# four nested objects with 12 optional properties each is 2^48 productions.
+# This score sums 2**optional over every object, which grows multiplicatively
+# with depth while staying additive across siblings.
+_MAX_SCHEMA_SCORE = _env_int("TABBY_GRAMMAR_MAX_SCORE", 8192)
+_GRAMMAR_GUARD_OFF = os.environ.get("TABBY_GRAMMAR_GUARD", "on").lower() in (
+    "0", "off", "false", "no"
+)
+
+
+class GrammarTooComplexError(ValueError):
+    """A JSON schema that would hang (not merely slow down) the KBNF compiler."""
+
+
+def _resolve_local_ref(root, ref):
+    """Resolve a local ``#/...`` JSON pointer, or None when external/invalid."""
+
+    if ref == "#":
+        return root
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    node = root
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, dict):
+            if part not in node:
+                return None
+            node = node[part]
+        elif isinstance(node, list):
+            try:
+                node = node[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+    return node
+
+
+def _schema_complexity(schema: dict) -> dict:
+    """Walk a schema and report the metrics that drive KBNF compile blow-up."""
+
+    stats = {
+        "nodes": 0,
+        "optional_total": 0,
+        "worst_object": 0,
+        "worst_object_path": "",
+        "worst_array_span": 0,
+        "worst_array_path": "",
+        "score": 0,
+        "score_path": "",
+    }
+    # Local $ref targets already expanded, so a recursive schema is followed once
+    # per definition instead of infinitely.
+    seen_refs = set()
+
+    def walk(node, path, depth, mult=1):
+        if depth > 96:
+            return
+        stats["nodes"] += 1
+
+        if isinstance(node, list):
+            for i, sub in enumerate(node):
+                walk(sub, "%s[%d]" % (path, i), depth + 1, mult)
+            return
+        if not isinstance(node, dict):
+            return
+
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref not in seen_refs:
+            seen_refs.add(ref)
+            target = _resolve_local_ref(schema, ref)
+            if target is not None:
+                walk(target, "%s->%s" % (path, ref), depth + 1, mult)
+
+        props = node.get("properties")
+        if isinstance(props, dict):
+            required = node.get("required")
+            req = set(required) if isinstance(required, list) else set()
+            n_opt = sum(1 for k in props if k not in req)
+            if n_opt > stats["worst_object"]:
+                stats["worst_object"] = n_opt
+                stats["worst_object_path"] = path
+            stats["optional_total"] += n_opt
+            # 2**n_opt productions for this object, MULTIPLIED down the nesting
+            # chain: an absent-key combination at one level combines with every
+            # combination below it. Capped so a deep chain cannot overflow.
+            mult = mult * (1 << min(n_opt, 24))
+            if mult > stats["score"]:
+                stats["score"] = mult
+                stats["score_path"] = path
+            for k, sub in props.items():
+                walk(sub, "%s.%s" % (path, k), depth + 1, mult)
+
+        for key in (
+            "items", "additionalProperties", "patternProperties", "prefixItems",
+            "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contains",
+            "propertyNames", "dependentSchemas", "$defs", "definitions",
+        ):
+            sub = node.get(key)
+            if isinstance(sub, dict):
+                if key in ("additionalProperties", "items", "not", "if", "then", "else"):
+                    walk(sub, "%s.%s" % (path, key), depth + 1, mult)
+                else:
+                    for k, v in sub.items():
+                        walk(v, "%s.%s.%s" % (path, key, k), depth + 1, mult)
+            elif isinstance(sub, list):
+                for i, v in enumerate(sub):
+                    walk(v, "%s.%s[%d]" % (path, key, i), depth + 1, mult)
+
+        mn, mx = node.get("minItems"), node.get("maxItems")
+        if isinstance(mn, int) and isinstance(mx, int) and mx >= mn:
+            span = mx - mn
+            if span > stats["worst_array_span"]:
+                stats["worst_array_span"] = span
+                stats["worst_array_path"] = path
+
+    walk(schema, "$", 0)
+    return stats
+
+
+def guard_schema_complexity(schema: dict) -> None:
+    """Raise GrammarTooComplexError when the schema would wedge the compiler.
+
+    Runs before any formatron/kbnf work. Cheap (a single tree walk) and purely
+    structural, so it never changes the generated grammar for schemas that pass.
+    """
+
+    if _GRAMMAR_GUARD_OFF:
+        return
+
+    stats = _schema_complexity(schema)
+    problems = []
+    if stats["nodes"] > _MAX_SCHEMA_NODES:
+        problems.append(
+            "%d schema nodes (limit %d)" % (stats["nodes"], _MAX_SCHEMA_NODES)
+        )
+    if stats["worst_object"] > _MAX_OPTIONAL_PROPS_PER_OBJECT:
+        problems.append(
+            "%d optional properties in one object at %s (limit %d)"
+            % (stats["worst_object"], stats["worst_object_path"],
+               _MAX_OPTIONAL_PROPS_PER_OBJECT)
+        )
+    if stats["optional_total"] > _MAX_OPTIONAL_PROPS_TOTAL:
+        problems.append(
+            "%d optional properties in total (limit %d)"
+            % (stats["optional_total"], _MAX_OPTIONAL_PROPS_TOTAL)
+        )
+    if stats["score"] > _MAX_SCHEMA_SCORE:
+        problems.append(
+            "grammar complexity score %d at %s (limit %d; driven by nested "
+            "optional properties)"
+            % (stats["score"], stats["score_path"], _MAX_SCHEMA_SCORE)
+        )
+    if stats["worst_array_span"] > _MAX_ARRAY_SPAN:
+        problems.append(
+            "array cardinality span %d at %s (limit %d)"
+            % (stats["worst_array_span"], stats["worst_array_path"],
+               _MAX_ARRAY_SPAN)
+        )
+    if not problems:
+        return
+
+    raise GrammarTooComplexError(
+        "This JSON schema is too complex to compile into a grammar constraint "
+        "and would hang the server: "
+        + "; ".join(problems)
+        + ". Mark the fields you need in `required` (optional properties are "
+        "exponential for the grammar compiler), narrow `minItems`/`maxItems`, "
+        "or split the schema into smaller objects. Limits are tunable via "
+        "TABBY_GRAMMAR_MAX_OPTIONAL_PROPS / _MAX_OPTIONAL_TOTAL / _MAX_NODES / "
+        "_MAX_ARRAY_SPAN; TABBY_GRAMMAR_GUARD=off disables the check (not "
+        "recommended -- a pathological schema wedges the whole server)."
+    )
+
+
 class ExLlamaV2Grammar:
     """ExLlamaV2 class for various grammar filters/parsers."""
 
@@ -276,6 +487,12 @@ class ExLlamaV2Grammar:
                     {"schema": schema},
                 )
                 return
+
+            # Refuse schemas that would hang the KBNF compiler (structured-output
+            # freeze). This must run BEFORE json_schema.create_schema /
+            # _create_formatter_filter: the compiler holds the GIL forever on a
+            # pathological schema and no in-process timeout can interrupt it.
+            guard_schema_complexity(schema)
 
             leading_character = _leading_character(schema)
 
