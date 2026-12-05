@@ -827,9 +827,10 @@ class DraftModelConfig(BaseConfigModel):
         ),
     )
     eagle_verify: Optional[bool] = Field(
-        False,
+        None,
         description=(
-            "Run a load-time EAGLE verification warmup (default: False). Sets\n"
+            "Run a load-time EAGLE verification warmup (default: unset = keep the\n"
+            "launch env EXL2_EAGLE_VERIFY). Sets\n"
             "EXL2_EAGLE_VERIFY. ExllamaV2 ReadyArt fork only, EAGLE drafter. On the\n"
             "loaded server it prefills a fixed prompt and logs two checks: (1) the\n"
             "drafter's head(normed(target_states)) reproduces the target's own logits\n"
