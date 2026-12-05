@@ -826,6 +826,21 @@ class DraftModelConfig(BaseConfigModel):
             "fan-out (probe / rebuild / fallback) runs eager outside the graph."
         ),
     )
+    eagle_verify: Optional[bool] = Field(
+        False,
+        description=(
+            "Run a load-time EAGLE verification warmup (default: False). Sets\n"
+            "EXL2_EAGLE_VERIFY. ExllamaV2 ReadyArt fork only, EAGLE drafter. On the\n"
+            "loaded server it prefills a fixed prompt and logs two checks: (1) the\n"
+            "drafter's head(normed(target_states)) reproduces the target's own logits\n"
+            "(cosine ~1 / argmax match) -- verifies the EAGLE IMPLEMENTATION (state\n"
+            "plumbing + norm + head), independent of the finetune; (2) drafter drafts\n"
+            "vs the target's OWN greedy continuation -- the acceptance signal. If (1)\n"
+            "passes but (2) is zero, the drafter is correct but mismatched to this\n"
+            "target (e.g. a base-trained EAGLE head on a finetune); if (1) fails, it\n"
+            "is an implementation fault. Look for '[eagle-verify]' lines in the log."
+        ),
+    )
 
 
 class SamplingConfig(BaseConfigModel):

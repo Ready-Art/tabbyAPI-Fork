@@ -408,6 +408,9 @@ class ExllamaV2Container(BaseModelContainer):
                         os.environ["EXL2_MTP_TP"] = (
                             "1" if unwrap(draft_args.get("mtp_tp"), False) else "0"
                         )
+                        os.environ["EXL2_EAGLE_VERIFY"] = (
+                            "1" if unwrap(draft_args.get("eagle_verify"), False) else "0"
+                        )
                     xlogger.info(
                         f"{'DFlash' if self.use_dflash else ('EAGLE' if self.use_eagle else 'MTP')} "
                         f"drafting enabled: "
