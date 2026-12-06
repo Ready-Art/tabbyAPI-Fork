@@ -675,8 +675,6 @@ class _ColdPromptStore:
             if m < min_len:
                 continue
             match = _prefix_match_len(ids_cpu, rec["ids"], m)
-            if match < min_len:
-                continue
             p = min(match, rec["pos"])
             # Restorable if the shared prefix reaches into the FINAL live ring
             # (p > wb), OR -- when generation shifted the ring past the divergence
@@ -686,7 +684,22 @@ class _ColdPromptStore:
             # its document instead of re-prefilling it.
             snap_ok = (rec["snap_wb"] is not None and rec["prompt_boundary"] > 0
                        and match >= rec["snap_wb"])
-            if p <= rec["wb"] and not snap_ok:
+            accepted = match >= min_len and (p > rec["wb"] or snap_ok)
+            # Boundary-document fallback (2026-12-06): a re-rendered / thought-stripped
+            # continuation diverges from the FULL cached history early (match < min_len,
+            # or the final ring shifted past it), yet still shares the lineage's
+            # prompt-boundary DOCUMENT prefix. Match against that prefix and let the
+            # restore rewind to the boundary snapshot + prefill only the re-rendered
+            # tail. This ONLY widens candidate SELECTION -- the restore still validates
+            # SWA window coverage before reusing any K/V, so it cannot serve stale state.
+            if not accepted and rec["snap_wb"] is not None and rec["prompt_boundary"] > 0:
+                bm = min(rec["prompt_boundary"], n, rec["pos"])
+                bmatch = _prefix_match_len(ids_cpu, rec["ids"], bm)
+                if bmatch >= min_len and bmatch >= rec["snap_wb"]:
+                    match = bmatch
+                    p = min(bmatch, rec["pos"])
+                    accepted = True
+            if not accepted:
                 continue
             if (best is None or match > best[1]
                     or (match == best[1] and best[0]["tier"] == "disk"
