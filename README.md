@@ -75,7 +75,7 @@ and multiprocess (`mp`) tensor parallelism, MTP speculative decoding on both, TP
 
 > **Scope.** Built and tested on **SM86 (Ampere — RTX 3090)**, end-to-end on **Gemma-4-31B-IT**
 > and **Qwen3.8-27B**. **Qwen3.8-27B is fully supported** on the MP path: hybrid GDN CUDA kernel
-> + graphs, built-in MTP with **batch 1–4**, `kv_cache_int8`, `mtp_weights` (int8/int4), `mtp_int8_kv`,
+> + graphs, built-in MTP with **batch 1–4**, `kv_cache_int8`, `mtp_weights` (int8/q6/int4), `mtp_int8_kv`,
 > `sparse_draft_head`, `mtp_tp` (TP-sharded drafter head, default on),
 > `prompt_cache_offload` (hybrid GDN state travels with the lineage),
 > `priority_queue` + `priority_preempt` (alias `prompt_preempt`) — verified on a real EXL2.5
@@ -263,15 +263,19 @@ tiering idle conversations to host RAM under a **whole-server** byte cap so the 
 budget is not a hard limit on cached conversations when sharing the API; **experimental
 prompt-cache DISK tier** opt-in via `prompt_cache_disk_path` + `prompt_cache_disk_limit_mb`
 (VRAM+DISK or VRAM+RAM+DISK) — per-rank shard files on NVMe/SSD with parallel I/O, index-only
-prompt identification, LRU eviction under a hard byte cap, reset on restart/model change; **INT8 KV cache**
-opt-in via `kv_cache_int8` (default fp16) — INT8-primary storage (no fp16 shadow) halving
-KV VRAM and long-context decode/verify KV reads; **priority
+prompt identification, LRU eviction under a hard byte cap, reset on restart/model change; **quantized KV cache**
+opt-in via `kv_cache` / `kv_cache_k` / `kv_cache_v` and `swa_kv_cache[_k|_v]` (default fp16) —
+**fp16 / int8 / q6 / int4**, K and V independent, sliding-window rings configured separately,
+primary storage (no fp16 shadow) cutting KV VRAM ~50–75% and the long-context decode/verify
+KV read with it (legacy alias `kv_cache_int8`); **priority
 prompt scheduler** opt-in via `priority_queue` — shortest-first admission plus a
 reprocess-abuse penalty for shared-API serving; **hard full-prefill cap**
 `max_reprocess_tokens` (default off) — from-scratch prefills over the limit get
 HTTP 400 while continuations and edits keep working; **engram storage modes** `ngram_mode`
 disk/ram/hybrid for n-gram models; full-sampler
-MTP on both SP and MP, no LoRAs on MP, CUDA graphs and FlashInfer knobs) are documented in
+MTP on both SP and MP, **LoRAs on TP/MP** (including row-parallel `down_proj`, per-row
+adapter masks in multi-batch), **grammar/JSON-schema filters on MP + MTP**, CUDA graphs and
+FlashInfer knobs) are documented in
 **[docs/11.-ReadyArt-ExLlamaV2-Fork.md](docs/11.-ReadyArt-ExLlamaV2-Fork.md)**.
 
 **DFlash (experimental):** the fork also supports
