@@ -84,7 +84,8 @@ and multiprocess (`mp`) tensor parallelism, MTP speculative decoding on both, TP
 > **Scope.** Built and tested on **SM86 (Ampere — RTX 3090)**, end-to-end on **Gemma-4-31B-IT**
 > and **Qwen3.8-27B**. **Qwen3.8-27B is fully supported** on the MP path: hybrid GDN CUDA kernel
 > + graphs, built-in MTP with **batch 1–4**, `kv_cache_int8`, `mtp_weights` (int8/q6/int4), `mtp_int8_kv`,
-> `sparse_draft_head`, `mtp_tp` (TP-sharded drafter head, default on),
+> `sparse_draft_head` + `sparse_weights` (subset precision fp16/int8/q6/int4, independent of the drafter),
+> `mtp_tp` (TP-sharded drafter head, default on),
 > `prompt_cache_offload` (hybrid GDN state travels with the lineage),
 > `priority_queue` + `priority_preempt` (alias `prompt_preempt`) — verified on a real EXL2.5
 > checkpoint (B=1 greedy parity vs plain decode).

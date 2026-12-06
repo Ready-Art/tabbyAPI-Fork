@@ -619,6 +619,22 @@ draft_model:
   # + sparse-head rebuild; EAGLE drops them (W8A16 block-dequant prefill).
   mtp_weights:
 
+  # Sparse draft head subset weight precision (default: None = follow
+  # mtp_weights). ExllamaV2 ReadyArt fork only. Sets EXL2_SPARSE_WEIGHTS.
+  # Requires sparse_draft_head > 0. The frequency-subset vocab columns are
+  # re-quantized from fp16 head rows on every rebuild, so this is
+  # INDEPENDENT of the drafter layer precision: e.g. keep the drafter int8
+  # but the subset fp16 for maximum draft fidelity, or push the subset to
+  # int4/q6 for a smaller/faster master-local GEMV. int8: per-group(128)
+  # symmetric (per-row fallback when hidden % 128 != 0); int4: per-group(32)
+  # packed nibbles; q6: per-group(32) 6-bit (4 weights / 3 bytes).
+  # Custom CUDA GEMV kernels (no Triton).
+  # Verification always uses the target's FULL head, so the output
+  # distribution stays exact; only the acceptance rate can move.
+  # Applies to the assistant, EAGLE, built-in Qwen3.5/Qwen3.8 and DFlash
+  # sparse heads.
+  sparse_weights:
+
   # INT8 MTP KV shadow (default: False). Sets EXL2_MTP_INT8_KV.
   # ExllamaV2 ReadyArt fork only. The drafter's gathered FULL-layer target
   # K/V shadow gets an INT8 copy (per-(token,head) scales) read by the int8

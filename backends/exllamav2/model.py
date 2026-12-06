@@ -306,6 +306,11 @@ class ExllamaV2Container(BaseModelContainer):
             )
             os.environ["EXL2_MTP_WEIGHTS"] = _mtp_wmode
             os.environ["EXL2_MTP_INT8_W"] = "1" if _mtp_wmode == "int8" else "0"
+            # Sparse-head subset precision override; only set when present so a
+            # launch-time EXL2_SPARSE_WEIGHTS survives (unset = follow mtp_weights).
+            _sw = draft_args.get("sparse_weights")
+            if _sw is not None:
+                os.environ["EXL2_SPARSE_WEIGHTS"] = str(_sw).strip().lower()
             os.environ["EXL2_MTP_INT8_KV"] = (
                 "1" if unwrap(draft_args.get("mtp_int8_kv"), False) else "0"
             )
@@ -392,6 +397,12 @@ class ExllamaV2Container(BaseModelContainer):
                         16 if self.use_dflash else (3 if self.use_eagle else 6),
                     )
                     self.draft_device = unwrap(draft_args.get("draft_device"), 0)
+                    # Sparse-head subset precision override (also for DFlash);
+                    # only set when present so a launch-time EXL2_SPARSE_WEIGHTS
+                    # survives (unset = follow the drafter's weight mode).
+                    _sw = draft_args.get("sparse_weights")
+                    if _sw is not None:
+                        os.environ["EXL2_SPARSE_WEIGHTS"] = str(_sw).strip().lower()
                     if not self.use_dflash:
                         os.environ["EXL2_MTP_DRAFT_GRAPH"] = (
                             "1" if unwrap(draft_args.get("mtp_draft_graph"), False) else "0"

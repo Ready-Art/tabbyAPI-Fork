@@ -942,6 +942,25 @@ class DraftModelConfig(BaseConfigModel):
             "+ sparse-head rebuild; EAGLE drops them (W8A16 block-dequant prefill)."
         ),
     )
+    sparse_weights: Optional[Literal["f16", "fp16", "int8", "int4", "q6"]] = Field(
+        None,
+        description=(
+            "Sparse draft head subset weight precision (default: None = follow\n"
+            "mtp_weights). ExllamaV2 ReadyArt fork only. Sets EXL2_SPARSE_WEIGHTS.\n"
+            "Requires sparse_draft_head > 0. The frequency-subset vocab columns are\n"
+            "re-quantized from fp16 head rows on every rebuild, so this is\n"
+            "INDEPENDENT of the drafter layer precision: e.g. keep the drafter int8\n"
+            "but the subset fp16 for maximum draft fidelity, or push the subset to\n"
+            "int4/q6 for a smaller/faster master-local GEMV. int8: per-group(128)\n"
+            "symmetric (per-row fallback when hidden % 128 != 0); int4: per-group(32)\n"
+            "packed nibbles; q6: per-group(32) 6-bit (4 weights / 3 bytes).\n"
+            "Custom CUDA GEMV kernels (no Triton).\n"
+            "Verification always uses the target's FULL head, so the output\n"
+            "distribution stays exact; only the acceptance rate can move.\n"
+            "Applies to the assistant, EAGLE, built-in Qwen3.5/Qwen3.8 and DFlash\n"
+            "sparse heads."
+        ),
+    )
     mtp_int8_kv: Optional[bool] = Field(
         False,
         description=(
