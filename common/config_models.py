@@ -59,6 +59,16 @@ class NetworkConfig(BaseConfigModel):
             "Disable fetching external content in response to requests,such as images from URLs."
         ),
     )
+    disable_text_completion: Optional[bool] = Field(
+        False,
+        description=(
+            "Fully disable the text completions endpoint (default: False).\n"
+            "When true, POST /v1/completions answers 404 with an explanatory error,\n"
+            "and the built-in BeaverNet agent stops advertising that path (chat\n"
+            "completions keep working). Kobold routes are unaffected — disable them\n"
+            "via api_servers."
+        ),
+    )
     sse_ping_interval: Optional[int] = Field(
         15,
         ge=0,
@@ -111,6 +121,18 @@ class LoggingConfig(BaseConfigModel):
         False,
         description=(
             "Enable request logging (default: False).\nNOTE: Only use this for debugging!"
+        ),
+    )
+    log_request_summary: Optional[bool] = Field(
+        True,
+        description=(
+            "Log one summary line per generation request (default: True).\n"
+            "Shows where the request came from (BeaverNET via the built-in agent,\n"
+            "or a direct client with its address), the route, model, whether it is\n"
+            "tool usage and/or reasoning usage or regular chat, and streaming.\n"
+            "Example: Request 3f9a2c1d: BeaverNET POST /v1/chat/completions\n"
+            "model=my-model kind=chat+tools+reasoning stream=yes.\n"
+            "Applies to chat completions, completions and Kobold generate."
         ),
     )
     log_chat_completion_requests: Optional[bool] = Field(

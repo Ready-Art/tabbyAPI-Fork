@@ -43,6 +43,10 @@
 > **BeaverNet sharing is built in (opt-in).** Share your instance on [BeaverNet](https://net.beaverai.org) — a community pool of LLM compute — over one outgoing WebSocket: no public URL, tunnel or open port. Enable with `beavernet.enable: true` + your account key; the loaded model is registered unlisted until you choose to list it. Uses the local API key, never the admin key. Implemented against agent protocol v1 and mock-server tested (17 tests), but **untested against the live BeaverNet service** — it should be wired in right; validate the first live connection with an unlisted model. [Setup and options.](docs/06.-Sharing.md)
 
 > [!NOTE]
+>
+> **Request source + kind logging.** Every generation request logs one line saying where it came from (`BeaverNET` via the built-in agent, or `direct(<client address>)`) and whether it is tool usage, reasoning usage or regular chat — e.g. `Request 3f9a2c1d: BeaverNET POST /v1/chat/completions model=my-model kind=chat+tools+reasoning stream=yes`. On by default (`logging.log_request_summary`). Text completions can be fully disabled with `network.disable_text_completion: true` (404 on `/v1/completions`; the BeaverNet agent drops the path too). [Server options.](docs/02.-Server-options.md)
+
+> [!NOTE]
 > 
 > Want to run GGUF models? Take a look at [YALS](https://github.com/theroyallab/YALS), TabbyAPI's sister project.
 

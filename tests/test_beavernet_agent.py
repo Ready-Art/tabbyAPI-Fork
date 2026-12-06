@@ -230,6 +230,7 @@ class BeaverNetAgentTests(unittest.IsolatedAsyncioTestCase):
         await self.server.stop()
         auth.AUTH_KEYS, auth.DISABLE_AUTH = self._old_auth
         config.beavernet = BeavernetConfig()
+        config.network.disable_text_completion = False
         os.chdir(self.old_cwd)
         self.tmp.cleanup()
 
@@ -633,6 +634,28 @@ class BeaverNetAgentTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.3)
         self.assertTrue(getattr(self.server, "scenario_done", False))
         self.assertEqual(self.stub.calls[0]["headers"].get("x-api-key"), "local-api")
+        # origin marker for tabby's request summary log
+        self.assertEqual(self.stub.calls[0]["headers"].get("x-tabby-source"), "beavernet")
+
+    async def test_disable_text_completion_drops_path_and_refuses(self):
+        config.network.disable_text_completion = True
+
+        async def scenario(ws, hello, request, index):
+            self.assertNotIn("POST /v1/completions", hello["paths"])
+            self.assertIn("POST /v1/chat/completions", hello["paths"])
+            # even if sent, the agent refuses it before touching the app
+            await send_request(ws, "r1", "POST", "/v1/completions", b"{}")
+            head, body, error, _ = await collect_response(ws, "r1")
+            self.assertIsNone(head)
+            self.assertEqual(error["kind"], "refused")
+            self.server.scenario_done = True
+
+        self.server.scenario = scenario
+        self.start_agent()
+        await self.wait_connected()
+        await asyncio.sleep(0.3)
+        self.assertTrue(getattr(self.server, "scenario_done", False))
+        self.assertEqual(self.stub.calls, [])
 
     async def test_auto_register_selects_loaded_model_unlisted(self):
         config.beavernet = BeavernetConfig(

@@ -58,6 +58,13 @@ ALLOWED_PATHS = [
 ]
 
 
+def allowed_paths() -> list[str]:
+    """The advertised path list, honoring server-level route gates."""
+    if config.network.disable_text_completion:
+        return [p for p in ALLOWED_PATHS if p != "POST /v1/completions"]
+    return list(ALLOWED_PATHS)
+
+
 def _machine_id() -> Optional[str]:
     for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
         try:
@@ -240,7 +247,7 @@ class BeaverNetAgent:
                 "new": bool(config.beavernet.new_upstream),
                 "device": self._device_id(),
                 "agent": {"name": AGENT_NAME, "version": AGENT_VERSION},
-                "paths": ALLOWED_PATHS,
+                "paths": allowed_paths(),
                 "features": [],
                 "max_inflight": int(config.beavernet.max_inflight),
             }
@@ -505,7 +512,7 @@ class BeaverNetAgent:
             await self._send_end(ws, rid)
 
         try:
-            if f"{req.method} {req.path}" not in ALLOWED_PATHS:
+            if f"{req.method} {req.path}" not in allowed_paths():
                 await self._send_error(ws, rid, "refused", f"path not served: {req.method} {req.path}")
                 return
             await self._call_asgi(
@@ -550,6 +557,9 @@ class BeaverNetAgent:
         req_headers = {str(k).lower(): str(v) for k, v in headers.items()}
         req_headers.setdefault("content-type", "application/json")
         req_headers["host"] = f"{self.host}:{self.port}"
+        # Marks the origin for tabby's per-request summary log
+        # (common/request_summary.py); never leaves this process.
+        req_headers["x-tabby-source"] = "beavernet"
         # Loop protection: pass the hop header through (protocol requirement).
         # Local credentials stay in this process; use the API (non-admin) key so
         # /v1/models lists only what is loaded, as BeaverNet expects.

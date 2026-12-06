@@ -9,6 +9,7 @@ from common.auth import check_api_key
 from common.debug_requests import log_chat_completion_request
 from common.model import check_embeddings_container, check_model_container
 from common.networking import handle_request_error, DisconnectHandler, run_with_request_disconnect
+from common.request_summary import log_request_summary
 from common.tabby_config import config
 from common.logger import xlogger
 from endpoints.OAI.types.completion import CompletionRequest, CompletionResponse
@@ -106,7 +107,7 @@ def _apply_response_format(data) -> None:
 # Completions endpoint
 @router.post(
     "/v1/completions",
-    dependencies=[Depends(check_api_key)],
+    dependencies=[Depends(check_api_key), Depends(log_request_summary)],
 )
 async def completion_request(request: Request, data: CompletionRequest) -> CompletionResponse:
     """
@@ -114,6 +115,13 @@ async def completion_request(request: Request, data: CompletionRequest) -> Compl
 
     If stream = true, this returns an SSE stream.
     """
+
+    if config.network.disable_text_completion:
+        raise HTTPException(
+            404,
+            "Text completions are disabled on this server (network.disable_text_completion). "
+            "Use /v1/chat/completions instead.",
+        )
 
     raw_json = await request.json()
     xlogger.debug("[ENDPOINT] /v1/completions", {"raw": raw_json})
@@ -166,7 +174,11 @@ async def completion_request(request: Request, data: CompletionRequest) -> Compl
 # Chat completions endpoint
 @router.post(
     "/v1/chat/completions",
-    dependencies=[Depends(check_api_key), Depends(log_chat_completion_request)],
+    dependencies=[
+        Depends(check_api_key),
+        Depends(log_chat_completion_request),
+        Depends(log_request_summary),
+    ],
 )
 async def chat_completion_request(
     request: Request, data: ChatCompletionRequest

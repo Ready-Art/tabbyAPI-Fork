@@ -23,6 +23,13 @@ network:
   # Disable fetching external content in response to requests,such as images from URLs.
   disable_fetch_requests: false
 
+  # Fully disable the text completions endpoint (default: False).
+  # When true, POST /v1/completions answers 404 with an explanatory error,
+  # and the built-in BeaverNet agent stops advertising that path (chat
+  # completions keep working). Kobold routes are unaffected — disable them
+  # via api_servers.
+  disable_text_completion: false
+
   # Seconds between SSE keep-alive pings on streaming responses (default: 15).
   # Pings are SSE comments, ignored by compliant clients, and prevent
   # connections from dropping during long prefills.
@@ -52,6 +59,15 @@ logging:
   # Enable request logging (default: False).
   # NOTE: Only use this for debugging!
   log_requests: false
+
+  # Log one summary line per generation request (default: True).
+  # Shows where the request came from (BeaverNET via the built-in agent,
+  # or a direct client with its address), the route, model, whether it is
+  # tool usage and/or reasoning usage or regular chat, and streaming.
+  # Example: Request 3f9a2c1d: BeaverNET POST /v1/chat/completions
+  # model=my-model kind=chat+tools+reasoning stream=yes.
+  # Applies to chat completions, completions and Kobold generate.
+  log_request_summary: true
 
   # Write every /v1/chat/completions request to logs/debug/ as JSON (default: False).
   # PRIVACY WARNING: Enabling this creates a comprehensive request log, including the full message history and generation parameters. API keys are redacted, but prompts and user-provided content are preserved for bug-report reproduction.

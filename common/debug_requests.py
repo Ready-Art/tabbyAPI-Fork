@@ -9,6 +9,7 @@ import aiofiles
 from fastapi import Request
 
 from common.logger import xlogger
+from common.request_summary import classify_request, describe_source
 from common.tabby_config import config
 
 
@@ -78,6 +79,8 @@ async def write_chat_completion_request_log(request: Request, body: dict) -> Pat
             "method": request.method,
             "url": f"[REDACTED]{request.url.path}",
             "path": request.url.path,
+            "source": describe_source(request),
+            "kind": classify_request(request, body),
             "query": redact_sensitive_values(dict(request.query_params)),
             "headers": redact_headers(request.headers),
             "body": redact_sensitive_values(body),
