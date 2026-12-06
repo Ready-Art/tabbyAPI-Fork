@@ -274,9 +274,18 @@ reprocess-abuse penalty for shared-API serving; **hard full-prefill cap**
 HTTP 400 while continuations and edits keep working; **engram storage modes** `ngram_mode`
 disk/ram/hybrid for n-gram models; full-sampler
 MTP on both SP and MP, **LoRAs on TP/MP** (including row-parallel `down_proj`, per-row
-adapter masks in multi-batch), **grammar/JSON-schema filters on MP + MTP**, CUDA graphs and
+adapter masks in multi-batch), **grammar/JSON-schema filters on MP + MTP**, a **reasoning
+budget** (`reasoning_budget_tokens` / `reasoning_budget_message`, also per-request) that caps
+thought-channel tokens then forces the closer + a nudge and lets the model answer — MTP
+speculative speed is preserved outside the brief forcing window, CUDA graphs and
 FlashInfer knobs) are documented in
 **[docs/11.-ReadyArt-ExLlamaV2-Fork.md](docs/11.-ReadyArt-ExLlamaV2-Fork.md)**.
+
+**Streaming keep-alive:** `network.sse_ping_interval` (default 15 seconds, `0` disables)
+sends SSE comment pings on streaming responses so a proxy, load balancer or client does not
+drop an idle stream during a long prefill, when no tokens are emitted for many seconds.
+Pings were previously disabled outright. `network.disable_fetch_requests` rejects
+request-driven external fetches such as images from URLs.
 
 **DFlash (experimental):** the fork also supports
 [z-lab's DFlash](https://huggingface.co/z-lab/gemma-4-31B-it-DFlash) block-diffusion drafter —
