@@ -39,6 +39,10 @@
 > This fork (branch `ReadyArt`) adds support for the [ReadyArt ExLlamaV2 fork](https://github.com/Ready-Art/exllamav2-Fork): single-process (`sp`) and multiprocess (`mp`) tensor parallelism, MTP speculative decoding on both, TP CUDA graphs, FlashInfer attention (required by the fork) plus Flash-Attention 2 (also required for now), and Gemma-4 thinking/tool-call handling incl. `reasoning_effort`. [Setup and configuration docs.](docs/11.-ReadyArt-ExLlamaV2-Fork.md)
 
 > [!NOTE]
+>
+> **BeaverNet sharing is built in (opt-in).** Share your instance on [BeaverNet](https://net.beaverai.org) — a community pool of LLM compute — over one outgoing WebSocket: no public URL, tunnel or open port. Enable with `beavernet.enable: true` + your account key; the loaded model is registered unlisted until you choose to list it. Uses the local API key, never the admin key. Implemented against agent protocol v1 and mock-server tested (17 tests), but **untested against the live BeaverNet service** — it should be wired in right; validate the first live connection with an unlisted model. [Setup and options.](docs/06.-Sharing.md)
+
+> [!NOTE]
 > 
 > Want to run GGUF models? Take a look at [YALS](https://github.com/theroyallab/YALS), TabbyAPI's sister project.
 

@@ -92,6 +92,14 @@ async def start_api(host: str, port: int):
     # Setup app
     app = setup_app(host, port)
 
+    # Built-in BeaverNet sharing (opt-in). Routes BeaverNet requests straight
+    # into this app in-process; no loopback socket is involved.
+    beavernet_task = None
+    if config.beavernet.enable:
+        from common.beavernet import start_beavernet
+
+        beavernet_task = start_beavernet(app, host, port)
+
     # Get the current event loop
     loop = asyncio.get_running_loop()
 
@@ -115,4 +123,10 @@ async def start_api(host: str, port: int):
         _signal.signal(_signal.SIGTERM, signal_handler),
     ))
 
-    await server.serve()
+    try:
+        await server.serve()
+    finally:
+        if beavernet_task is not None:
+            from common.beavernet import stop_beavernet
+
+            await stop_beavernet(beavernet_task)

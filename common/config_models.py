@@ -1122,6 +1122,64 @@ class DeveloperConfig(BaseConfigModel):
     )
 
 
+class BeavernetConfig(BaseConfigModel):
+    """Options for sharing this instance on BeaverNet (https://net.beaverai.org)"""
+
+    enable: Optional[bool] = Field(
+        False,
+        description=(
+            "Share this instance on BeaverNet over an outgoing WebSocket (default: False).\n"
+            "No public URL, tunnel or open port is needed: BeaverNet sends requests down\n"
+            "the connection and this server answers them locally. Requires api_key.\n"
+            "Docs: docs/06.-Sharing.md (BeaverNet section)."
+        ),
+    )
+    api_key: Optional[str] = Field(
+        None,
+        description=(
+            "Your BeaverNet account key (bn-...). Create an account and copy the key\n"
+            "from https://net.beaverai.org/account. Treat it like a password: anyone\n"
+            "holding it can use the account."
+        ),
+    )
+    url: Optional[str] = Field(
+        "wss://net.beaverai.org/v1/agent",
+        description="BeaverNet agent WebSocket URL (default: wss://net.beaverai.org/v1/agent).",
+    )
+    max_inflight: Optional[int] = Field(
+        8,
+        ge=1,
+        le=64,
+        description=(
+            "Maximum requests BeaverNet may have in flight on this connection (default: 8).\n"
+            "Requests beyond the server's batch capacity queue inside tabbyAPI as usual."
+        ),
+    )
+    auto_register: Optional[bool] = Field(
+        True,
+        description=(
+            "Automatically select the loaded model on the BeaverNet upstream (default: True).\n"
+            "The model stays UNLISTED (private) unless listed is set; listing is what makes\n"
+            "it publicly callable. Re-checks every 60 s so model swaps stay in step."
+        ),
+    )
+    listed: Optional[bool] = Field(
+        False,
+        description=(
+            "Register the model as listed = publicly callable by anyone (default: False).\n"
+            "Leave off while developing; flip on the dashboard or set true to share publicly."
+        ),
+    )
+    new_upstream: Optional[bool] = Field(
+        False,
+        description=(
+            "Always create a new upstream instead of reattaching to this machine's\n"
+            "existing one (default: False). Use if the upstream is connected from\n"
+            "another machine (close code 4006)."
+        ),
+    )
+
+
 class TabbyConfigModel(BaseModel):
     """Base model for a TabbyConfig."""
 
@@ -1154,6 +1212,9 @@ class TabbyConfigModel(BaseModel):
     )
     developer: Optional[DeveloperConfig] = Field(
         default_factory=DeveloperConfig.model_construct,
+    )
+    beavernet: Optional[BeavernetConfig] = Field(
+        default_factory=BeavernetConfig.model_construct,
     )
 
     model_config = ConfigDict(validate_assignment=True, protected_namespaces=())

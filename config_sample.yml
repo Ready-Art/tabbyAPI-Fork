@@ -27,6 +27,10 @@ network:
   # Pings are SSE comments, ignored by compliant clients, and prevent
   # connections from dropping during long prefills.
   # Set to 0 to disable.
+  # A long prefill emits no tokens for many seconds; without keep-alive traffic
+  # an idle-timeout on a proxy, load balancer or client can drop the stream
+  # before the first token arrives. Applies to every SSE endpoint (chat,
+  # completions, Kobold, model load).
   sse_ping_interval: 15
 
   # Send tracebacks over the API (default: False).
@@ -243,6 +247,33 @@ model:
   # reasoning: true. Skipped when thinking is disabled or the opener is already present.
   force_thought_block: false
 
+  # Cap the tokens the model may spend inside its reasoning/thought channel
+  # (default: 0 = unlimited). ExllamaV2 ReadyArt fork only.
+  # Once the budget is spent, the reasoning closer tag followed by
+  # reasoning_budget_message is FORCED into the stream token-by-token and
+  # normal sampling resumes on the final answer -- so the model still answers,
+  # it just stops thinking. The forced text becomes part of the sequence, so
+  # there is no re-prefill and no second request.
+  # Counting starts when the thought channel opens (or immediately when the
+  # prompt already opened it, e.g. force_thought_block / a template prefill).
+  # If the model closes the channel on its own before the cap, nothing is
+  # forced. Requires reasoning: true and a reasoning_end_token.
+  # MTP cost is confined to the forcing window: while counting, the budget
+  # never alters a token, so probabilistic speculative acceptance stays ON
+  # at full speed. Only the injected closer/message tokens trigger a resync.
+  # Skipped on built-in MTP (Qwen3.5/3.8), which is greedy-only.
+  # Per-request override: reasoning_budget_tokens.
+  reasoning_budget_tokens: 0
+
+  # Text injected immediately after the reasoning closer when
+  # reasoning_budget_tokens is exhausted (default: empty = just close the
+  # channel). ExllamaV2 ReadyArt fork only.
+  # Use it to steer the model straight to its answer, e.g.
+  # '\n\nI have reached my reasoning limit. Final answer:'
+  # It is forced verbatim as tokens, then sampling resumes.
+  # Per-request override: reasoning_budget_message.
+  reasoning_budget_message: ''
+
   # Enable the reasoning parser (default: False).
   # Split response message into reasoning_content and content fields.
   reasoning: false
@@ -272,19 +303,86 @@ model:
   # layers with head_dim 256/512; models with logit softcapping stay fp16.
   kv_cache_int8: false
 
-  # lm_head weight precision: fp16 (default), int8 or int4.
-  # ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_WEIGHTS. Requires an fp16
+  # KV cache precision for the FULL-ATTENTION layers, both K and V
+  # (default: fp16, or int8 when kv_cache_int8 is true).
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_KV. Overrides kv_cache_int8.
+  # fp16: no quantization. int8/q8: symmetric per-(token,head) INT8,
+  # ~50% KV VRAM. q6: symmetric 6-bit (4 values / 3 bytes), ~62% KV
+  # VRAM — between int8 and fp16 in accuracy. int4/q4: symmetric 4-bit
+  # (packed nibbles), ~75% KV VRAM — coarsest, A/B against q6/int8.
+  # q6/int4 use per-group(32) scales (EXL2_KV_Q_GROUP). The quantized
+  # copy is PRIMARY: no fp16 shadow is kept alongside, and fp16
+  # full-depth buffers exist only as transient prefill staging.
+  # K and V can be set independently with kv_cache_k / kv_cache_v.
+  # Sliding-window layers are controlled separately by swa_kv_cache.
+  # MP/TP backend; models with logit softcapping stay fp16.
+  kv_cache:
+
+  # K-cache precision for the FULL-ATTENTION layers, independent of V
+  # (default: follows kv_cache / kv_cache_int8). Sets EXL2_KV_K.
+  # ExllamaV2 ReadyArt fork only. Example: kv_cache_k fp16 +
+  # kv_cache_v int8 keeps K exact while halving V. K carries most of
+  # the attention-logit error, so fp16 K + quantized V is usually the
+  # better quality/VRAM trade than the reverse. A fp16 side stays
+  # persistent full-depth storage (no staging); only the quantized
+  # side is packed.
+  kv_cache_k:
+
+  # V-cache precision for the FULL-ATTENTION layers, independent of K
+  # (default: follows kv_cache / kv_cache_int8). Sets EXL2_KV_V.
+  # ExllamaV2 ReadyArt fork only. Same options as kv_cache_k.
+  kv_cache_v:
+
+  # KV cache precision for the SLIDING-WINDOW (SWA) layers, both K and V,
+  # SEPARATE from the full-attention layers (default: fp16).
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_KV_SWA.
+  # SWA layers only ever attend to the last sliding_window tokens, so
+  # their ring buffers are small — but on a hybrid model (e.g. Gemma-4,
+  # 50 of 60 layers sliding) they are the majority of the layers, and
+  # quantizing them is often the bigger VRAM win. Quantization error
+  # here is bounded by the window (it cannot accumulate over the whole
+  # context), which makes SWA layers more tolerant of coarse precision
+  # than full-attention layers. Same options as kv_cache; K and V can
+  # be set independently with swa_kv_cache_k / swa_kv_cache_v.
+  swa_kv_cache:
+
+  # K-cache precision for the SLIDING-WINDOW layers, independent of V
+  # (default: follows swa_kv_cache). Sets EXL2_KV_SWA_K.
+  # ExllamaV2 ReadyArt fork only. Same options as kv_cache_k.
+  swa_kv_cache_k:
+
+  # V-cache precision for the SLIDING-WINDOW layers, independent of K
+  # (default: follows swa_kv_cache). Sets EXL2_KV_SWA_V.
+  # ExllamaV2 ReadyArt fork only. Same options as kv_cache_k.
+  swa_kv_cache_v:
+
+  # DEPRECATED alias for head_weights: true = int8, false = fp16.
+  # Kept for existing configs; head_weights takes precedence when set.
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_INT8. Requires an fp16
   # (HB16) head checkpoint: at load, the head is quantized to symmetric
-  # per-group INT8 (group 128) or INT4 (group 32, packed nibbles) with fp16
-  # scales and the fp16 copy is DROPPED — the quantized copy is primary.
-  # int8: ~50% head VRAM (~-336 MB/rank on a 4-way vocab-parallel Gemma-4-31B
-  # head), ~2x logits GEMV. int4: ~72% head VRAM, ~4x logits GEMV — coarser
-  # logits, so MTP/EAGLE acceptance can drop more than int8; A/B against int8.
-  # Decode, MTP verify and prefill last-token logits all run the weight-only
-  # kernel (graph-safe). Quantized HB8/HB6 heads are unaffected (still
-  # unsupported on MP). LoRA replacement heads stay fp16.
-  # Legacy alias: head_int8: true == head_weights: int8 (head_weights wins).
-  head_weights: fp16
+  # per-group(128) INT8 with fp16 scales (same scheme as the drafter INT8
+  # weights) and the fp16 copy is DROPPED — INT8 is primary, halving head
+  # VRAM (~-336 MB/rank on a 4-way vocab-parallel Gemma-4-31B head) and
+  # halving the logits GEMV weight traffic (decode, MTP verify and
+  # prefill last-token logits all run the INT8 kernel; graph-safe).
+  # Quantized HB8/HB6 heads are unaffected (still unsupported on MP).
+  # LoRA replacement heads stay fp16. Logits are slightly perturbed vs
+  # fp16; greedy argmax is preserved in practice.
+  head_int8: false
+
+  # lm_head weight precision (default: fp16). Overrides head_int8.
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_WEIGHTS. Requires an
+  # fp16 (HB16) head checkpoint. int8: per-group(128) symmetric INT8,
+  # ~50% head VRAM, ~2x logits GEMV. int4: per-group(32) symmetric INT4
+  # (packed nibbles), ~72% head VRAM, ~4x logits GEMV — coarser logits,
+  # so MTP/EAGLE acceptance can drop more than INT8; A/B against int8.
+  # q6: per-group(32) symmetric 6-bit (4 weights / 3 bytes), ~62% head
+  # VRAM — between int8 and int4 in accuracy and size.
+  # The quantized copy is PRIMARY (fp16 dropped); decode, MTP verify and
+  # prefill last-token logits all run the weight-only kernel (graph-safe).
+  # Quantized HB8/HB6 heads are unaffected (still unsupported on MP).
+  # LoRA replacement heads stay fp16.
+  head_weights:
 
   # MoE expert CPU/RAM offload BY EXPERT COUNT (default: 0 = off).
   # ExllamaV2 ReadyArt fork only. Sets EXL2_MOE_OFFLOAD. The last N experts
@@ -394,7 +492,7 @@ model:
 # This will use more VRAM!
 draft_model:
   # Drafting mode (default: model).
-  # Options: model, disabled, mtp, dflash, ngram.
+  # Options: model, disabled, mtp, dflash, eagle, ngram.
   # In `model` mode, drafting is disabled if no draft_model_name is provided.
   # ExllamaV2 (ReadyArt fork): `mtp` loads a Gemma-4 assistant drafter
   # (e.g. google/gemma-4-31B-it-assistant) that cross-attends to the target's
@@ -407,6 +505,13 @@ draft_model:
   # parallel pass, conditioned on the target's hidden states (FlashInfer
   # attention). Requires the mp tensor-parallel backend and max_batch_size 1.
   # A DFlash checkpoint is also auto-detected under `mtp` mode.
+  # `eagle` loads a Mistral-native EAGLE drafter
+  # (e.g. mistralai/Mistral-Medium-3.5-128B-EAGLE for Behemoth-128B-v3):
+  # fc(cat([embed, hidden])) + decoder layers with own per-row KV, shifted
+  # EAGLE pairing, shared target embed/lm_head. Supports the mp backend
+  # with multi-batch (B=1..4), INT8 KV/weights, draft graphs, sparse head
+  # and the prompt-cache cold tiers. Auto-detected under `mtp` mode
+  # (params.json + consolidated.safetensors).
   # `ngram` is not supported by the exllamav2 fork paths.
   draft_mode: model
 
@@ -471,18 +576,32 @@ draft_model:
   # Eager drafting remains the fallback if capture fails.
   mtp_draft_graph: true
 
-  # MTP drafter weight precision: fp16 (default), int8 or int4.
-  # ExllamaV2 ReadyArt fork only. Sets EXL2_MTP_WEIGHTS. Weight-only GEMVs via
-  # custom CUDA kernels (no Triton). int8: ~50% drafter weight VRAM (assistant/
-  # built-in: per-output-row scales; EAGLE: per-group(128)). int4: per-group(32)
-  # packed nibbles, ~72% weight VRAM — coarser weights, so draft acceptance can
-  # drop more than int8; A/B against int8. Speculative acceptance keeps the
-  # OUTPUT distribution exact; only the acceptance rate can move. Applies to
-  # the assistant, EAGLE AND the built-in Qwen3.5/Qwen3.8 MTP drafters.
-  # Assistant/built-in keep fp16 originals for prefill (>8 rows) + sparse-head
-  # rebuild; EAGLE drops them (W8A16 block-dequant prefill).
-  # Legacy alias: mtp_int8_weights: true == mtp_weights: int8 (mtp_weights wins).
-  mtp_weights: fp16
+  # DEPRECATED alias for mtp_weights: true = int8, false = fp16.
+  # Kept for existing configs; mtp_weights takes precedence when set.
+  # Sets EXL2_MTP_INT8_W. ExllamaV2 ReadyArt fork only. Per-output-row
+  # symmetric INT8 + fp16 scales, custom CUDA GEMV kernel (no Triton);
+  # halves the drafter's weight-read bandwidth (the m=1 GEMV floor).
+  # Draft tokens shift slightly (quantization error) -- speculative
+  # acceptance keeps the OUTPUT distribution exact; only the acceptance
+  # rate can move. fp16 weights are kept for the sparse head rebuild +
+  # fallback. Applies to the assistant AND the built-in Qwen3.5/Qwen3.8
+  # MTP drafters (prefill passes with >8 rows stay fp16).
+  mtp_int8_weights: false
+
+  # MTP drafter weight precision (default: fp16). Overrides mtp_int8_weights.
+  # ExllamaV2 ReadyArt fork only. Sets EXL2_MTP_WEIGHTS. int8: symmetric
+  # INT8 weight-only GEMVs (assistant/built-in: per-output-row; EAGLE:
+  # per-group(128)), ~50% drafter weight VRAM. int4: per-group(32)
+  # symmetric INT4 (packed nibbles), ~72% weight VRAM — coarser weights,
+  # so draft acceptance can drop more than INT8; A/B against int8.
+  # q6: per-group(32) symmetric 6-bit (4 weights / 3 bytes), ~62% weight
+  # VRAM — between int8 and int4. Applies to DFlash too (block-dequant GEMM).
+  # Custom CUDA GEMV kernels (no Triton). Speculative acceptance keeps
+  # the OUTPUT distribution exact; only the acceptance rate can move.
+  # Applies to the assistant, EAGLE AND the built-in Qwen3.5/Qwen3.8 MTP
+  # drafters. Assistant/built-in keep fp16 originals for prefill (>8 rows)
+  # + sparse-head rebuild; EAGLE drops them (W8A16 block-dequant prefill).
+  mtp_weights:
 
   # INT8 MTP KV shadow (default: False). Sets EXL2_MTP_INT8_KV.
   # ExllamaV2 ReadyArt fork only. The drafter's gathered FULL-layer target
@@ -493,6 +612,28 @@ draft_model:
   # Qwen3.5/Qwen3.8 MTP drafter the same flag quantizes its OWN draft KV
   # (T=1 draft steps read INT8; multi-token prefill/commit stays fp16).
   mtp_int8_kv: false
+
+  # EAGLE drafter OWN-KV precision, both K and V (default: fp16, or int8
+  # when mtp_int8_kv is true). Sets EXL2_EAGLE_KV. Overrides mtp_int8_kv.
+  # ExllamaV2 ReadyArt fork only. Same options as the target's kv_cache:
+  # fp16 / int8 (q8) / q6 / int4. The quantized copy is PRIMARY (no fp16
+  # shadow alongside); fp16 buffers exist only as transient prefill
+  # staging. q6/int4 use per-group(32) scales (EXL2_EAGLE_KV_Q_GROUP);
+  # int8 keeps EXL2_EAGLE_KV_GROUP (default 32). K and V can be set
+  # independently with mtp_kv_cache_k / mtp_kv_cache_v.
+  # NOTE: the Gemma-4 assistant drafter has no own KV (it cross-attends
+  # to the target's live KV) -- for it, the target's kv_cache / swa_kv_cache
+  # settings are what matter, and a non-int8 target precision gathers to
+  # the drafter as fp16.
+  mtp_kv_cache:
+
+  # EAGLE drafter OWN-K precision, independent of V (default: follows
+  # mtp_kv_cache). Sets EXL2_EAGLE_KV_K. ExllamaV2 ReadyArt fork only.
+  mtp_kv_cache_k:
+
+  # EAGLE drafter OWN-V precision, independent of K (default: follows
+  # mtp_kv_cache). Sets EXL2_EAGLE_KV_V. ExllamaV2 ReadyArt fork only.
+  mtp_kv_cache_v:
 
   # Distribute the MTP drafter's full vocab head across the tensor-parallel
   # ranks (default: True). Sets EXL2_MTP_TP. ExllamaV2 ReadyArt fork only,
@@ -506,6 +647,19 @@ draft_model:
   # sparse-subset draft path stays graphed on the master; the rare full-head
   # fan-out (probe / rebuild / fallback) runs eager outside the graph.
   mtp_tp: true
+
+  # Run a load-time EAGLE verification warmup (default: unset = keep the
+  # launch env EXL2_EAGLE_VERIFY). Sets
+  # EXL2_EAGLE_VERIFY. ExllamaV2 ReadyArt fork only, EAGLE drafter. On the
+  # loaded server it prefills a fixed prompt and logs two checks: (1) the
+  # drafter's head(normed(target_states)) reproduces the target's own logits
+  # (cosine ~1 / argmax match) -- verifies the EAGLE IMPLEMENTATION (state
+  # plumbing + norm + head), independent of the finetune; (2) drafter drafts
+  # vs the target's OWN greedy continuation -- the acceptance signal. If (1)
+  # passes but (2) is zero, the drafter is correct but mismatched to this
+  # target (e.g. a base-trained EAGLE head on a finetune); if (1) fails, it
+  # is an implementation fault. Look for '[eagle-verify]' lines in the log.
+  eagle_verify:
 
 # Options for Loras
 lora:
@@ -576,3 +730,37 @@ developer:
 
   # Seq server API key (default: None)
   seqlog_api_key:
+
+# Options for sharing this instance on BeaverNet (https://net.beaverai.org)
+beavernet:
+  # Share this instance on BeaverNet over an outgoing WebSocket (default: False).
+  # No public URL, tunnel or open port is needed: BeaverNet sends requests down
+  # the connection and this server answers them locally. Requires api_key.
+  # Docs: docs/06.-Sharing.md (BeaverNet section).
+  enable: false
+
+  # Your BeaverNet account key (bn-...). Create an account and copy the key
+  # from https://net.beaverai.org/account. Treat it like a password: anyone
+  # holding it can use the account.
+  api_key:
+
+  # BeaverNet agent WebSocket URL (default: wss://net.beaverai.org/v1/agent).
+  url: wss://net.beaverai.org/v1/agent
+
+  # Maximum requests BeaverNet may have in flight on this connection (default: 8).
+  # Requests beyond the server's batch capacity queue inside tabbyAPI as usual.
+  max_inflight: 8
+
+  # Automatically select the loaded model on the BeaverNet upstream (default: True).
+  # The model stays UNLISTED (private) unless listed is set; listing is what makes
+  # it publicly callable. Re-checks every 60 s so model swaps stay in step.
+  auto_register: true
+
+  # Register the model as listed = publicly callable by anyone (default: False).
+  # Leave off while developing; flip on the dashboard or set true to share publicly.
+  listed: false
+
+  # Always create a new upstream instead of reattaching to this machine's
+  # existing one (default: False). Use if the upstream is connected from
+  # another machine (close code 4006).
+  new_upstream: false
