@@ -470,7 +470,7 @@ class ModelConfig(BaseConfigModel):
             "fp16; greedy argmax is preserved in practice."
         ),
     )
-    head_weights: Optional[Literal["f16", "fp16", "int8", "int4"]] = Field(
+    head_weights: Optional[Literal["f16", "fp16", "int8", "int4", "q6"]] = Field(
         None,
         description=(
             "lm_head weight precision (default: fp16). Overrides head_int8.\n"
@@ -479,6 +479,8 @@ class ModelConfig(BaseConfigModel):
             "~50% head VRAM, ~2x logits GEMV. int4: per-group(32) symmetric INT4\n"
             "(packed nibbles), ~72% head VRAM, ~4x logits GEMV — coarser logits,\n"
             "so MTP/EAGLE acceptance can drop more than INT8; A/B against int8.\n"
+            "q6: per-group(32) symmetric 6-bit (4 weights / 3 bytes), ~62% head\n"
+            "VRAM — between int8 and int4 in accuracy and size.\n"
             "The quantized copy is PRIMARY (fp16 dropped); decode, MTP verify and\n"
             "prefill last-token logits all run the weight-only kernel (graph-safe).\n"
             "Quantized HB8/HB6 heads are unaffected (still unsupported on MP).\n"
@@ -781,7 +783,7 @@ class DraftModelConfig(BaseConfigModel):
             "MTP drafters (prefill passes with >8 rows stay fp16)."
         ),
     )
-    mtp_weights: Optional[Literal["f16", "fp16", "int8", "int4"]] = Field(
+    mtp_weights: Optional[Literal["f16", "fp16", "int8", "int4", "q6"]] = Field(
         None,
         description=(
             "MTP drafter weight precision (default: fp16). Overrides mtp_int8_weights.\n"
@@ -790,6 +792,8 @@ class DraftModelConfig(BaseConfigModel):
             "per-group(128)), ~50% drafter weight VRAM. int4: per-group(32)\n"
             "symmetric INT4 (packed nibbles), ~72% weight VRAM — coarser weights,\n"
             "so draft acceptance can drop more than INT8; A/B against int8.\n"
+            "q6: per-group(32) symmetric 6-bit (4 weights / 3 bytes), ~62% weight\n"
+            "VRAM — between int8 and int4. Applies to DFlash too (block-dequant GEMM).\n"
             "Custom CUDA GEMV kernels (no Triton). Speculative acceptance keeps\n"
             "the OUTPUT distribution exact; only the acceptance rate can move.\n"
             "Applies to the assistant, EAGLE AND the built-in Qwen3.5/Qwen3.8 MTP\n"
