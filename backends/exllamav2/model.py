@@ -767,6 +767,20 @@ class ExllamaV2Container(BaseModelContainer):
                     f"({', '.join(_tiers)}; oldest/least-used lineages evicted first; "
                     f"disk cache resets on restart/model change)."
                 )
+        # Restored continuations attend DEQUANTIZED history (fp16 staging rebuilt
+        # from the quantized primary). Sub-int8 V precision (q6/int4) adds enough
+        # reconstruction error over long restored history to drift model behavior
+        # (observed 2026-12-06: thought channel stops opening on followups at ~8k+
+        # while a fresh exact-fp16 prefill of the same prompt thinks). Warn so the
+        # precision/VRAM tradeoff is explicit instead of a silent behavior regression.
+        if (self.prompt_cache_offload or self.prompt_cache_disk_path) and \
+                str(getattr(self, "kv_cache_v", "")).lower() in ("q6", "6", "int4", "4"):
+            xlogger.warning(
+                f"kv_cache_v={getattr(self, 'kv_cache_v', '?')} is lossy for restored "
+                f"prompt-cache continuations (dequantized history error accumulates "
+                f"over replies; can suppress the thought channel at long context). "
+                f"Prefer kv_cache_v: int8 or fp16 when continuations/cold tiers are used."
+            )
 
         # Check whether the user's configuration supports flash/paged attention
         # Also check if exl2 has disabled flash attention
