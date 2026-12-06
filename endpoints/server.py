@@ -103,14 +103,16 @@ async def start_api(host: str, port: int):
     # Get the current event loop
     loop = asyncio.get_running_loop()
 
-    config = uvicorn.Config(
+    # NOTE: must not be named `config` -- that would make the module-level
+    # tabby config local to this function and break the beavernet check above.
+    uvicorn_config = uvicorn.Config(
         app,
         host=host,
         port=port,
         log_config=UVICORN_LOG_CONFIG,
         loop=loop,
     )
-    server = uvicorn.Server(config)
+    server = uvicorn.Server(uvicorn_config)
 
     # uvicorn's capture_signals replaces SIGINT/SIGTERM with its own handlers, which
     # wait for open connections to close -- a streaming generation keeps one open
