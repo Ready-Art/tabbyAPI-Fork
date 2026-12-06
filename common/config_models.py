@@ -408,6 +408,40 @@ class ModelConfig(BaseConfigModel):
             'reasoning: true. Skipped when thinking is disabled or the opener is already present.'
         ),
     )
+    reasoning_budget_tokens: int = Field(
+        0,
+        ge=0,
+        description=(
+            "Cap the tokens the model may spend inside its reasoning/thought channel\n"
+            "(default: 0 = unlimited). ExllamaV2 ReadyArt fork only.\n"
+            "Once the budget is spent, the reasoning closer tag followed by\n"
+            "reasoning_budget_message is FORCED into the stream token-by-token and\n"
+            "normal sampling resumes on the final answer -- so the model still answers,\n"
+            "it just stops thinking. The forced text becomes part of the sequence, so\n"
+            "there is no re-prefill and no second request.\n"
+            "Counting starts when the thought channel opens (or immediately when the\n"
+            "prompt already opened it, e.g. force_thought_block / a template prefill).\n"
+            "If the model closes the channel on its own before the cap, nothing is\n"
+            "forced. Requires reasoning: true and a reasoning_end_token.\n"
+            "MTP cost is confined to the forcing window: while counting, the budget\n"
+            "never alters a token, so probabilistic speculative acceptance stays ON\n"
+            "at full speed. Only the injected closer/message tokens trigger a resync.\n"
+            "Skipped on built-in MTP (Qwen3.5/3.8), which is greedy-only.\n"
+            "Per-request override: reasoning_budget_tokens."
+        ),
+    )
+    reasoning_budget_message: str = Field(
+        "",
+        description=(
+            "Text injected immediately after the reasoning closer when\n"
+            "reasoning_budget_tokens is exhausted (default: empty = just close the\n"
+            "channel). ExllamaV2 ReadyArt fork only.\n"
+            "Use it to steer the model straight to its answer, e.g.\n"
+            "'\\n\\nI have reached my reasoning limit. Final answer:'\n"
+            "It is forced verbatim as tokens, then sampling resumes.\n"
+            "Per-request override: reasoning_budget_message."
+        ),
+    )
     reasoning: bool = Field(
         False,
         description=(

@@ -893,6 +893,10 @@ class ExllamaV2Container(BaseModelContainer):
         self.reasoning_suppress_header = kwargs.get("reasoning_suppress_header", None)
         self.force_enable_thinking = kwargs.get("force_enable_thinking", False)
         self.force_thought_block = kwargs.get("force_thought_block", False)
+        # Reasoning budget: cap thought-channel tokens, then force the closer +
+        # a nudge message and let the model answer. 0 = off (default).
+        self.reasoning_budget_tokens = unwrap(kwargs.get("reasoning_budget_tokens"), 0)
+        self.reasoning_budget_message = unwrap(kwargs.get("reasoning_budget_message"), "")
 
         # Gemma-4 conveniences: its reasoning channel is <|channel>thought\n ...
         # <channel|> (enabled via <|think|> in the system turn, which the model's
@@ -2225,6 +2229,30 @@ class ExllamaV2Container(BaseModelContainer):
             grammar_handler,
             skip_filters=True,
         )
+
+        # Reasoning budget (ReadyArt fork): cap thought-channel tokens, then force
+        # the closer tag + nudge message and let the model answer. Per-request
+        # override wins over the model config. Off by default -> no behaviour change.
+        _rb_tokens = unwrap(
+            getattr(params, "reasoning_budget_tokens", None), self.reasoning_budget_tokens
+        )
+        if _rb_tokens and self.reasoning and self.reasoning_end_token:
+            gen_settings.reasoning_budget_tokens = int(_rb_tokens)
+            gen_settings.reasoning_budget_message = unwrap(
+                getattr(params, "reasoning_budget_message", None),
+                self.reasoning_budget_message,
+            )
+            gen_settings.reasoning_start_tag = self.reasoning_start_token
+            gen_settings.reasoning_end_tag = self.reasoning_end_token
+            gen_settings.reasoning_suppress_header = self.reasoning_suppress_header
+            # Count from the first token when the prompt already opened the channel
+            # (template prefill / force_thought_block), else wait for the opener.
+            _tail = prompt.rstrip()
+            _op = self.reasoning_start_token + (self.reasoning_suppress_header or "")
+            gen_settings.reasoning_budget_start_open = (
+                _tail.endswith(_op.rstrip())
+                or _tail.endswith(self.reasoning_start_token)
+            )
 
         # BUG 123: compile grammar/schema filters OFF the event loop. The kbnf
         # compiler can spin for minutes on a perfectly legal schema (measured:

@@ -85,6 +85,13 @@ class ChatCompletionRequest(CommonCompletionRequest):
         Literal["none", "minimal", "low", "medium", "high", "xhigh"]
     ] = None
 
+    # Reasoning budget (ReadyArt exllamav2 fork). Caps the tokens spent inside the
+    # thought channel; on exhaustion the closer tag + reasoning_budget_message are
+    # forced into the stream and sampling resumes on the answer. Overrides the
+    # model-level config for this request. 0 / unset = use the model config.
+    reasoning_budget_tokens: Optional[int] = Field(None, ge=0)
+    reasoning_budget_message: Optional[str] = None
+
     # tools is follows the format OAI schema, functions is more flexible
     # both are available in the chat template.
 
