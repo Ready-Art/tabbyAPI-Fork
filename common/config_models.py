@@ -453,6 +453,77 @@ class ModelConfig(BaseConfigModel):
             "layers with head_dim 256/512; models with logit softcapping stay fp16."
         ),
     )
+    kv_cache: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "KV cache precision for the FULL-ATTENTION layers, both K and V\n"
+            "(default: fp16, or int8 when kv_cache_int8 is true).\n"
+            "ExllamaV2 ReadyArt fork only. Sets EXL2_KV. Overrides kv_cache_int8.\n"
+            "fp16: no quantization. int8/q8: symmetric per-(token,head) INT8,\n"
+            "~50% KV VRAM. q6: symmetric 6-bit (4 values / 3 bytes), ~62% KV\n"
+            "VRAM — between int8 and fp16 in accuracy. int4/q4: symmetric 4-bit\n"
+            "(packed nibbles), ~75% KV VRAM — coarsest, A/B against q6/int8.\n"
+            "q6/int4 use per-group(32) scales (EXL2_KV_Q_GROUP). The quantized\n"
+            "copy is PRIMARY: no fp16 shadow is kept alongside, and fp16\n"
+            "full-depth buffers exist only as transient prefill staging.\n"
+            "K and V can be set independently with kv_cache_k / kv_cache_v.\n"
+            "Sliding-window layers are controlled separately by swa_kv_cache.\n"
+            "MP/TP backend; models with logit softcapping stay fp16."
+        ),
+    )
+    kv_cache_k: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "K-cache precision for the FULL-ATTENTION layers, independent of V\n"
+            "(default: follows kv_cache / kv_cache_int8). Sets EXL2_KV_K.\n"
+            "ExllamaV2 ReadyArt fork only. Example: kv_cache_k fp16 +\n"
+            "kv_cache_v int8 keeps K exact while halving V. K carries most of\n"
+            "the attention-logit error, so fp16 K + quantized V is usually the\n"
+            "better quality/VRAM trade than the reverse. A fp16 side stays\n"
+            "persistent full-depth storage (no staging); only the quantized\n"
+            "side is packed."
+        ),
+    )
+    kv_cache_v: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "V-cache precision for the FULL-ATTENTION layers, independent of K\n"
+            "(default: follows kv_cache / kv_cache_int8). Sets EXL2_KV_V.\n"
+            "ExllamaV2 ReadyArt fork only. Same options as kv_cache_k."
+        ),
+    )
+    swa_kv_cache: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "KV cache precision for the SLIDING-WINDOW (SWA) layers, both K and V,\n"
+            "SEPARATE from the full-attention layers (default: fp16).\n"
+            "ExllamaV2 ReadyArt fork only. Sets EXL2_KV_SWA.\n"
+            "SWA layers only ever attend to the last sliding_window tokens, so\n"
+            "their ring buffers are small — but on a hybrid model (e.g. Gemma-4,\n"
+            "50 of 60 layers sliding) they are the majority of the layers, and\n"
+            "quantizing them is often the bigger VRAM win. Quantization error\n"
+            "here is bounded by the window (it cannot accumulate over the whole\n"
+            "context), which makes SWA layers more tolerant of coarse precision\n"
+            "than full-attention layers. Same options as kv_cache; K and V can\n"
+            "be set independently with swa_kv_cache_k / swa_kv_cache_v."
+        ),
+    )
+    swa_kv_cache_k: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "K-cache precision for the SLIDING-WINDOW layers, independent of V\n"
+            "(default: follows swa_kv_cache). Sets EXL2_KV_SWA_K.\n"
+            "ExllamaV2 ReadyArt fork only. Same options as kv_cache_k."
+        ),
+    )
+    swa_kv_cache_v: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "V-cache precision for the SLIDING-WINDOW layers, independent of K\n"
+            "(default: follows swa_kv_cache). Sets EXL2_KV_SWA_V.\n"
+            "ExllamaV2 ReadyArt fork only. Same options as kv_cache_k."
+        ),
+    )
     head_int8: Optional[bool] = Field(
         False,
         description=(
@@ -812,6 +883,37 @@ class DraftModelConfig(BaseConfigModel):
             "device. Independent of the target's kv_cache_int8. For the built-in\n"
             "Qwen3.5/Qwen3.8 MTP drafter the same flag quantizes its OWN draft KV\n"
             "(T=1 draft steps read INT8; multi-token prefill/commit stays fp16)."
+        ),
+    )
+    mtp_kv_cache: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "EAGLE drafter OWN-KV precision, both K and V (default: fp16, or int8\n"
+            "when mtp_int8_kv is true). Sets EXL2_EAGLE_KV. Overrides mtp_int8_kv.\n"
+            "ExllamaV2 ReadyArt fork only. Same options as the target's kv_cache:\n"
+            "fp16 / int8 (q8) / q6 / int4. The quantized copy is PRIMARY (no fp16\n"
+            "shadow alongside); fp16 buffers exist only as transient prefill\n"
+            "staging. q6/int4 use per-group(32) scales (EXL2_EAGLE_KV_Q_GROUP);\n"
+            "int8 keeps EXL2_EAGLE_KV_GROUP (default 32). K and V can be set\n"
+            "independently with mtp_kv_cache_k / mtp_kv_cache_v.\n"
+            "NOTE: the Gemma-4 assistant drafter has no own KV (it cross-attends\n"
+            "to the target's live KV) -- for it, the target's kv_cache / swa_kv_cache\n"
+            "settings are what matter, and a non-int8 target precision gathers to\n"
+            "the drafter as fp16."
+        ),
+    )
+    mtp_kv_cache_k: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "EAGLE drafter OWN-K precision, independent of V (default: follows\n"
+            "mtp_kv_cache). Sets EXL2_EAGLE_KV_K. ExllamaV2 ReadyArt fork only."
+        ),
+    )
+    mtp_kv_cache_v: Optional[Literal["fp16", "f16", "int8", "q8", "q6", "int4", "q4"]] = Field(
+        None,
+        description=(
+            "EAGLE drafter OWN-V precision, independent of K (default: follows\n"
+            "mtp_kv_cache). Sets EXL2_EAGLE_KV_V. ExllamaV2 ReadyArt fork only."
         ),
     )
     mtp_tp: Optional[bool] = Field(

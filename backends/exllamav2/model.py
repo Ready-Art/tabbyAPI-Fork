@@ -405,6 +405,14 @@ class ExllamaV2Container(BaseModelContainer):
                         os.environ["EXL2_MTP_INT8_KV"] = (
                             "1" if unwrap(draft_args.get("mtp_int8_kv"), False) else "0"
                         )
+                        # Drafter OWN-KV precision, per side (fp16/int8/q6/int4).
+                        # Only set when present so a launch-time flag survives.
+                        for _ck, _env in (("mtp_kv_cache", "EXL2_EAGLE_KV"),
+                                          ("mtp_kv_cache_k", "EXL2_EAGLE_KV_K"),
+                                          ("mtp_kv_cache_v", "EXL2_EAGLE_KV_V")):
+                            _v = draft_args.get(_ck)
+                            if _v is not None:
+                                os.environ[_env] = str(_v).strip().lower()
                         os.environ["EXL2_MTP_TP"] = (
                             "1" if unwrap(draft_args.get("mtp_tp"), False) else "0"
                         )
@@ -458,6 +466,23 @@ class ExllamaV2Container(BaseModelContainer):
         os.environ["EXL2_KV_INT8"] = (
             "1" if unwrap(kwargs.get("kv_cache_int8"), False) else "0"
         )
+
+        # Per-side / per-layer-class KV precision (ReadyArt fork). K and V are
+        # independent, and the sliding-window layers have their own setting.
+        # Only set the env when the config key is PRESENT: an absent key must not
+        # clobber a launch-time EXL2_KV* flag (the config-default-over-env trap).
+        # Explicit kv_cache* wins over the legacy kv_cache_int8 bool in the fork.
+        for _cfg_key, _env in (
+            ("kv_cache", "EXL2_KV"),
+            ("kv_cache_k", "EXL2_KV_K"),
+            ("kv_cache_v", "EXL2_KV_V"),
+            ("swa_kv_cache", "EXL2_KV_SWA"),
+            ("swa_kv_cache_k", "EXL2_KV_SWA_K"),
+            ("swa_kv_cache_v", "EXL2_KV_SWA_V"),
+        ):
+            _v = kwargs.get(_cfg_key)
+            if _v is not None:
+                os.environ[_env] = str(_v).strip().lower()
 
         # INT8/INT4 weight-only lm_head (ReadyArt fork; default fp16). Read by the
         # fork's linear load path (HB16 heads only), so set it before load.
