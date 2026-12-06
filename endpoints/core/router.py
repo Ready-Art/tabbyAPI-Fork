@@ -1,6 +1,5 @@
 import asyncio
 import pathlib
-from sys import maxsize
 from typing import Optional
 from common.multimodal import MultimodalEmbeddingWrapper
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -199,7 +198,7 @@ async def load_model(data: ModelLoadRequest) -> ModelLoadResponse:
 
         raise HTTPException(400, error_message)
 
-    return EventSourceResponse(stream_model_load(data, model_path), ping=maxsize)
+    return EventSourceResponse(stream_model_load(data, model_path), ping=config.network.sse_ping_interval)
 
 
 # Unload model endpoint

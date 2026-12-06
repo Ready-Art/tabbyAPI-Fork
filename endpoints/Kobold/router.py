@@ -1,6 +1,7 @@
-from sys import maxsize
 from fastapi import APIRouter, Depends, Request
 from sse_starlette import EventSourceResponse
+
+from common.tabby_config import config
 
 from common import model
 from common.auth import check_api_key
@@ -59,7 +60,7 @@ async def generate(request: Request, data: GenerateRequest) -> GenerateResponse:
 )
 async def generate_stream(request: Request, data: GenerateRequest) -> GenerateResponse:
     model.check_context_length(data.prompt, data)
-    response = EventSourceResponse(stream_generation(data, request), ping=maxsize)
+    response = EventSourceResponse(stream_generation(data, request), ping=config.network.sse_ping_interval)
 
     return response
 

@@ -59,6 +59,20 @@ class NetworkConfig(BaseConfigModel):
             "Disable fetching external content in response to requests,such as images from URLs."
         ),
     )
+    sse_ping_interval: Optional[int] = Field(
+        15,
+        ge=0,
+        description=(
+            "Seconds between SSE keep-alive pings on streaming responses (default: 15).\n"
+            "Pings are SSE comments, ignored by compliant clients, and prevent\n"
+            "connections from dropping during long prefills.\n"
+            "Set to 0 to disable.\n"
+            "A long prefill emits no tokens for many seconds; without keep-alive traffic\n"
+            "an idle-timeout on a proxy, load balancer or client can drop the stream\n"
+            "before the first token arrives. Applies to every SSE endpoint (chat,\n"
+            "completions, Kobold, model load)."
+        ),
+    )
     send_tracebacks: Optional[bool] = Field(
         False,
         description=(

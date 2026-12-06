@@ -3,7 +3,6 @@ from asyncio import CancelledError, InvalidStateError
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sse_starlette import EventSourceResponse
-from sys import maxsize
 
 from common import model
 from common.auth import check_api_key
@@ -143,7 +142,7 @@ async def completion_request(request: Request, data: CompletionRequest) -> Compl
             model.check_context_length(prompt, data)
             return EventSourceResponse(
                 stream_generate_completion(prompt, data, request, model_path, disconnect_handler),
-                ping=maxsize,
+                ping=config.network.sse_ping_interval,
             )
         else:
             response = await generate_completion(
@@ -212,7 +211,7 @@ async def chat_completion_request(
                 stream_generate_chat_completion(
                     prompt, mm_embeddings, data, request, model_path, disconnect_handler
                 ),
-                ping=maxsize,
+                ping=config.network.sse_ping_interval,
             )
         else:
             response = await generate_chat_completion(
