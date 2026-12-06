@@ -543,6 +543,7 @@ class _ColdPromptStore:
         self.n_offload = 0
         self.n_restore = 0
         self.n_evict = 0
+        self.n_dup = 0
         if self.disk_dir:
             try:
                 os.makedirs(self.disk_dir, exist_ok=True)
@@ -719,6 +720,30 @@ class _ColdPromptStore:
         # past the shared prefix but whose snapshot can still rewind to it.
         local_snap = bundle.get("local_snap")
         snap_wb = local_snap[1] if local_snap is not None else None
+        # Duplicate suppression: an identical cached lineage (same tokens, adapter
+        # and cache state) is never stored twice -- greedy retries / identical
+        # concurrent prompts would otherwise burn 2x RAM/disk for the same K/V.
+        # A same prompt with a DIFFERENT generation is a distinct lineage (different
+        # K/V past the prompt boundary) and is kept. Checked before any eviction so
+        # a duplicate never displaces a cold entry.
+        lora_id = bundle.get("lora_id", 0)
+        for existing in self.entries.values():
+            if (existing.get("lora_id", 0) == lora_id
+                    and existing["pos"] == pos
+                    and existing["wb"] == wb
+                    and existing["prompt_boundary"] == prompt_boundary
+                    and existing["snap_wb"] == snap_wb
+                    and existing["ids"].shape[-1] == ids.shape[-1]
+                    and torch.equal(existing["ids"].reshape(-1), ids.reshape(-1))):
+                self.pg.drop_offload_bundle(bundle)
+                self.touch(existing)
+                self.n_dup += 1
+                xlogger.info(
+                    f"[prompt-offload] duplicate lineage skipped ({pos} tok, "
+                    f"{size / 2**20:.0f} MB) -- identical to cached "
+                    f"{str(existing['id'])[:8]} ({existing['tier'].upper()})"
+                )
+                return None
         rec = {
             "id": eid, "bundle": bundle, "ids": ids, "pos": pos, "wb": wb,
             "prompt_boundary": prompt_boundary, "snap_wb": snap_wb,

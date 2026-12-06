@@ -271,7 +271,9 @@ tiering idle conversations to host RAM under a **whole-server** byte cap so the 
 budget is not a hard limit on cached conversations when sharing the API; **experimental
 prompt-cache DISK tier** opt-in via `prompt_cache_disk_path` + `prompt_cache_disk_limit_mb`
 (VRAM+DISK or VRAM+RAM+DISK) — per-rank shard files on NVMe/SSD with parallel I/O, index-only
-prompt identification, LRU eviction under a hard byte cap, reset on restart/model change; **quantized KV cache**
+prompt identification, LRU eviction under a hard byte cap, reset on restart/model change,
+and **duplicate-lineage suppression** (an identical cached sequence — same tokens, adapter
+and cache state — is never stored twice in either cold tier); **quantized KV cache**
 opt-in via `kv_cache` / `kv_cache_k` / `kv_cache_v` and `swa_kv_cache[_k|_v]` (default fp16) —
 **fp16 / int8 / q6 / int4**, K and V independent, sliding-window rings configured separately,
 primary storage (no fp16 shadow) cutting KV VRAM ~50–75% and the long-context decode/verify

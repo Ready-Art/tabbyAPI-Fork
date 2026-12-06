@@ -9,7 +9,8 @@ the live probe (tests/test_disk_cache_live.py).
 Covers: VRAM+DISK and VRAM+RAM+DISK modes, LRU eviction at both tiers, RAM->DISK
 tiering, hard caps, identification via the index (no payload reads), materialize
 round-trip byte equality, consume/drop file cleanup, init reset (restart/model
-change), oversize skip, failure-soft corrupt-file handling.
+change), oversize skip, failure-soft corrupt-file handling, duplicate-lineage
+suppression (identical tokens+adapter+state never stored twice).
 
 Usage: cd tabbyAPI-Fork && python tests/test_prompt_disk_cache.py
 (needs exllamav2 + torch importable -- run in the deployment venv).
@@ -122,10 +123,15 @@ class TestDiskTier(unittest.TestCase):
         s = self.store(ram_mb=3, disk_mb=3)
         b1, b2 = make_bundle(), make_bundle()
         ids = make_ids(head=7)
-        r1 = s.put(b1, ids, b1["pos"], 0, b1["pos"])
-        s._persist_to_disk(r1)                    # force same lineage to disk
+        # Distinct lineages (dedup keeps both) with an EQUAL 799-token match
+        # against the query -- identical lineages can no longer exist twice.
+        ids_a = ids.clone(); ids_a[0, -1] += 1
+        ids_b = ids.clone(); ids_b[0, -1] += 2
+        r1 = s.put(b1, ids_a, b1["pos"], 0, b1["pos"])
+        s._persist_to_disk(r1)                    # force one lineage to disk
         s.total -= r1["bytes"]; s.disk_total += r1["bytes"]
-        r2 = s.put(b2, ids.clone(), b2["pos"], 0, b2["pos"])
+        r2 = s.put(b2, ids_b, b2["pos"], 0, b2["pos"])
+        self.assertEqual(r2["tier"], "ram")
         hit = s.match(ids, 512)
         self.assertEqual(hit[0]["tier"], "ram")   # cheaper tier wins ties
 
@@ -197,6 +203,127 @@ class TestDiskTier(unittest.TestCase):
         s.clear()
         self.assertEqual(s.entries, {})
         self.assertEqual(self.files(), [])
+
+
+class TestDuplicateSuppression(unittest.TestCase):
+    """Identical cached lineages (same tokens + adapter + cache state) must never
+    be stored twice; same prompt with a different generation is a distinct
+    lineage and must be kept."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.pg = fake_pg()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def store(self, ram_mb=3, disk_mb=0):
+        return _ColdPromptStore(self.pg, ram_mb, self.dir, disk_mb,
+                                model_key="unit-test")
+
+    def files(self):
+        return sorted(p.name for p in pathlib.Path(self.dir).iterdir())
+
+    def test_duplicate_ram_put_skipped(self):
+        s = self.store(ram_mb=3)
+        ids = make_ids(head=1)
+        b1 = make_bundle()
+        rec1 = s.put(b1, ids, 800, 0, 600)
+        self.assertIsNotNone(rec1)
+        total_before = s.total
+        b2 = make_bundle()  # fresh entry_id, identical content/state
+        rec2 = s.put(b2, ids.clone(), 800, 0, 600)
+        self.assertIsNone(rec2)
+        self.assertEqual(len(s.entries), 1)
+        self.assertEqual(s.total, total_before)
+        self.assertEqual(s.n_dup, 1)
+        self.assertEqual(s.n_offload, 1)
+        self.assertEqual(rec1["hits"], 1)  # duplicate refreshes the existing entry
+
+    def test_duplicate_disk_put_writes_no_files(self):
+        s = self.store(ram_mb=0, disk_mb=3)
+        ids = make_ids(head=1)
+        rec1 = s.put(make_bundle(), ids, 800, 0, 600)
+        self.assertIsNotNone(rec1)
+        files_before = self.files()
+        total_before = s.disk_total
+        rec2 = s.put(make_bundle(), ids.clone(), 800, 0, 600)
+        self.assertIsNone(rec2)
+        self.assertEqual(self.files(), files_before)
+        self.assertEqual(s.disk_total, total_before)
+        self.assertEqual(s.n_dup, 1)
+
+    def test_duplicate_check_is_shape_agnostic(self):
+        s = self.store(ram_mb=3)
+        ids = make_ids(head=1)
+        s.put(make_bundle(), ids, 800, 0, 600)
+        self.assertIsNone(s.put(make_bundle(), ids.reshape(-1), 800, 0, 600))
+        self.assertEqual(len(s.entries), 1)
+
+    def test_different_generation_kept(self):
+        s = self.store(ram_mb=3)
+        ids1 = make_ids(head=1)
+        ids2 = make_ids(head=1)
+        ids2[0, -1] += 1  # same prompt prefix, different last generated token
+        self.assertIsNotNone(s.put(make_bundle(), ids1, 800, 0, 600))
+        self.assertIsNotNone(s.put(make_bundle(), ids2, 800, 0, 600))
+        self.assertEqual(len(s.entries), 2)
+        self.assertEqual(s.n_dup, 0)
+
+    def test_different_lora_kept(self):
+        s = self.store(ram_mb=3)
+        ids = make_ids(head=1)
+        s.put(make_bundle(), ids, 800, 0, 600)
+        b2 = make_bundle()
+        b2["lora_id"] = 1
+        self.assertIsNotNone(s.put(b2, ids.clone(), 800, 0, 600))
+        self.assertEqual(len(s.entries), 2)
+
+    def test_different_pos_kept(self):
+        s = self.store(ram_mb=3)
+        ids = make_ids(head=1)
+        s.put(make_bundle(), ids, 800, 0, 600)
+        self.assertIsNotNone(s.put(make_bundle(), ids.clone(), 799, 0, 600))
+        self.assertEqual(len(s.entries), 2)
+
+    def test_different_prompt_boundary_kept(self):
+        s = self.store(ram_mb=3)
+        ids = make_ids(head=1)
+        s.put(make_bundle(), ids, 800, 0, 600)
+        self.assertIsNotNone(s.put(make_bundle(), ids.clone(), 800, 0, 700))
+        self.assertEqual(len(s.entries), 2)
+
+    def test_different_snapshot_kept(self):
+        s = self.store(ram_mb=3)
+        ids = make_ids(head=1)
+        s.put(make_bundle(), ids, 800, 0, 600)
+        b2 = make_bundle()
+        b2["local_snap"] = (None, 0)  # snap_wb 0 != None
+        self.assertIsNotNone(s.put(b2, ids.clone(), 800, 0, 600))
+        self.assertEqual(len(s.entries), 2)
+
+    def test_duplicate_never_evicts(self):
+        s = self.store(ram_mb=1, disk_mb=0)  # cap fits ONE 600 KB bundle
+        ids1 = make_ids(head=1)
+        ids2 = make_ids(head=2)
+        s.put(make_bundle(), ids1, 800, 0, 600)
+        s.put(make_bundle(), ids2, 800, 0, 600)  # evicts ids1
+        self.assertEqual(len(s.entries), 1)
+        evicts_before = s.n_evict
+        self.assertIsNone(s.put(make_bundle(), ids2.clone(), 800, 0, 600))
+        self.assertEqual(s.n_evict, evicts_before)  # duplicate displaced nothing
+        self.assertEqual(len(s.entries), 1)
+
+    def test_store_again_after_consume(self):
+        s = self.store(ram_mb=3)
+        ids = make_ids(head=1)
+        rec1 = s.put(make_bundle(), ids, 800, 0, 600)
+        s.consume(rec1["id"])
+        rec2 = s.put(make_bundle(), ids.clone(), 800, 0, 600)
+        self.assertIsNotNone(rec2)
+        self.assertEqual(s.n_dup, 0)
+        self.assertEqual(len(s.entries), 1)
 
 
 if __name__ == "__main__":
