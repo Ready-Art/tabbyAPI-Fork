@@ -6,6 +6,7 @@ import json
 import math
 import os
 import pathlib
+import time
 import torch
 from exllamav2 import (
     ExLlamaV2,
@@ -782,6 +783,12 @@ class ExllamaV2Container(BaseModelContainer):
                 f"Prefer kv_cache_v: int8 or fp16 when continuations/cold tiers are used."
             )
 
+        # Startup warmup (ReadyArt fork): run short dummy MTP generations (chat +
+        # completion) through the serving path after load so CUDA graphs capture and
+        # kernels JIT before the first real request. Off by default; see _warmup().
+        self.warmup = unwrap(kwargs.get("warmup"), False)
+        self.warmup_tokens = unwrap(kwargs.get("warmup_tokens"), 32)
+
         # Check whether the user's configuration supports flash/paged attention
         # Also check if exl2 has disabled flash attention
         if exllama_disabled_flash_attn(
@@ -1167,11 +1174,111 @@ class ExllamaV2Container(BaseModelContainer):
             # Cleanup and update model load state
             self.loaded = True
             xlogger.info("Model successfully loaded.")
+
+            # Config-gated startup warmup: capture graphs / JIT kernels through the
+            # real serving path so the first real request is fast. Runs under the
+            # load lock (requests wait until warm); failures never block the load.
+            if self.warmup:
+                await self._warmup()
         finally:
             self.load_lock.release()
 
             async with self.load_condition:
                 self.load_condition.notify_all()
+
+    async def _warmup(self):
+        """Config-gated startup warmup (model.warmup). Runs short dummy generations
+        through the REAL serving path -- a chat-formatted and a raw-completion
+        request -- so the target/drafter CUDA graphs capture and kernels JIT before
+        the first real request (which otherwise pays the one-time capture cost).
+        Uses the MTP speculative path when drafting is enabled. Output is discarded;
+        any failure is logged and never blocks the load. Each request is bounded by a
+        timeout so a stalled warmup cannot wedge startup."""
+        if self.generator is None:
+            xlogger.warning("Warmup skipped: no generator.")
+            return
+        n = max(1, int(self.warmup_tokens))
+        xlogger.info(
+            f"Warmup enabled: generating {n} tokens per request (chat + completion)..."
+        )
+
+        prompts = []
+        # Raw-completion prompt (repeated prose to give the prefill some length).
+        completion_text = (
+            "The history of computing began with simple mechanical calculators. "
+            "Over the following decades machines grew from room-sized devices into "
+            "the connected computers we use today, transforming how people work and "
+            "communicate. "
+        ) * 3
+        try:
+            prompts.append(("completion", self.encode_tokens(completion_text)))
+        except Exception as e:
+            xlogger.warning(f"Warmup: completion prompt encode failed: {e}")
+        # Chat-formatted prompt rendered through the model's chat template.
+        try:
+            if self.prompt_template is not None:
+                tv = {
+                    "messages": [
+                        {"role": "user",
+                         "content": "Hello! Briefly explain what a neural network is."}
+                    ],
+                    "add_generation_prompt": True,
+                    **self.get_special_tokens(),
+                }
+                chat_prompt = await self.prompt_template.render(tv)
+                bos = self.tokenizer.bos_token
+                if bos and self.hf_model.add_bos_token() and chat_prompt.startswith(bos):
+                    chat_prompt = chat_prompt.removeprefix(bos)
+                prompts.append(("chat", self.encode_tokens(chat_prompt)))
+        except Exception as e:
+            xlogger.warning(f"Warmup: chat prompt render failed: {e}")
+
+        if not prompts:
+            xlogger.warning("Warmup: no prompts could be built; skipping.")
+            return
+
+        settings = ExLlamaV2Sampler.Settings.greedy()
+        job_cls = ExLlamaV2ForkJobAsync if self.fork_mode else ExLlamaV2DynamicJobAsync
+        max_prompt = max(16, self.config.max_seq_len - n - 8)
+        for label, ids in prompts:
+            if len(ids) > max_prompt:
+                ids = ids[:max_prompt]
+            input_ids = torch.tensor([ids], dtype=torch.long)
+            job = None
+            t0 = time.perf_counter()
+            try:
+                job = job_cls(
+                    self.generator,
+                    input_ids=input_ids,
+                    max_new_tokens=n,
+                    gen_settings=settings,
+                    identifier=f"warmup-{label}",
+                )
+
+                async def _drain(j):
+                    async for _ in j:
+                        pass
+
+                await asyncio.wait_for(_drain(job), timeout=180)
+                xlogger.info(
+                    f"Warmup {label} done in {time.perf_counter() - t0:.2f}s "
+                    f"({input_ids.shape[-1]} prompt tokens, {n} generated)."
+                )
+            except asyncio.TimeoutError:
+                xlogger.warning(f"Warmup {label} timed out (>180s); cancelling.")
+                if job is not None:
+                    try:
+                        await job.cancel()
+                    except Exception:
+                        pass
+            except Exception as e:
+                xlogger.warning(f"Warmup {label} failed: {e}")
+                if job is not None:
+                    try:
+                        await job.cancel()
+                    except Exception:
+                        pass
+        xlogger.info("Warmup complete.")
 
     @torch.inference_mode()
     def load_model_sync(self, progress_callback=None):

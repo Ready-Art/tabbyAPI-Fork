@@ -410,6 +410,29 @@ class ModelConfig(BaseConfigModel):
         ),
         ge=256,
     )
+    warmup: Optional[bool] = Field(
+        False,
+        description=(
+            "Run a startup warmup after the model loads (default: False).\n"
+            "ExllamaV2 ReadyArt fork only. Sends short dummy generations through the\n"
+            "real serving path -- one chat-formatted and one raw-completion request --\n"
+            "so the target/drafter CUDA graphs capture and kernels JIT before the\n"
+            "first real request (the first response otherwise pays the one-time\n"
+            "graph-capture cost). Uses the MTP speculative path when drafting is\n"
+            "enabled. Output is discarded; a warmup failure is logged and never\n"
+            "blocks the load. Adds a few seconds to model load time."
+        ),
+    )
+    warmup_tokens: Optional[int] = Field(
+        32,
+        description=(
+            "Number of tokens each warmup request generates (default: 32).\n"
+            "Only used when warmup is enabled. Enough to capture the decode/verify\n"
+            "graphs; larger values warm more steps but take longer."
+        ),
+        ge=1,
+        le=512,
+    )
     prompt_template: Optional[str] = Field(
         None,
         description=(

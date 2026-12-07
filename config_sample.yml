@@ -239,6 +239,19 @@ model:
   # past this budget. EXPERIMENTAL.
   prompt_cache_disk_limit_mb: 102400
 
+  # Run a startup warmup after the model loads (default: false).
+  # ExllamaV2 ReadyArt fork only. Sends short dummy generations through the real
+  # serving path -- one chat-formatted and one raw-completion request -- so the
+  # target/drafter CUDA graphs capture and kernels JIT before the first real
+  # request (which otherwise pays the one-time graph-capture cost). Uses the MTP
+  # speculative path when drafting is enabled. Output is discarded; a warmup
+  # failure is logged and never blocks the load. Adds a few seconds to load time.
+  warmup: false
+
+  # Number of tokens each warmup request generates (default: 32). Only used when
+  # warmup is enabled. Enough to capture the decode/verify graphs.
+  warmup_tokens: 32
+
   # Set the prompt template for this model. (default: None)
   # If empty, attempts to look for the model's chat template.
   # If a model contains multiple templates in its tokenizer_config.json,
