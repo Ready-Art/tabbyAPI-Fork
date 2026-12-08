@@ -2247,8 +2247,11 @@ class ExLlamaV2ForkGeneratorAsync:
         # and prefills only the last rendered turn + the new message -- a constant
         # tail, instead of re-prefilling the whole rendered history every turn.
         # One backup buffer (~262 MB/rank), replaced per job; no growth.
-        pg.snapshot_prompt_ring()
-        self._prompt_boundary = n_prompt
+        if n_prompt >= int(os.environ.get("EXL2_PCACHE_SAVE_MIN", "2048")):
+            pg.snapshot_prompt_ring()
+            self._prompt_boundary = n_prompt
+        else:
+            self._prompt_boundary = 0
 
         # begin() takes the FULL prompt: its token history and heal base use absolute
         # cache positions. logits/state are the last row of the suffix forward, which
@@ -2810,6 +2813,13 @@ class ExLlamaV2ForkGeneratorAsync:
         min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
         if pos < min_len or pos != slot.cached_pos:
             return
+        # Short lineages are not worth tiering to RAM/disk: the pack + D2H costs more
+        # than a fast re-prefill, and they churn the cold store. EXL2_PCACHE_SAVE_MIN
+        # (default 2048) skips the cold save below the threshold; the hot VRAM row still
+        # serves immediate continuations for free.
+        save_min = int(os.environ.get("EXL2_PCACHE_SAVE_MIN", "2048"))
+        if pos < save_min:
+            return
         try:
             _t0 = time.perf_counter()
             if os.environ.get("EXL2_OFFLOAD_DEBUG", "0") == "1":
@@ -3312,6 +3322,16 @@ class ExLlamaV2ForkGeneratorAsync:
         # old global staging check routed it to stale fp16 staging -> degeneration).
         # Step never exceeds chunk_size (SWA ring cap).
         interleave = int(os.environ.get("EXL2_PREFILL_DECODE_INTERLEAVE", "0"))
+        # Decode guard (DEFAULT ON): the consolidated phase otherwise runs a job's
+        # ENTIRE prefill back-to-back with no decode round, freezing every active
+        # stream for the whole prefill (a 100k prompt = ~100s) -- trivially abused by
+        # flooding long prompts. The guard runs ONE batched decode round after each
+        # FULL chunk whenever other slots are generating, so no stream pauses for more
+        # than a single chunk (~1s) and resumes full speed when prefill ends. Unlike the
+        # legacy interleave it does NOT shrink the prefill step (full chunk_size keeps
+        # prefill efficient); the cost is one decode round per chunk (~few % prefill).
+        # EXL2_PREFILL_DECODE_GUARD=0 restores the pure consolidated freeze.
+        decode_guard = os.environ.get("EXL2_PREFILL_DECODE_GUARD", "1") != "0"
         n = prefill_ids.shape[-1]
         pos = 0
         logits = state = None
@@ -3362,6 +3382,12 @@ class ExLlamaV2ForkGeneratorAsync:
                 # Legacy opt-in interleave only (default 0 = consolidated phase:
                 # active slots pause until the whole prefill phase ends).
                 if interleave > 0 and any(s.active for s in slots):
+                    self._batch_decode_round_safe(slots, driver)
+                # Decode guard: keep active streams alive during a long consolidated
+                # prefill -- one batched round per full chunk (no step shrink). The
+                # prefilling row is not active yet, so this rounds the OTHER slots.
+                elif (decode_guard and interleave == 0 and pos < n
+                        and any(s.active for s in slots)):
                     self._batch_decode_round_safe(slots, driver)
                 # Priority preemption (opt-in priority_preempt): admit newly arrived
                 # SHORT jobs between chunks of a long prefill. Single-chunk jobs only,
@@ -3443,8 +3469,15 @@ class ExLlamaV2ForkGeneratorAsync:
             )
             job.max_new_tokens = cap
 
-        pg.snapshot_prompt_ring_row(r)
-        slot.prompt_boundary = n_prompt
+        # Skip the prompt-boundary ring snapshot (a per-rank SWA-ring D2H) for short
+        # prompts: they re-prefill fast and are not tiered to RAM/disk (EXL2_PCACHE_SAVE_MIN),
+        # so the snapshot buys little. prompt_boundary=0 disables boundary restore for them;
+        # extend / partial-prefix hot reuse still works off cached_ids.
+        if n_prompt >= int(os.environ.get("EXL2_PCACHE_SAVE_MIN", "2048")):
+            pg.snapshot_prompt_ring_row(r)
+            slot.prompt_boundary = n_prompt
+        else:
+            slot.prompt_boundary = 0
 
         st = _BatchJobState(job, time_start, time_prefill)
         slot.state = st
