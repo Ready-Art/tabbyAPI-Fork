@@ -742,6 +742,20 @@ sampling:
   # Remove it if not necessary.
   override_preset:
 
+  # Regex patterns hard-banned from the GENERATED text (default: [] = off).
+  # Proactive logit masking: tokens that would complete a banned pattern are
+  # masked before sampling -- no backtracking/regeneration, and it works with
+  # tensor parallel + MTP speculative decoding + multi-batch. Patterns are
+  # case-insensitive (IGNORECASE | MULTILINE | DOTALL); typographic apostrophes
+  # are folded to '. Enforcement window: the last 512 characters of generated
+  # text (patterns with unbounded repetition can only match within it).
+  # Per-request override: send "ban_regex" in the request body (string or list).
+  # Requires the 'regex' Python module. Example (antislop "not X but Y" list):
+  # ban_regex:
+  #   - "\\bnot\\s+(?:just|only|merely)?\\s*(?:(?!but\\b|[.?!]).){1,50}?[,;:—–-]?\\s*but\\s+(?:also\\s+)?"
+  #   - "\\bit'?s\\s+not\\s+(?:just|only|merely)?\\s*(?:(?!it'?s\\b|[.?!]).){1,50}?[,;:—–-]\\s*it'?s\\s+"
+  ban_regex: []
+
 # Options for development and experimentation
 memory:
   # Max size of recurrent cache in system memory, in MB (default: 4096)

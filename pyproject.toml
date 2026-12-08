@@ -28,6 +28,7 @@ dependencies = [
     "tokenizers >= 0.21.0",
     "formatron >= 0.4.11",
     "kbnf >= 0.4.1",
+    "regex",
     "aiofiles",
     "aiohttp",
     "async_lru",

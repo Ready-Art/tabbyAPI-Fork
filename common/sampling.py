@@ -49,6 +49,14 @@ class BaseSamplerRequest(BaseModel):
         default_factory=lambda: get_default_sampler_value("banned_strings", [])
     )
 
+    ban_regex: Optional[Union[str, List[str]]] = Field(
+        default_factory=lambda: get_default_sampler_value("ban_regex", []),
+        description="Regex patterns hard-banned from the generated text. Proactive "
+        "logit masking (no backtracking); works with MP + MTP + batching. "
+        "Patterns are case-insensitive; matches are enforced within a 512-char "
+        "tail window. Editable in config.yml under sampling.ban_regex.",
+    )
+
     banned_tokens: Optional[Union[List[int], str]] = Field(
         default_factory=lambda: get_default_sampler_value("banned_tokens", []),
         validation_alias=AliasChoices("banned_tokens", "custom_token_bans"),
@@ -308,7 +316,7 @@ class BaseSamplerRequest(BaseModel):
 
         return v
 
-    @field_validator("stop", "banned_strings", mode="before")
+    @field_validator("stop", "banned_strings", "ban_regex", mode="before")
     def convert_str_to_list(cls, v):
         """Convert single string to list of strings."""
 

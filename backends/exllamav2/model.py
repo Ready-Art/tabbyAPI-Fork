@@ -2420,6 +2420,33 @@ class ExllamaV2Container(BaseModelContainer):
 
             banned_strings = []
 
+        # Regex bans (ban_regex): proactive logit-mask filters, compatible with
+        # grammar filters, MP + MTP and multi-batch (no backtracking). Built off
+        # the event loop like grammar filters -- the first build for a pattern
+        # set compiles indexes over the vocab (a few seconds, then cached).
+        ban_filters = []
+        ban_regex = params.ban_regex or []
+        if isinstance(ban_regex, str):
+            ban_regex = [ban_regex]
+        ban_regex = [p for p in ban_regex if isinstance(p, str) and p]
+        if ban_regex:
+            from exllamav2.generator.filters import RegexBanFilter
+
+            def _build_ban_filters():
+                return [RegexBanFilter(getattr(self, "model", None),
+                                       self.tokenizer, ban_regex)]
+
+            loop = asyncio.get_running_loop()
+            try:
+                ban_filters = await asyncio.wait_for(
+                    loop.run_in_executor(None, _build_ban_filters), timeout=60
+                )
+            except Exception as e:
+                xlogger.warning(
+                    f"ban_regex disabled for this request: {type(e).__name__}: {e}"
+                )
+                ban_filters = []
+
         # Set CFG scale and negative prompt
         cfg_scale = params.cfg_scale
         negative_prompt = None
@@ -2559,7 +2586,7 @@ class ExllamaV2Container(BaseModelContainer):
             gen_settings=gen_settings,
             stop_conditions=stop_conditions,
             decode_special_tokens=True,
-            filters=grammar_handler.filters,
+            filters=list(grammar_handler.filters) + ban_filters,
             filter_prefer_eos=bool(grammar_handler.filters),
             return_probs=params.logprobs > 0,
             return_top_tokens=params.logprobs,

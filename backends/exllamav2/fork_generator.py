@@ -2287,7 +2287,8 @@ class ExLlamaV2ForkGeneratorAsync:
                 break
 
             ban = list(stop_tokens) if new_tokens < job.min_new_tokens else None
-            tok = int(driver.step(settings, self.tokenizer, seq_ids, ban_tokens=ban))
+            tok = int(driver.step(settings, self.tokenizer, seq_ids, ban_tokens=ban,
+                                  filters=job.filters or None))
             all_ids.append(tok)
             new_tokens += 1
             self._scalar_progress = (new_tokens, job.max_new_tokens, time_gen_start)
