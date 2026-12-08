@@ -316,7 +316,7 @@ class ExllamaV2Container(BaseModelContainer):
                 "1" if unwrap(draft_args.get("mtp_int8_kv"), False) else "0"
             )
             os.environ["EXL2_MTP_DRAFT_GRAPH"] = (
-                "1" if unwrap(draft_args.get("mtp_draft_graph"), False) else "0"
+                "1" if unwrap(draft_args.get("mtp_draft_graph"), True) else "0"
             )
             os.environ["EXL2_MTP_TP"] = (
                 "1" if unwrap(draft_args.get("mtp_tp"), False) else "0"
@@ -406,7 +406,7 @@ class ExllamaV2Container(BaseModelContainer):
                         os.environ["EXL2_SPARSE_WEIGHTS"] = str(_sw).strip().lower()
                     if not self.use_dflash:
                         os.environ["EXL2_MTP_DRAFT_GRAPH"] = (
-                            "1" if unwrap(draft_args.get("mtp_draft_graph"), False) else "0"
+                            "1" if unwrap(draft_args.get("mtp_draft_graph"), True) else "0"
                         )
                         _mtp_wmode = _resolve_weight_mode(
                             draft_args.get("mtp_weights"),
