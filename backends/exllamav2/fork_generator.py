@@ -1782,6 +1782,19 @@ class ExLlamaV2ForkGeneratorAsync:
         self._cache_valid = True
         self._cached_lora = getattr(job, "lora_id", 0)
 
+    def _mtp_seed_floor(self, row):
+        """Lowest readable EAGLE hidden-history position on a row (0 = no
+        constraint). A cold import carries only the tail + boundary frontier
+        hiddens; an append prefill seeding below this floor must fall back to a
+        full re-prefill instead of asserting in the drafter."""
+        d = getattr(self, "mtp_drafter", None)
+        inner = getattr(d, "d", None) or getattr(d, "drafter", None) or d
+        vf = getattr(inner, "_hist_valid_from", None)
+        try:
+            return int(vf[row]) if vf is not None else 0
+        except (IndexError, TypeError):
+            return 0
+
     def _offload_scalar_lineage(self):
         """Tier the sequential path's idle lineage (row 0) to RAM before it is
         discarded (opt-in). Failure-soft: any error skips the offload; the reset /
@@ -1797,7 +1810,8 @@ class ExLlamaV2ForkGeneratorAsync:
             if not self._cold_store.make_room(
                     _estimate_offload_bytes(pg, 0, pos, pg.cache.window_beg)):
                 return
-            bundle = pg.offload_row(0, pos=pos, wb=pg.cache.window_beg)
+            bundle = pg.offload_row(0, pos=pos, wb=pg.cache.window_beg,
+                                    prompt_boundary=self._prompt_boundary)
             if bundle is None:
                 return
             rec = self._cold_store.put(bundle, self._cached_ids, pos,
@@ -1988,6 +2002,12 @@ class ExLlamaV2ForkGeneratorAsync:
                                 else:
                                     pg.mtp_reset_cache()
                                     start = 0
+                        if start > 0 and start - 1 < self._mtp_seed_floor(0):
+                            # EAGLE append seed below the imported history floor
+                            # (deep truncate / partial prefix): full re-prefill.
+                            pg.mtp_reset_cache()
+                            start = 0
+                            kind = "cold restore (eagle seed unavailable)"
                         if start == 0:
                             # Cold restore degenerated to a FULL re-prefill of a known
                             # lineage; the row was already reset above, so the snapshot
@@ -2123,7 +2143,8 @@ class ExLlamaV2ForkGeneratorAsync:
             # Require the live ring to cover the SWA window at start_p
             # ([start_p - sw, start_p]); truncating further back reads stale K/V
             # ("several replies back") -> fall through to a full reset + re-prefill.
-            if match >= min_len and p > 0 and max(0, start_p - sw) >= pg.cache.window_beg:
+            if (match >= min_len and p > 0 and max(0, start_p - sw) >= pg.cache.window_beg
+                    and (start_p == 0 or start_p - 1 >= self._mtp_seed_floor(0))):
                 self._offload_scalar_lineage()
                 # Rewind to the ACTUAL prefill start: prefill appends at
                 # current_seq_len, so the exact-match last-token rewrite (start=p-1)
@@ -2795,7 +2816,8 @@ class ExLlamaV2ForkGeneratorAsync:
             if not self._cold_store.make_room(
                     _estimate_offload_bytes(pg, r, pos, pg.cache.window_begs[r])):
                 return
-            bundle = pg.offload_row(r, pos=pos, wb=pg.cache.window_begs[r])
+            bundle = pg.offload_row(r, pos=pos, wb=pg.cache.window_begs[r],
+                                    prompt_boundary=slot.prompt_boundary)
             if bundle is None:
                 return
             rec = self._cold_store.put(bundle, slot.cached_ids, pos,
@@ -3193,6 +3215,12 @@ class ExLlamaV2ForkGeneratorAsync:
                             else:
                                 pg.mtp_reset_row(r)
                                 start = 0
+                    if start > 0 and start - 1 < self._mtp_seed_floor(r):
+                        # EAGLE append seed below the imported history floor
+                        # (deep truncate / partial prefix): full re-prefill.
+                        pg.mtp_reset_row(r)
+                        start = 0
+                        kind = "cold restore (eagle seed unavailable)"
                     if start == 0:
                         # Cold restore degenerated to a FULL re-prefill of a known
                         # lineage; the row was already reset above, so the snapshot
