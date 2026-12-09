@@ -69,7 +69,7 @@ class ChatCompletionRequest(CommonCompletionRequest):
     prompt_template: Optional[str] = None
     add_generation_prompt: Optional[bool] = True
     template_vars: Optional[dict] = Field(
-        default={},
+        default_factory=dict,
         validation_alias=AliasChoices("template_vars", "chat_template_kwargs"),
         description="Aliases: chat_template_kwargs",
     )
@@ -106,6 +106,11 @@ class ChatCompletionRequest(CommonCompletionRequest):
 
     # Accept json_schema as top-level argument
     json_schema: Optional[object] = None
+
+    @field_validator("template_vars", mode="after")
+    def normalize_template_vars(cls, v):
+        """Clients may send an explicit null; apply_chat_template calls .update()."""
+        return {} if v is None else v
 
     @field_validator("add_bos_token", mode="after")
     def force_bos_token(cls, v):
