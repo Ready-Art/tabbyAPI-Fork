@@ -258,6 +258,17 @@ async def unload_loras():
 async def load_embedding_model(model_path: pathlib.Path, **kwargs):
     global embeddings_container
 
+    # Fail fast on a bad path: without this, transformers treats a nonexistent
+    # local dir as a HF repo ID and hangs on hub resolution (404 HEAD + retries).
+    model_path = pathlib.Path(model_path).resolve()
+    if not model_path.is_dir():
+        raise ValueError(
+            f"Embedding model directory not found: {model_path}. "
+            "Check embeddings.embedding_model_dir and embedding_model_name "
+            "in config.yml (the dir is resolved relative to the server's "
+            "working directory unless absolute)."
+        )
+
     # Backend routing: "auto" picks the native CPU-first backend for
     # embedding_gemma2 models (no extras required); anything else goes to
     # infinity-emb as before.

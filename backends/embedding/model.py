@@ -336,7 +336,7 @@ class EmbeddingGemmaContainer:
         self._cpu_threads = threads if threads > 0 else min(16, os.cpu_count() or 1)
         self.max_seq_len = int(unwrap(kwargs.get("embeddings_max_seq_len"), 2048))
 
-        hf_cfg = AutoConfig.from_pretrained(str(self.model_dir))
+        hf_cfg = AutoConfig.from_pretrained(str(self.model_dir), local_files_only=True)
         if getattr(hf_cfg, "model_type", None) != "embedding_gemma2":
             raise ValueError(
                 f"The native embedding backend supports embedding_gemma2 models only "
@@ -363,7 +363,7 @@ class EmbeddingGemmaContainer:
             torch.set_num_threads(threads)  # best-effort; per-forward set is authoritative
 
         # ---- tokenizer + task prompts ----
-        self.tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir))
+        self.tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir), local_files_only=True)
         self.tokenizer.padding_side = "right"
         st_cfg_path = self.model_dir / "config_sentence_transformers.json"
         if st_cfg_path.exists():

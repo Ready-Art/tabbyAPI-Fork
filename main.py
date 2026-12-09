@@ -78,8 +78,11 @@ async def entrypoint_async():
         try:
             # TODO: remove model_dump()
             await model.load_embedding_model(embedding_model_path, **config.embeddings.model_dump())
-        except ImportError as ex:
-            logger.error(ex.msg)
+        except (ImportError, ValueError, OSError) as ex:
+            # A bad embedding path/dependency must not hang or kill startup;
+            # the main model keeps serving and /v1/embeddings answers 503
+            # until an embedding model is loaded.
+            logger.error(f"Embedding model load failed: {ex}")
 
     # Initialize auth keys
     await load_auth_keys(config.network.disable_auth)
