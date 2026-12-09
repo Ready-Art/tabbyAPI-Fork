@@ -6,13 +6,14 @@ application, it should be fine.
 import aiofiles
 import io
 import secrets
+import threading
 from contextvars import ContextVar
 from ruamel.yaml import YAML
 from fastapi import Header, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from loguru import logger
 from common.logger import xlogger
-from typing import Optional
+from typing import List, Optional
 
 from common.utils import coalesce
 
@@ -21,6 +22,10 @@ from common.utils import coalesce
 # request carries no explicit cache_salt (per-key isolation; the raw key is never
 # persisted -- the fork hashes it). None when auth is disabled.
 current_api_key: ContextVar[Optional[str]] = ContextVar("current_api_key", default=None)
+
+# Request-scoped user identifier of the authenticated key (username/org/email),
+# shown in the console request-summary line. None when auth is disabled/unknown.
+current_user_id: ContextVar[Optional[str]] = ContextVar("current_user_id", default=None)
 
 
 def effective_cache_salt(explicit: Optional[str]) -> str:
@@ -41,6 +46,21 @@ def effective_cache_salt(explicit: Optional[str]) -> str:
     return ""
 
 
+def _set_request_key(test_key: Optional[str]):
+    """Record the authenticated key + its user identifier for this request."""
+    current_api_key.set(test_key)
+    current_user_id.set(AUTH_KEYS.user_for_key(test_key) if (AUTH_KEYS and test_key) else None)
+
+
+class UserKey(BaseModel):
+    """A user API key with an identifier (username/org/email) and a ban flag.
+    Managed hot (add/remove/ban) via the admin endpoints without a restart."""
+
+    key: str
+    user: str = ""
+    banned: bool = False
+
+
 class AuthKeys(BaseModel):
     """
     This class represents the authentication keys for the application.
@@ -48,10 +68,15 @@ class AuthKeys(BaseModel):
     The 'api_key' is used for general API calls, while the 'admin_key'
     is used for administrative tasks. The class also provides a method
     to verify if a given key matches the stored 'api_key' or 'admin_key'.
+
+    ``user_keys`` adds multiple per-user API keys (each with an identifier and
+    ban flag) alongside the legacy single api_key. Any non-banned user key is
+    valid for general API calls; the admin key remains valid for everything.
     """
 
     api_key: str
     admin_key: str
+    user_keys: List[UserKey] = Field(default_factory=list)
 
     def verify_key(self, test_key: str, key_type: str):
         """Verify if a given key matches the stored key."""
@@ -59,13 +84,34 @@ class AuthKeys(BaseModel):
             return test_key == self.admin_key
         if key_type == "api_key":
             # Admin keys are valid for all API calls
-            return test_key == self.api_key or test_key == self.admin_key
+            if test_key == self.api_key or test_key == self.admin_key:
+                return True
+            # Any non-banned user key is valid for general API calls
+            for uk in self.user_keys:
+                if uk.key == test_key and not uk.banned:
+                    return True
+            return False
         return False
+
+    def user_for_key(self, test_key: str) -> Optional[str]:
+        """Identifier for console logging: the user key's user, or a label for
+        the legacy admin/api keys. None if the key is unknown."""
+        for uk in self.user_keys:
+            if uk.key == test_key:
+                return uk.user or "(unnamed)"
+        if test_key == self.admin_key:
+            return "admin"
+        if test_key == self.api_key:
+            return "api"
+        return None
 
 
 # Global auth constants
 AUTH_KEYS: Optional[AuthKeys] = None
 DISABLE_AUTH: bool = False
+
+# Serializes hot mutations + persistence of the key store (admin endpoints).
+_key_lock = threading.Lock()
 
 
 async def load_auth_keys(disable_from_config: bool):
@@ -135,10 +181,10 @@ def get_key_permission(request: Request):
         test_key = test_key.split(" ")[1]
 
     if AUTH_KEYS.verify_key(test_key, "admin_key"):
-        current_api_key.set(test_key)
+        _set_request_key(test_key)
         return "admin"
     elif AUTH_KEYS.verify_key(test_key, "api_key"):
-        current_api_key.set(test_key)
+        _set_request_key(test_key)
         return "api"
     else:
         raise ValueError("The provided authentication key is invalid.")
@@ -154,7 +200,7 @@ async def check_api_key(x_api_key: str = Header(None), authorization: str = Head
     if x_api_key:
         if not AUTH_KEYS.verify_key(x_api_key, "api_key"):
             raise HTTPException(401, "Invalid API key")
-        current_api_key.set(x_api_key)
+        _set_request_key(x_api_key)
         return x_api_key
 
     if authorization:
@@ -164,7 +210,7 @@ async def check_api_key(x_api_key: str = Header(None), authorization: str = Head
         if split_key[0].lower() != "bearer" or not AUTH_KEYS.verify_key(split_key[1], "api_key"):
             raise HTTPException(401, "Invalid API key")
 
-        current_api_key.set(split_key[1])
+        _set_request_key(split_key[1])
         return authorization
 
     raise HTTPException(401, "Please provide an API key")
@@ -180,7 +226,7 @@ async def check_admin_key(x_admin_key: str = Header(None), authorization: str = 
     if x_admin_key:
         if not AUTH_KEYS.verify_key(x_admin_key, "admin_key"):
             raise HTTPException(401, "Invalid admin key")
-        current_api_key.set(x_admin_key)
+        _set_request_key(x_admin_key)
         return x_admin_key
 
     if authorization:
@@ -189,7 +235,95 @@ async def check_admin_key(x_admin_key: str = Header(None), authorization: str = 
             raise HTTPException(401, "Invalid admin key")
         if split_key[0].lower() != "bearer" or not AUTH_KEYS.verify_key(split_key[1], "admin_key"):
             raise HTTPException(401, "Invalid admin key")
-        current_api_key.set(split_key[1])
+        _set_request_key(split_key[1])
         return authorization
 
     raise HTTPException(401, "Please provide an admin key")
+
+
+# ---- Hot multi-user-key management (no restart) ----
+#
+# The admin endpoints mutate AUTH_KEYS.user_keys in memory AND persist to
+# api_tokens.yml, so changes take effect on the very next request without a
+# server restart. reload_auth_keys() re-reads the file for manual edits.
+
+def _persist_keys():
+    """Write the current key store to api_tokens.yml (caller holds _key_lock)."""
+    yaml = YAML(typ=["rt", "safe"])
+    string_stream = io.StringIO()
+    yaml.dump(AUTH_KEYS.model_dump(), string_stream)
+    with open("api_tokens.yml", "w", encoding="utf8") as f:
+        f.write(string_stream.getvalue())
+
+
+def reload_auth_keys() -> bool:
+    """Re-read api_tokens.yml into the live store (hot reload of manual edits).
+    Returns False if auth is disabled or the file cannot be read/parsed."""
+    global AUTH_KEYS
+    if DISABLE_AUTH or AUTH_KEYS is None:
+        return False
+    try:
+        yaml = YAML(typ=["rt", "safe"])
+        with open("api_tokens.yml", "r", encoding="utf8") as f:
+            data = yaml.load(f)
+        new_keys = AuthKeys.model_validate(data)
+        with _key_lock:
+            AUTH_KEYS = new_keys
+        return True
+    except Exception as e:
+        xlogger.warning(f"[auth] key reload failed ({type(e).__name__}: {e})")
+        return False
+
+
+def list_user_keys() -> List[UserKey]:
+    if AUTH_KEYS is None:
+        return []
+    return [uk.model_copy() for uk in AUTH_KEYS.user_keys]
+
+
+def add_user_key(user: str, key: Optional[str] = None) -> UserKey:
+    """Add a user key (generate a random one if absent). Raises ValueError on a
+    duplicate key. Persists immediately; effective without restart."""
+    if AUTH_KEYS is None:
+        raise ValueError("Auth is disabled; no key store")
+    key = key or secrets.token_hex(16)
+    with _key_lock:
+        if any(uk.key == key for uk in AUTH_KEYS.user_keys) or key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
+            raise ValueError("Key already exists")
+        uk = UserKey(key=key, user=user or "", banned=False)
+        AUTH_KEYS.user_keys = AUTH_KEYS.user_keys + [uk]
+        _persist_keys()
+    return uk
+
+
+def remove_user_key(key: str) -> bool:
+    """Remove a user key by its token. Returns False if not found. Persists."""
+    if AUTH_KEYS is None:
+        return False
+    with _key_lock:
+        remaining = [uk for uk in AUTH_KEYS.user_keys if uk.key != key]
+        if len(remaining) == len(AUTH_KEYS.user_keys):
+            return False
+        AUTH_KEYS.user_keys = remaining
+        _persist_keys()
+    return True
+
+
+def set_user_key_banned(key: str, banned: bool) -> bool:
+    """Ban/unban a user key. Returns False if not found. Persists. A banned key
+    is rejected at auth on the next request (no restart)."""
+    if AUTH_KEYS is None:
+        return False
+    with _key_lock:
+        found = False
+        new_list = []
+        for uk in AUTH_KEYS.user_keys:
+            if uk.key == key:
+                uk = uk.model_copy(update={"banned": banned})
+                found = True
+            new_list.append(uk)
+        if not found:
+            return False
+        AUTH_KEYS.user_keys = new_list
+        _persist_keys()
+    return True

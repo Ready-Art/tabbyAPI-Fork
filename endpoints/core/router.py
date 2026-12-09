@@ -7,7 +7,10 @@ from fastapi.responses import JSONResponse
 from sse_starlette import EventSourceResponse
 
 from common import model, sampling
-from common.auth import check_admin_key, check_api_key, get_key_permission
+from common.auth import (
+    check_admin_key, check_api_key, get_key_permission,
+    list_user_keys, add_user_key, remove_user_key, set_user_key_banned, reload_auth_keys,
+)
 from common.downloader import hf_repo_download
 from common.model import check_embeddings_container, check_model_container
 from common.networking import handle_request_error, run_with_request_disconnect
@@ -17,6 +20,10 @@ from common.utils import unwrap
 from common.health import HealthManager
 from endpoints.OAI.utils.chat_completion import format_messages_with_template
 from endpoints.core.types.auth import AuthPermissionResponse
+from endpoints.core.types.keys import (
+    KeyAddRequest, KeyRemoveRequest, KeyBanRequest,
+    KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
+)
 from endpoints.core.types.download import DownloadRequest, DownloadResponse
 from endpoints.core.types.lora import LoraList, LoraLoadRequest, LoraLoadResponse
 from endpoints.core.types.model import (
@@ -480,6 +487,47 @@ async def key_permission(request: Request) -> AuthPermissionResponse:
         error_message = handle_request_error(str(exc)).error.message
 
         raise HTTPException(400, error_message) from exc
+
+
+# ---- Multi-user API key management (admin only, hot — no restart) ----
+
+
+@router.get("/v1/auth/keys", dependencies=[Depends(check_admin_key)])
+async def keys_list() -> KeyListResponse:
+    """List user API keys with their identifiers and ban state."""
+    return KeyListResponse(keys=[KeyInfo(key=uk.key, user=uk.user, banned=uk.banned)
+                                 for uk in list_user_keys()])
+
+
+@router.post("/v1/auth/keys/add", dependencies=[Depends(check_admin_key)])
+async def keys_add(data: KeyAddRequest) -> KeyAddResponse:
+    """Add a user API key (generated if absent). Effective immediately."""
+    try:
+        uk = add_user_key(data.user, data.key)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return KeyAddResponse(key=uk.key, user=uk.user)
+
+
+@router.post("/v1/auth/keys/remove", dependencies=[Depends(check_admin_key)])
+async def keys_remove(data: KeyRemoveRequest) -> KeyOpResponse:
+    """Remove a user API key. Effective immediately (next request rejected)."""
+    ok = remove_user_key(data.key)
+    return KeyOpResponse(success=ok, detail="" if ok else "key not found")
+
+
+@router.post("/v1/auth/keys/ban", dependencies=[Depends(check_admin_key)])
+async def keys_ban(data: KeyBanRequest) -> KeyOpResponse:
+    """Ban or unban a user API key. Effective immediately."""
+    ok = set_user_key_banned(data.key, data.banned)
+    return KeyOpResponse(success=ok, detail="" if ok else "key not found")
+
+
+@router.post("/v1/auth/reload", dependencies=[Depends(check_admin_key)])
+async def keys_reload() -> KeyOpResponse:
+    """Re-read api_tokens.yml (hot reload of manual file edits)."""
+    ok = reload_auth_keys()
+    return KeyOpResponse(success=ok, detail="" if ok else "auth disabled or read failed")
 
 
 @router.get("/v1/templates", dependencies=[Depends(check_api_key)])

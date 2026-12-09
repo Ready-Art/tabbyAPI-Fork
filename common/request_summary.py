@@ -111,7 +111,13 @@ async def log_request_summary(request: Request):
     model_name = body.get("model") or "(loaded)"
     stream = "yes" if body.get("stream") else "no"
 
+    # Authenticated user identifier (multi-user API keys); omitted when unknown
+    # or auth disabled. Set by the auth dependency for this request.
+    from common.auth import current_user_id
+    user = current_user_id.get()
+    user_part = f" user={user}" if user else ""
+
     logger.info(
         f"Request {request_id}: {source} {request.method} {request.url.path} "
-        f"model={model_name} kind={kind} stream={stream}"
+        f"model={model_name} kind={kind} stream={stream}{user_part}"
     )
