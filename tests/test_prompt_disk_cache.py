@@ -326,5 +326,90 @@ class TestDuplicateSuppression(unittest.TestCase):
         self.assertEqual(len(s.entries), 1)
 
 
+class TestTenantSalt(unittest.TestCase):
+    """Per-tenant prefix-cache isolation: lineages share ONLY within the same
+    cache_salt. Cross-tenant requests must never match (no TTFT probing leak),
+    and dedup must not merge distinct tenants. Empty salt = default namespace
+    (backward compatible)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.pg = fake_pg()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def store(self, ram_mb=3, disk_mb=0):
+        return _ColdPromptStore(self.pg, ram_mb, self.dir, disk_mb,
+                                model_key="unit-test")
+
+    def test_same_salt_matches(self):
+        s = self.store()
+        b = make_bundle(); b["salt"] = "tenantA"
+        rec = s.put(b, make_ids(head=1), 800, 0, 600)
+        self.assertIsNotNone(rec)
+        hit = s.match(make_ids(head=1), 512, salt="tenantA")
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit[0]["id"], rec["id"])
+
+    def test_cross_salt_isolated(self):
+        s = self.store()
+        b = make_bundle(); b["salt"] = "tenantA"
+        s.put(b, make_ids(head=1), 800, 0, 600)
+        # Different tenant, and the default namespace, must NOT hit tenantA's lineage.
+        self.assertIsNone(s.match(make_ids(head=1), 512, salt="tenantB"))
+        self.assertIsNone(s.match(make_ids(head=1), 512, salt=""))
+        self.assertIsNone(s.match(make_ids(head=1), 512))  # default salt=""
+
+    def test_default_salt_backward_compat(self):
+        s = self.store()
+        b = make_bundle()  # no "salt" key -> ""
+        rec = s.put(b, make_ids(head=1), 800, 0, 600)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["salt"], "")
+        self.assertIsNotNone(s.match(make_ids(head=1), 512))  # default matches
+
+    def test_dedup_respects_salt(self):
+        s = self.store()
+        ids = make_ids(head=1)
+        b1 = make_bundle(); b1["salt"] = "tenantA"
+        b2 = make_bundle(); b2["salt"] = "tenantB"
+        self.assertIsNotNone(s.put(b1, ids, 800, 0, 600))
+        # Identical tokens+state but DIFFERENT tenant -> distinct lineage, kept.
+        self.assertIsNotNone(s.put(b2, ids.clone(), 800, 0, 600))
+        self.assertEqual(len(s.entries), 2)
+        self.assertEqual(s.n_dup, 0)
+        # Same tenant again -> duplicate suppressed.
+        b3 = make_bundle(); b3["salt"] = "tenantA"
+        self.assertIsNone(s.put(b3, ids.clone(), 800, 0, 600))
+        self.assertEqual(s.n_dup, 1)
+        self.assertEqual(len(s.entries), 2)
+
+    def test_lora_and_salt_combined(self):
+        s = self.store()
+        b1 = make_bundle(); b1["salt"] = "tenantA"; b1["lora_id"] = 0
+        b2 = make_bundle(); b2["salt"] = "tenantA"; b2["lora_id"] = 1
+        s.put(b1, make_ids(head=1), 800, 0, 600)
+        s.put(b2, make_ids(head=1), 800, 0, 600)
+        self.assertEqual(len(s.entries), 2)
+        self.assertIsNotNone(s.match(make_ids(head=1), 512, lora_id=0, salt="tenantA"))
+        self.assertIsNotNone(s.match(make_ids(head=1), 512, lora_id=1, salt="tenantA"))
+        self.assertIsNone(s.match(make_ids(head=1), 512, lora_id=0, salt="tenantB"))
+        self.assertIsNone(s.match(make_ids(head=1), 512, lora_id=1, salt=""))
+
+    def test_disk_meta_carries_salt(self):
+        import json
+        s = self.store(ram_mb=0, disk_mb=3)
+        b = make_bundle(); b["salt"] = "tenantA"
+        rec = s.put(b, make_ids(head=1), 800, 0, 600)
+        self.assertEqual(rec["tier"], "disk")
+        meta = json.loads(pathlib.Path(self.dir, f"{rec['id']}.meta.json").read_text())
+        self.assertEqual(meta["salt"], "tenantA")
+        # Disk-tier match still isolates by salt.
+        self.assertIsNotNone(s.match(make_ids(head=1), 512, salt="tenantA"))
+        self.assertIsNone(s.match(make_ids(head=1), 512, salt="tenantB"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

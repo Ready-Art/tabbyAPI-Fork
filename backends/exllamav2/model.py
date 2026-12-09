@@ -2598,6 +2598,9 @@ class ExllamaV2Container(BaseModelContainer):
         )
         if self.fork_mode:
             job_kwargs["lora_id"] = _lora_id
+            # Per-tenant prefix-cache namespace: isolates lineage reuse/offload/clone
+            # by an explicit request salt (NOT the api key -- keys may be shared).
+            job_kwargs["cache_salt"] = getattr(params, "cache_salt", None) or ""
         job = job_cls(self.generator, **job_kwargs)
         await disconnect_handler.add_cleanup_task(id(job), job.cancel, ())
 

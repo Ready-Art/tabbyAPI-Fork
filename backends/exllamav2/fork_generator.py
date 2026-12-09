@@ -592,8 +592,8 @@ class _ColdPromptStore:
             "version": 1, "model_key": self.model_key,
             "pos": rec["pos"], "wb": rec["wb"],
             "prompt_boundary": rec["prompt_boundary"], "snap_wb": rec["snap_wb"],
-            "lora_id": rec.get("lora_id", 0), "bytes": rec["bytes"],
-            "saved_at": time.time(), "files": files,
+            "lora_id": rec.get("lora_id", 0), "salt": rec.get("salt", ""),
+            "bytes": rec["bytes"], "saved_at": time.time(), "files": files,
         }
         rec["ids"].contiguous().view(-1).numpy().tofile(os.path.join(d, f"{eid}.ids"))
         tmp = os.path.join(d, f"{eid}.meta.json.tmp")
@@ -662,15 +662,19 @@ class _ColdPromptStore:
         )
         return bundle
 
-    def match(self, ids_cpu, min_len, lora_id=0):
+    def match(self, ids_cpu, min_len, lora_id=0, salt=""):
         """Best restorable prefix among cold lineages: (record, match_len, p) or
         None. p = min(match, committed pos) must reach into the lineage's live SWA
         ring (> its window origin) -- the same validity rule as cross-slot clones.
-        Only lineages with the SAME adapter identity match (§13)."""
+        Only lineages with the SAME adapter identity (§13) AND the SAME tenant
+        cache_salt match -- cross-tenant requests never hit, so TTFT cannot probe
+        another tenant's cached prompts."""
         n = ids_cpu.shape[-1]
         best = None
         for rec in self.entries.values():
             if rec.get("lora_id", 0) != lora_id:
+                continue
+            if rec.get("salt", "") != salt:
                 continue
             m = min(rec["ids"].shape[-1], n, rec["pos"])
             if m < min_len:
@@ -727,8 +731,10 @@ class _ColdPromptStore:
         # K/V past the prompt boundary) and is kept. Checked before any eviction so
         # a duplicate never displaces a cold entry.
         lora_id = bundle.get("lora_id", 0)
+        salt = bundle.get("salt", "")
         for existing in self.entries.values():
             if (existing.get("lora_id", 0) == lora_id
+                    and existing.get("salt", "") == salt
                     and existing["pos"] == pos
                     and existing["wb"] == wb
                     and existing["prompt_boundary"] == prompt_boundary
@@ -747,7 +753,7 @@ class _ColdPromptStore:
         rec = {
             "id": eid, "bundle": bundle, "ids": ids, "pos": pos, "wb": wb,
             "prompt_boundary": prompt_boundary, "snap_wb": snap_wb,
-            "lora_id": bundle.get("lora_id", 0),
+            "lora_id": bundle.get("lora_id", 0), "salt": salt,
             "last_used": time.monotonic(), "hits": 0, "bytes": size,
             "tier": "ram",
         }
@@ -914,6 +920,9 @@ class _Slot:
         # Adapter identity of the cached lineage (0 = base, §13): K/V differs across
         # LoRA states, so reuse/clone/restore only ever match the same identity.
         self.cached_lora = 0
+        # Tenant namespace of the cached lineage: reuse/clone/restore only match the
+        # same cache_salt (cross-tenant isolation; empty = default shared namespace).
+        self.cached_salt = ""
         # RAM-offload tiering stats: which idle lineage to evict first when a new
         # job needs the row (oldest / least-used). Unused when offload is disabled.
         self.last_used = 0.0
@@ -991,6 +1000,7 @@ class ExLlamaV2ForkGeneratorAsync:
         self._cached_pos = 0
         self._cache_valid = False
         self._cached_lora = 0
+        self._cached_salt = ""
         # Prompt-boundary ring snapshot position = the PREVIOUS job's prompt length.
         # Clients that re-render generated history (e.g. strip thought channels)
         # diverge exactly there (the latest assistant turn); the saved SWA ring lets
@@ -1535,6 +1545,7 @@ class ExLlamaV2ForkGeneratorAsync:
             # Plain solo run: adopt the job's adapter identity after the reset (§13).
             self.tp_group.set_row_lora(row, getattr(job, "lora_id", 0))
             self._batch_slots[row].cached_lora = getattr(job, "lora_id", 0)
+            self._batch_slots[row].cached_salt = getattr(job, "cache_salt", "") or ""
             depth = self.tp_group.cache.max_seq_len
             cap = max(0, depth - job.input_ids.shape[-1] - 1)
             if job.max_new_tokens > cap:
@@ -1547,6 +1558,7 @@ class ExLlamaV2ForkGeneratorAsync:
             self._cache_valid = False
             self.tp_group.set_row_lora(0, getattr(job, "lora_id", 0))
             self._cached_lora = getattr(job, "lora_id", 0)
+            self._cached_salt = getattr(job, "cache_salt", "") or ""
             depth = self.tp_group.cache.max_seq_len
             cap = max(0, depth - job.input_ids.shape[-1] - 1)
             if job.max_new_tokens > cap:
@@ -1781,6 +1793,7 @@ class ExLlamaV2ForkGeneratorAsync:
         self._cached_pos = self._hybrid_trim_overshoot(0, full.shape[-1])
         self._cache_valid = True
         self._cached_lora = getattr(job, "lora_id", 0)
+        self._cached_salt = getattr(job, "cache_salt", "") or ""
 
     def _mtp_seed_floor(self, row):
         """Lowest readable EAGLE hidden-history position on a row (0 = no
@@ -1814,6 +1827,7 @@ class ExLlamaV2ForkGeneratorAsync:
                                     prompt_boundary=self._prompt_boundary)
             if bundle is None:
                 return
+            bundle["salt"] = self._cached_salt
             rec = self._cold_store.put(bundle, self._cached_ids, pos,
                                        pg.cache.window_beg, self._prompt_boundary)
             if rec is not None:
@@ -1851,7 +1865,8 @@ class ExLlamaV2ForkGeneratorAsync:
         self._vram_watch(f"scalar job n={n_prompt}")
         # LoRA identity (§13): the hot lineage only serves the same adapter.
         job_lid = getattr(job, "lora_id", 0)
-        if self._cached_lora != job_lid:
+        job_salt = getattr(job, "cache_salt", "") or ""
+        if self._cached_lora != job_lid or self._cached_salt != job_salt:
             self._cache_valid = False
         cached = self._cached_ids if self._cache_valid else None
         # EXL2_PROMPT_REUSE=0 (opt-in isolation, default ON): force a full reset +
@@ -1894,7 +1909,7 @@ class ExLlamaV2ForkGeneratorAsync:
             if not own_ok:
                 min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
                 sw = getattr(self.tp_group.model.config, "sliding_window", 0) or 0
-                cold = self._cold_store.match(ids_cpu, min_len, lora_id=job_lid)
+                cold = self._cold_store.match(ids_cpu, min_len, lora_id=job_lid, salt=job_salt)
                 p_own = 0
                 if cached is not None:
                     m1 = min(cached.shape[-1], n_prompt)
@@ -1929,6 +1944,7 @@ class ExLlamaV2ForkGeneratorAsync:
                         self._prompt_boundary = boundary
                         self._cache_valid = True
                         self._cached_lora = rec.get("lora_id", 0)
+                        self._cached_salt = rec.get("salt", "")
                         self._cold_store.consume(rec["id"])
                         cached = self._cached_ids
                         wb = pg.cache.window_beg
@@ -2169,6 +2185,7 @@ class ExLlamaV2ForkGeneratorAsync:
         # Adapter identity for row 0 (§13): after the decision (reset zeroes it).
         pg.set_row_lora(0, job_lid)
         self._cached_lora = job_lid
+        self._cached_salt = job_salt
         # EXL2_PROMPT_CACHE_DEBUG=1: dump the resolved prompt-cache decision and the
         # KV/ring/snapshot bookkeeping so a degeneration turn can be pinned to a branch
         # and a position. Key tells: branch=partial/reset while bnd>0 and snap_seq!=bnd
@@ -2751,27 +2768,28 @@ class ExLlamaV2ForkGeneratorAsync:
         ids_cpu = job.input_ids.cpu()
         min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
         job_lid = getattr(job, "lora_id", 0)
+        job_salt = getattr(job, "cache_salt", "") or ""
         for i in free:
             s = slots[i]
             if not s.cache_valid or s.cached_ids is None:
                 continue
-            if s.cached_lora != job_lid:
-                continue  # lineage identity differs (§13) -- no affinity
+            if s.cached_lora != job_lid or s.cached_salt != job_salt:
+                continue  # lineage identity differs (§13 / tenant) -- no affinity
             m = min(s.cached_ids.shape[-1], ids_cpu.shape[-1])
             match = _prefix_match_len(ids_cpu, s.cached_ids, m)
             if match >= min_len and match > best_len:
                 best, best_len = i, match
         if self.offload_enabled:
-            cold = self._cold_store.match(ids_cpu, min_len, lora_id=job_lid)
+            cold = self._cold_store.match(ids_cpu, min_len, lora_id=job_lid, salt=job_salt)
             cold_len = cold[1] if cold is not None else -1
             if cold_len > best_len or best_len < 0:
                 return min(free, key=lambda i: (slots[i].last_used, slots[i].hits))
         return best
 
-    def _clone_source(self, slots, r, ids_cpu, lora_id=0):
+    def _clone_source(self, slots, r, ids_cpu, lora_id=0, salt=""):
         """Best shared-prefix K/V source among the OTHER slots for a job whose own
         lineage did not match: (slot index, clone position) or None. Only sources
-        with the SAME adapter identity qualify (§13).
+        with the SAME adapter identity (§13) AND tenant cache_salt qualify.
 
         Active slots offer their prompt + emitted-so-far (conservative: the committed
         cache can lag the emitted ids by at most the pending queue, and the clone
@@ -2788,6 +2806,7 @@ class ExLlamaV2ForkGeneratorAsync:
         cache = self.tp_group.cache
         best = None
         job_lid = lora_id
+        job_salt = salt
         for i, s in enumerate(slots):
             if i == r:
                 continue
@@ -2802,10 +2821,12 @@ class ExLlamaV2ForkGeneratorAsync:
                     continue
                 if getattr(s.job, "lora_id", 0) != job_lid:
                     continue  # K/V identity differs (§13)
+                if (getattr(s.job, "cache_salt", "") or "") != job_salt:
+                    continue  # tenant namespace differs
                 src_ids = s.state.seq_ids
                 pos = cache.seq_lens[i]
             elif s.cache_valid and s.cached_ids is not None:
-                if s.cached_lora != job_lid:
+                if s.cached_lora != job_lid or s.cached_salt != job_salt:
                     continue
                 src_ids = s.cached_ids
                 pos = s.cached_pos
@@ -2874,6 +2895,7 @@ class ExLlamaV2ForkGeneratorAsync:
                                     prompt_boundary=slot.prompt_boundary)
             if bundle is None:
                 return
+            bundle["salt"] = slot.cached_salt
             rec = self._cold_store.put(bundle, slot.cached_ids, pos,
                                        pg.cache.window_begs[r], slot.prompt_boundary)
             _dt = time.perf_counter() - _t0
@@ -2992,7 +3014,8 @@ class ExLlamaV2ForkGeneratorAsync:
         # LoRA identity (§13): a lineage may only serve a job with the SAME adapter.
         # Mismatch invalidates the slot's lineage -> every reuse branch below resets.
         job_lid = getattr(job, "lora_id", 0)
-        if slot.cached_lora != job_lid:
+        job_salt = getattr(job, "cache_salt", "") or ""
+        if slot.cached_lora != job_lid or slot.cached_salt != job_salt:
             slot.cache_valid = False
             slot.cached_ids = None
         cached = slot.cached_ids if slot.cache_valid else None
@@ -3093,12 +3116,12 @@ class ExLlamaV2ForkGeneratorAsync:
             # a continuation whose own slot is busy would otherwise re-prefill the
             # whole context on a free slot. A physical D2D copy (slots never share
             # live K/V, so the isolation invariant holds).
-            src = self._clone_source(slots, r, ids_cpu, lora_id=job_lid) if clone_on else None
+            src = self._clone_source(slots, r, ids_cpu, lora_id=job_lid, salt=job_salt) if clone_on else None
             p_clone = src[1] if src is not None else 0
             # Candidate 3 -- cold lineage restore from RAM (opt-in offload tier): an
             # idle lineage evicted earlier matches this prompt; H2D its K/V + MTP
             # shadow back instead of re-prefilling.
-            cold = (self._cold_store.match(ids_cpu, min_len, lora_id=job_lid)
+            cold = (self._cold_store.match(ids_cpu, min_len, lora_id=job_lid, salt=job_salt)
                     if self.offload_enabled else None)
             p_cold = cold[2] if cold is not None else 0
             if self.offload_enabled:
@@ -3333,6 +3356,7 @@ class ExLlamaV2ForkGeneratorAsync:
         # lid). Prefill + decode LoRA masks derive from it on every rank.
         pg.set_row_lora(r, job_lid)
         slot.cached_lora = job_lid
+        slot.cached_salt = job_salt
 
         # Reprocess-abuse strike: a LONG prompt fully re-prefilled from scratch (no
         # reuse/restore/clone/cold-restore). Re-rendered last replies take the partial
@@ -3836,6 +3860,7 @@ class ExLlamaV2ForkJobAsync:
         self.identifier = identifier
         # Adapter routing (theplan.md §13): 0 = base, else the loaded adapter's id.
         self.lora_id = int(kwargs.get("lora_id", 0) or 0)
+        self.cache_salt = str(kwargs.get("cache_salt", "") or "")
 
         self.queue: asyncio.Queue = asyncio.Queue()
         self.cancelled = False

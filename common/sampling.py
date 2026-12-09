@@ -75,6 +75,15 @@ class BaseSamplerRequest(BaseModel):
         default_factory=lambda: get_default_sampler_value("token_healing", False)
     )
 
+    cache_salt: Optional[str] = Field(
+        default=None,
+        description="Per-tenant prefix-cache namespace (vLLM-compatible). Requests "
+        "share prompt-cache K/V (and recurrent-state checkpoints) ONLY with the same "
+        "cache_salt; different salts are fully isolated (no cross-tenant cache hits, "
+        "closing the TTFT probing side-channel). Absent/empty = the default shared "
+        "namespace. NOT derived from the API key (keys may be shared across users).",
+    )
+
     temperature: Optional[float] = Field(
         default_factory=lambda: get_default_sampler_value("temperature", 1.0),
         examples=[1.0],
