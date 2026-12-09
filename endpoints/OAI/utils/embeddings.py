@@ -43,7 +43,21 @@ async def get_embeddings(data: EmbeddingsRequest, request: Request) -> dict:
     if not isinstance(data.input, list):
         data.input = [data.input]
 
-    embedding_data = await model.embeddings_container.generate(data.input)
+    from backends.embedding.model import EmbeddingGemmaContainer
+
+    try:
+        if isinstance(model.embeddings_container, EmbeddingGemmaContainer):
+            embedding_data = await model.embeddings_container.generate(
+                data.input,
+                dimensions=getattr(data, "dimensions", None),
+                prompt_name=getattr(data, "prompt_name", None),
+            )
+        else:
+            embedding_data = await model.embeddings_container.generate(data.input)
+    except ValueError as exc:
+        from fastapi import HTTPException
+
+        raise HTTPException(400, str(exc)) from exc
 
     # OAI expects a return of base64 if the input is base64
     embedding_object = [

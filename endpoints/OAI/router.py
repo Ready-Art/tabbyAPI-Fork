@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sse_starlette import EventSourceResponse
 
 from common import model
-from common.auth import check_api_key
+from common.auth import check_api_key, check_embeddings_permission
 from common.debug_requests import log_chat_completion_request
 from common.model import check_embeddings_container, check_model_container
 from common.networking import handle_request_error, DisconnectHandler, run_with_request_disconnect
@@ -247,7 +247,11 @@ async def chat_completion_request(
 # Embeddings endpoint
 @router.post(
     "/v1/embeddings",
-    dependencies=[Depends(check_api_key), Depends(check_embeddings_container)],
+    dependencies=[
+        Depends(check_api_key),
+        Depends(check_embeddings_permission),
+        Depends(check_embeddings_container),
+    ],
 )
 async def embeddings(request: Request, data: EmbeddingsRequest) -> EmbeddingsResponse:
     embeddings_task = asyncio.create_task(get_embeddings(data, request))

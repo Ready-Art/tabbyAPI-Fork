@@ -10,6 +10,7 @@ from common import model, sampling
 from common.auth import (
     check_admin_key, check_api_key, get_key_permission,
     list_user_keys, add_user_key, remove_user_key, set_user_key_banned, reload_auth_keys,
+    set_user_key_embeddings,
 )
 from common.downloader import hf_repo_download
 from common.model import check_embeddings_container, check_model_container
@@ -21,7 +22,7 @@ from common.health import HealthManager
 from endpoints.OAI.utils.chat_completion import format_messages_with_template
 from endpoints.core.types.auth import AuthPermissionResponse
 from endpoints.core.types.keys import (
-    KeyAddRequest, KeyRemoveRequest, KeyBanRequest,
+    KeyAddRequest, KeyRemoveRequest, KeyBanRequest, KeyEmbeddingsRequest,
     KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
 )
 from endpoints.core.types.download import DownloadRequest, DownloadResponse
@@ -494,8 +495,9 @@ async def key_permission(request: Request) -> AuthPermissionResponse:
 
 @router.get("/v1/auth/keys", dependencies=[Depends(check_admin_key)])
 async def keys_list() -> KeyListResponse:
-    """List user API keys with their identifiers and ban state."""
-    return KeyListResponse(keys=[KeyInfo(key=uk.key, user=uk.user, banned=uk.banned)
+    """List user API keys with their identifiers, ban state and embedding access."""
+    return KeyListResponse(keys=[KeyInfo(key=uk.key, user=uk.user, banned=uk.banned,
+                                         allow_embeddings=uk.allow_embeddings)
                                  for uk in list_user_keys()])
 
 
@@ -503,7 +505,7 @@ async def keys_list() -> KeyListResponse:
 async def keys_add(data: KeyAddRequest) -> KeyAddResponse:
     """Add a user API key (generated if absent). Effective immediately."""
     try:
-        uk = add_user_key(data.user, data.key)
+        uk = add_user_key(data.user, data.key, data.allow_embeddings)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return KeyAddResponse(key=uk.key, user=uk.user)
@@ -520,6 +522,14 @@ async def keys_remove(data: KeyRemoveRequest) -> KeyOpResponse:
 async def keys_ban(data: KeyBanRequest) -> KeyOpResponse:
     """Ban or unban a user API key. Effective immediately."""
     ok = set_user_key_banned(data.key, data.banned)
+    return KeyOpResponse(success=ok, detail="" if ok else "key not found")
+
+
+@router.post("/v1/auth/keys/embeddings", dependencies=[Depends(check_admin_key)])
+async def keys_embeddings(data: KeyEmbeddingsRequest) -> KeyOpResponse:
+    """Grant or revoke embedding-model access (/v1/embeddings) for a user key.
+    Effective immediately (no restart)."""
+    ok = set_user_key_embeddings(data.key, data.allowed)
     return KeyOpResponse(success=ok, detail="" if ok else "key not found")
 
 

@@ -718,8 +718,9 @@ lora:
   loras:
 
 # Options for embedding models and loading.
-# NOTE: Embeddings requires the "extras" feature to be installed
-# Install it via "pip install .[extras]"
+# EmbeddingGemma-2 models run on the native CPU-first backend (no extras needed)
+# CONCURRENTLY with the main generation model. Other embedding models use
+# infinity-emb, which requires the "extras" feature: pip install .[extras]
 embeddings:
   # Directory to look for embedding models (default: models).
   embedding_model_dir: models
@@ -727,11 +728,38 @@ embeddings:
   # Device to load embedding models on (default: cpu).
   # Possible values: cpu, auto, cuda.
   # NOTE: It's recommended to load embedding models on the CPU.
-  # If using an AMD GPU, set this value to 'cuda'.
+  # 'cuda' offloads ALL EmbeddingGemma-2 transformer layers to VRAM
+  # (TP-sharded across the main model's GPUs when it uses tensor parallel).
   embeddings_device: cpu
 
-  # An initial embedding model to load on the infinity backend.
+  # An initial embedding model to load alongside the main model.
+  # Example: embeddinggemma-2 (google/embeddinggemma-2 downloaded into models/).
   embedding_model_name:
+
+  # Backend selection (default: auto).
+  # auto: embedding_gemma2 -> native CPU-first backend; others -> infinity-emb.
+  # Possible values: auto, native, infinity.
+  embedding_backend: auto
+
+  # Number of trailing EmbeddingGemma-2 transformer layers to offload to VRAM
+  # (default: 0 = pure CPU/RAM). The embed table + PLE projection always stay
+  # in RAM. On the MP/TP path offloaded layers are TP-sharded across the same
+  # GPUs (small per-card footprint; non-master GPUs pay a ~300 MiB CUDA
+  # context in the master process). 24 = all layers.
+  embeddings_gpu_layers: 0
+
+  # Weight-only INT8 loading (default: false). Cuts RAM/VRAM ~4x vs fp32
+  # with a small quality cost; compute stays fp32 (CPU) / bf16 (GPU).
+  embeddings_int8: false
+
+  # Torch intra-op threads for CPU embedding forwards (default: 0 = torch's
+  # default, typically the physical core count). Forwards run on a dedicated
+  # worker thread; generation is never blocked.
+  embeddings_cpu_threads: 0
+
+  # Max tokens per embedding input (default: 2048; model supports up to 8192).
+  # Longer inputs are truncated. CPU attention memory grows quadratically.
+  embeddings_max_seq_len: 2048
 
 # Options for Sampling
 sampling:

@@ -130,6 +130,11 @@ class EmbeddingModelLoadRequest(BaseModel):
 
     # Set default from the config
     embeddings_device: Optional[str] = Field(config.embeddings.embeddings_device)
+    embedding_backend: Optional[str] = Field(config.embeddings.embedding_backend)
+    embeddings_gpu_layers: Optional[int] = Field(config.embeddings.embeddings_gpu_layers)
+    embeddings_int8: Optional[bool] = Field(config.embeddings.embeddings_int8)
+    embeddings_cpu_threads: Optional[int] = Field(config.embeddings.embeddings_cpu_threads)
+    embeddings_max_seq_len: Optional[int] = Field(config.embeddings.embeddings_max_seq_len)
 
 
 class ModelLoadResponse(BaseModel):

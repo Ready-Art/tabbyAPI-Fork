@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field
 class KeyAddRequest(BaseModel):
     user: str = Field(description="Identifier shown in console request logs (username/org/email)")
     key: Optional[str] = Field(default=None, description="Key token; generated if absent")
+    allow_embeddings: bool = Field(
+        default=False, description="Allow this key to use /v1/embeddings"
+    )
 
 
 class KeyRemoveRequest(BaseModel):
@@ -17,10 +20,16 @@ class KeyBanRequest(BaseModel):
     banned: bool = True
 
 
+class KeyEmbeddingsRequest(BaseModel):
+    key: str
+    allowed: bool = True
+
+
 class KeyInfo(BaseModel):
     key: str
     user: str
     banned: bool
+    allow_embeddings: bool = False
 
 
 class KeyListResponse(BaseModel):

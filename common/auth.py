@@ -54,11 +54,15 @@ def _set_request_key(test_key: Optional[str]):
 
 class UserKey(BaseModel):
     """A user API key with an identifier (username/org/email) and a ban flag.
-    Managed hot (add/remove/ban) via the admin endpoints without a restart."""
+    Managed hot (add/remove/ban) via the admin endpoints without a restart.
+
+    ``allow_embeddings`` gates the /v1/embeddings endpoint for this key
+    (opt-in per key; the legacy api_key/admin_key always have access)."""
 
     key: str
     user: str = ""
     banned: bool = False
+    allow_embeddings: bool = False
 
 
 class AuthKeys(BaseModel):
@@ -281,7 +285,7 @@ def list_user_keys() -> List[UserKey]:
     return [uk.model_copy() for uk in AUTH_KEYS.user_keys]
 
 
-def add_user_key(user: str, key: Optional[str] = None) -> UserKey:
+def add_user_key(user: str, key: Optional[str] = None, allow_embeddings: bool = False) -> UserKey:
     """Add a user key (generate a random one if absent). Raises ValueError on a
     duplicate key. Persists immediately; effective without restart."""
     if AUTH_KEYS is None:
@@ -290,7 +294,7 @@ def add_user_key(user: str, key: Optional[str] = None) -> UserKey:
     with _key_lock:
         if any(uk.key == key for uk in AUTH_KEYS.user_keys) or key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
             raise ValueError("Key already exists")
-        uk = UserKey(key=key, user=user or "", banned=False)
+        uk = UserKey(key=key, user=user or "", banned=False, allow_embeddings=allow_embeddings)
         AUTH_KEYS.user_keys = AUTH_KEYS.user_keys + [uk]
         _persist_keys()
     return uk
@@ -327,3 +331,51 @@ def set_user_key_banned(key: str, banned: bool) -> bool:
         AUTH_KEYS.user_keys = new_list
         _persist_keys()
     return True
+
+
+def set_user_key_embeddings(key: str, allowed: bool) -> bool:
+    """Grant/revoke embedding-model access for a user key. Returns False if not
+    found. Persists; effective on the next request (no restart)."""
+    if AUTH_KEYS is None:
+        return False
+    with _key_lock:
+        found = False
+        new_list = []
+        for uk in AUTH_KEYS.user_keys:
+            if uk.key == key:
+                uk = uk.model_copy(update={"allow_embeddings": allowed})
+                found = True
+            new_list.append(uk)
+        if not found:
+            return False
+        AUTH_KEYS.user_keys = new_list
+        _persist_keys()
+    return True
+
+
+def embeddings_allowed_for_key(test_key: Optional[str]) -> bool:
+    """Whether a key may use /v1/embeddings. Auth disabled -> everyone; the
+    legacy api_key/admin_key always may; user keys need allow_embeddings."""
+    if DISABLE_AUTH or AUTH_KEYS is None:
+        return True
+    if test_key is None:
+        return False
+    if test_key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
+        return True
+    for uk in AUTH_KEYS.user_keys:
+        if uk.key == test_key:
+            return uk.allow_embeddings and not uk.banned
+    return False
+
+
+async def check_embeddings_permission():
+    """FastAPI dependency gating /v1/embeddings per API key. Runs AFTER
+    check_api_key (which records the request's key in current_api_key)."""
+    if DISABLE_AUTH:
+        return
+    if not embeddings_allowed_for_key(current_api_key.get()):
+        raise HTTPException(
+            403,
+            "This API key is not allowed to use the embedding model. "
+            "An admin can grant access via POST /v1/auth/keys/embeddings.",
+        )

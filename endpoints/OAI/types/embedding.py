@@ -22,6 +22,17 @@ class EmbeddingsRequest(BaseModel):
         description="Name of the embedding model to use. "
         "If not provided, the default model will be used.",
     )
+    dimensions: Optional[int] = Field(
+        None,
+        description="MRL truncation: keep the leading N dims and re-normalize "
+        "(EmbeddingGemma-2 supports up to 768; 512/256/128 are the trained targets).",
+    )
+    prompt_name: Optional[str] = Field(
+        None,
+        description="Optional EmbeddingGemma task prompt to prepend "
+        "(e.g. SearchQuery, Document, SentenceSimilarity; see "
+        "config_sentence_transformers.json in the model directory).",
+    )
 
 
 class EmbeddingObject(BaseModel):

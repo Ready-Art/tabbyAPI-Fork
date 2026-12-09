@@ -13,6 +13,7 @@ from ruamel.yaml import YAML
 from typing import Dict, Optional
 
 from backends.base_model_container import BaseModelContainer
+from backends.embedding.model import EmbeddingGemmaContainer
 from common.errors import ContextLengthExceededError, ContextLengthHTTPException
 from common.logger import get_loading_progress_bar
 from common.multimodal import MultimodalEmbeddingWrapper
@@ -44,8 +45,6 @@ if dependencies.exllamav3:
 
 if dependencies.extras:
     from backends.infinity.model import InfinityContainer
-
-    embeddings_container: Optional[InfinityContainer] = None
 
 
 class ModelType(Enum):
@@ -259,20 +258,41 @@ async def unload_loras():
 async def load_embedding_model(model_path: pathlib.Path, **kwargs):
     global embeddings_container
 
-    # Break out if infinity isn't installed
-    if not dependencies.extras:
-        raise ImportError(
-            "Skipping embeddings because infinity-emb is not installed.\n"
-            "Please run the following command in your environment "
-            "to install extra packages:\n"
-            "pip install -U .[extras]"
-        )
+    # Backend routing: "auto" picks the native CPU-first backend for
+    # embedding_gemma2 models (no extras required); anything else goes to
+    # infinity-emb as before.
+    backend = unwrap(kwargs.get("embedding_backend"), "auto")
+    model_type = None
+    cfg_path = model_path / "config.json"
+    if cfg_path.exists():
+        import json
+
+        model_type = json.loads(cfg_path.read_text()).get("model_type")
+    if backend == "auto":
+        backend = "native" if model_type == "embedding_gemma2" else "infinity"
+
+    if backend == "native":
+        if model_type != "embedding_gemma2":
+            raise ValueError(
+                f"The native embedding backend supports embedding_gemma2 models only "
+                f"(got '{model_type}'). Use embedding_backend: infinity for other models."
+            )
+    elif backend == "infinity":
+        if not dependencies.extras:
+            raise ImportError(
+                "Skipping embeddings because infinity-emb is not installed.\n"
+                "Please run the following command in your environment "
+                "to install extra packages:\n"
+                "pip install -U .[extras]"
+            )
+    else:
+        raise ValueError(f"Unknown embedding_backend '{backend}' (auto/native/infinity).")
 
     # Check if the model is already loaded
-    if embeddings_container and embeddings_container.engine:
+    if embeddings_container and getattr(embeddings_container, "loaded", False):
         loaded_model_name = embeddings_container.model_dir.name
 
-        if loaded_model_name == model_path.name and embeddings_container.loaded:
+        if loaded_model_name == model_path.name:
             raise ValueError(f'Embeddings model "{loaded_model_name}" is already loaded! Aborting.')
 
         xlogger.info("Unloading existing embeddings model.")
@@ -281,7 +301,10 @@ async def load_embedding_model(model_path: pathlib.Path, **kwargs):
     # Reset to prepare for a new container
     embeddings_container = None
 
-    new_embeddings_container = InfinityContainer(model_path)
+    if backend == "native":
+        new_embeddings_container = EmbeddingGemmaContainer(model_path)
+    else:
+        new_embeddings_container = InfinityContainer(model_path)
     await new_embeddings_container.load(**kwargs)
 
     embeddings_container = new_embeddings_container

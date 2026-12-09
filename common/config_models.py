@@ -1128,7 +1128,57 @@ class EmbeddingsConfig(BaseConfigModel):
     )
     embedding_model_name: Optional[str] = Field(
         None,
-        description="An initial embedding model to load on the infinity backend.",
+        description="An initial embedding model to load alongside the main model.",
+    )
+    embedding_backend: Optional[Literal["auto", "native", "infinity"]] = Field(
+        "auto",
+        description=(
+            "Embedding backend (default: auto).\n"
+            "auto: embedding_gemma2 models use the native CPU-first backend "
+            "(no extras required); other models use infinity-emb.\n"
+            "native: force the native backend (embedding_gemma2 only).\n"
+            "infinity: force infinity-emb (requires the extras feature)."
+        ),
+    )
+    embeddings_gpu_layers: Optional[int] = Field(
+        0,
+        description=(
+            "Number of trailing EmbeddingGemma-2 transformer layers to offload "
+            "to VRAM (default: 0 = pure CPU/RAM). The final norm + embedding "
+            "projection follow the last layer. The embed table and PLE "
+            "projection always stay in RAM.\n"
+            "When the main model uses tensor parallelism (MP/SP/native TP), "
+            "offloaded layers are TP-sharded across the same GPUs so no single "
+            "card holds the whole embedding model. Non-master GPUs pay a "
+            "~300 MiB CUDA context in the master process on first use.\n"
+            "embeddings_device: cuda overrides this to all layers."
+        ),
+    )
+    embeddings_int8: Optional[bool] = Field(
+        False,
+        description=(
+            "Load EmbeddingGemma-2 weights as weight-only INT8 "
+            "(per-output-channel scales; default: False). Cuts RAM/VRAM ~4x "
+            "vs fp32 with a small quality cost; compute stays fp32 (CPU) / "
+            "bf16 (GPU)."
+        ),
+    )
+    embeddings_cpu_threads: Optional[int] = Field(
+        0,
+        description=(
+            "Torch intra-op threads for CPU embedding forwards "
+            "(default: 0 = torch's default, typically the physical core count). "
+            "Forwards run on a dedicated worker thread so generation is never "
+            "blocked by the event loop."
+        ),
+    )
+    embeddings_max_seq_len: Optional[int] = Field(
+        2048,
+        description=(
+            "Max tokens per embedding input (default: 2048; the model supports "
+            "up to 8192). Longer inputs are truncated. Attention memory grows "
+            "quadratic in this value on the CPU path."
+        ),
     )
 
 
