@@ -2570,6 +2570,43 @@ class ExLlamaV2ForkGeneratorAsync:
                 # Shortest-prompt-first; aged jobs promote ahead (see _pq_key).
                 if self.priority_queue and len(eligible) > 1:
                     eligible.sort(key=self._pq_key)
+                # BATCHED PREFILL (EXL2_BATCH_PREFILL, default ON): admit up to one
+                # job per free row, run the prompt-cache decision for each (deferred
+                # plans), then prefill the whole group in lockstep batched forwards.
+                # Built-in-MTP drafters (per-position state prefill) stay serial.
+                _bp_on = os.environ.get("EXL2_BATCH_PREFILL", "1") != "0"
+                _builtin_drv = hasattr(driver.drafter, "prefill_target_row")
+                if _bp_on and not _builtin_drv and len(eligible) > 1:
+                    free = [i for i, s in enumerate(slots)
+                            if not s.active and s.job is None]
+                    if free and self._vram_admit_ok(slots):
+                        plans = []
+                        for j in eligible[:len(free)]:
+                            free_now = [i for i, s in enumerate(slots)
+                                        if not s.active and s.job is None]
+                            if not free_now or j.cancelled:
+                                continue
+                            if not self._vram_admit_ok(slots):
+                                break
+                            r = self._choose_slot(slots, free_now, j)
+                            pending.remove(j)
+                            try:
+                                self._admit_job(j, slots[r], r, driver, slots,
+                                                None, batch_ctx=plans)
+                            except Exception as e:
+                                if slots[r].job in (None, j):
+                                    slots[r].active = False
+                                    slots[r].job = None
+                                    if not isinstance(e, FullReprocessExceededError):
+                                        slots[r].cache_valid = False
+                                self._put(j, e)
+                        if plans:
+                            self._batched_prefill(plans, slots, driver)
+                            for p in plans:
+                                if p["slot"].active:
+                                    phase_admits += 1
+                                    phase_tokens += p["n_prompt"]
+                            continue
                 j = eligible[0]
                 free = [i for i, s in enumerate(slots)
                         if not s.active and s.job is None]
@@ -2926,11 +2963,17 @@ class ExLlamaV2ForkGeneratorAsync:
         # nothing is running (idle-but-full device) -- admit and let it proceed.
         return not any(s.active for s in slots)
 
-    def _admit_job(self, job, slot, r, driver, slots, pending=None):
+    def _admit_job(self, job, slot, r, driver, slots, pending=None, batch_ctx=None):
         """Prompt-cache decision + chunked prefill into row r, then arm the MTP row.
         Prefill runs full chunks with no decode rounds (consolidated phase); active
         slots resume when the phase ends. Legacy per-chunk decode interleave is
-        opt-in via EXL2_PREFILL_DECODE_INTERLEAVE."""
+        opt-in via EXL2_PREFILL_DECODE_INTERLEAVE.
+
+        batch_ctx: when a list (BATCHED PREFILL), run the prompt-cache decision +
+        setup, then append a deferred prefill plan and return WITHOUT prefilling --
+        the scheduler drives one lockstep batched chunk loop over all plans and arms
+        each row via _arm_row. Built-in-MTP jobs (per-position state prefill) are not
+        batched; the caller excludes them."""
         # `active` stays False through the whole chunked prefill, so a busy slot is
         # identified by its job reference; admitting into one would reset the row
         # under a running prefill / live driver state.
@@ -3346,6 +3389,18 @@ class ExLlamaV2ForkGeneratorAsync:
                 f"(the per-chunk [prefill] trace resets its denominator each call; "
                 f"this counter is the cumulative progress)"
             )
+        # BATCHED PREFILL: defer the chunk loop + arming to the scheduler's lockstep
+        # batched driver. The prompt-cache decision above already ran (reuse/restore/
+        # clone/cold/reset set seq_lens[r] + prefill_ids). Record the plan and return;
+        # _batched_prefill opens staging, prefills all rows together, and arms each.
+        if batch_ctx is not None:
+            batch_ctx.append({
+                "job": job, "slot": slot, "r": r, "prefill_ids": prefill_ids,
+                "n": n, "n_prompt": n_prompt, "p0": _prefill_p0,
+                "time_start": time_start, "pos": 0,
+                "logits": None, "state": None, "aborted": False,
+            })
+            return
         # INT8-primary KV: open the fp16 prefill staging for this row on every
         # rank. Each chunk quantizes into the INT8 primary as it lands, so decode
         # rounds (legacy interleave, or after the phase) read consistent INT8; the
@@ -3447,18 +3502,20 @@ class ExLlamaV2ForkGeneratorAsync:
             pg.abort_flag.clear()
             pg.prefill_staging_end(r)
         time_prefill = time.perf_counter() - time_start
+        self._arm_row(job, slot, r, driver, logits, state, n_prompt,
+                      time_start, time_prefill, _full_states, _prefill_p0, aborted)
 
+    def _arm_row(self, job, slot, r, driver, logits, state, n_prompt,
+                 time_start, time_prefill, _full_states, _prefill_p0, aborted):
+        """Post-prefill: bound max_tokens, snapshot the prompt boundary, arm the MTP
+        row. Shared by the serial _admit_job chunk loop and the batched prefill driver."""
+        pg = self.tp_group
         if aborted or logits is None:
             slot.cache_valid = False
             slot.job = None
             self._finish(job, "abort", 0, "", time_start, time_prefill, time_start)
             return
-
-        # Bound generation by cache depth. A verify round writes W extra rows past the
-        # current position and kv_write silently drops rows beyond the buffer; an explicit
-        # client max_tokens larger than the remaining depth would push seq_lens past
-        # max_seq_len, desyncing the incremental gather (worker clamps, parent doesn't).
-        # The container bounds prompt length but passes max_tokens through uncapped.
+        # Bound generation by cache depth (verify writes W extra rows past position).
         depth = pg.cache.max_seq_len
         cap = max(0, depth - n_prompt - self.mtp_window)
         if job.max_new_tokens > cap:
@@ -3468,17 +3525,12 @@ class ExLlamaV2ForkGeneratorAsync:
                 f"{self.mtp_window})"
             )
             job.max_new_tokens = cap
-
-        # Skip the prompt-boundary ring snapshot (a per-rank SWA-ring D2H) for short
-        # prompts: they re-prefill fast and are not tiered to RAM/disk (EXL2_PCACHE_SAVE_MIN),
-        # so the snapshot buys little. prompt_boundary=0 disables boundary restore for them;
-        # extend / partial-prefix hot reuse still works off cached_ids.
+        # Short prompts skip the ring snapshot + RAM/disk tier (EXL2_PCACHE_SAVE_MIN).
         if n_prompt >= int(os.environ.get("EXL2_PCACHE_SAVE_MIN", "2048")):
             pg.snapshot_prompt_ring_row(r)
             slot.prompt_boundary = n_prompt
         else:
             slot.prompt_boundary = 0
-
         st = _BatchJobState(job, time_start, time_prefill)
         slot.state = st
         ban = list(st.stop_tokens) if job.min_new_tokens > 0 else None
@@ -3489,6 +3541,87 @@ class ExLlamaV2ForkGeneratorAsync:
                          prefill_start=_prefill_p0,
                          filters=job.filters or None)
         slot.active = True
+
+    def _batched_prefill(self, plans, slots, driver):
+        """Lockstep BATCHED PREFILL over deferred admission plans (B>1).
+
+        Full chunks (remaining >= chunk_size) for all still-active rows run in ONE
+        eager batched forward (amortized collectives + bigger GEMMs, no padding ->
+        exact per-row ring shift). A row whose tail is shorter than a chunk leaves the
+        batch and prefills that tail through the verified serial B=1 row path (exact
+        logits/state, no pad KV). The decode guard runs a batched round for OTHER
+        active slots between batched chunks. Each row is armed via _arm_row on finish.
+        """
+        pg = self.tp_group
+        chunk_size = max(256, pg.config.max_input_len)
+        decode_guard = os.environ.get("EXL2_PREFILL_DECODE_GUARD", "1") != "0"
+        # Whole-cache (batch-width) fp16 staging so the batched attention reads a
+        # populated full-cache KV (per-row lazy staging leaves key_states[i] None at
+        # B>1). Depth = the deepest row frontier this batch will reach.
+        _need = max(pg.cache.seq_lens[p["r"]] + p["n"] for p in plans)
+        pg.prefill_staging_begin_batch(_need)
+        active = list(plans)
+
+        def _abort(p):
+            self._arm_row(p["job"], p["slot"], p["r"], driver, None, None,
+                          p["n_prompt"], p["time_start"],
+                          time.perf_counter() - p["time_start"], [], p["p0"], True)
+
+        def _serial_tail(p):
+            # Verified B=1 path for the sub-chunk tail: exact ring shift + logits/state.
+            r = p["r"]
+            tail = p["prefill_ids"][:, p["pos"]:]
+            self._prefilling_job = p["job"]
+            lg, st = pg.forward_state_row(r, tail, last_id_only=True)
+            pg.cache.seq_lens[r] += tail.shape[-1]
+            p["pos"] = p["n"]
+            self._arm_row(p["job"], p["slot"], r, driver, lg, st, p["n_prompt"],
+                          p["time_start"], time.perf_counter() - p["time_start"],
+                          [], p["p0"], p["job"].abort_event.is_set())
+
+        try:
+            while active:
+                keep = []
+                for p in active:
+                    if p["job"].abort_event.is_set():
+                        _abort(p)
+                    else:
+                        keep.append(p)
+                active = keep
+                if not active:
+                    break
+                full = [p for p in active if p["n"] - p["pos"] >= chunk_size]
+                short = [p for p in active if p["n"] - p["pos"] < chunk_size]
+                # Sub-chunk tails: serial B=1 (exact), arm immediately.
+                for p in short:
+                    if p["job"].abort_event.is_set():
+                        _abort(p)
+                    else:
+                        _serial_tail(p)
+                if not full:
+                    active = []
+                    break
+                # One lockstep batched full chunk for every full row (no padding).
+                B = len(full)
+                ids = torch.stack([p["prefill_ids"][0, p["pos"]:p["pos"] + chunk_size]
+                                   for p in full], dim=0)
+                seq_lens = [pg.cache.seq_lens[p["r"]] for p in full]
+                wbs = [pg.cache.window_begs[p["r"]] for p in full]
+                rmap = [p["r"] for p in full]
+                self._prefilling_job = full[0]["job"]
+                pg.forward_prefill_batch(ids, seq_lens, wbs, rmap,
+                                         return_row_states=False,
+                                         preprocess_only=True, last_id_only=True)
+                for b, p in enumerate(full):
+                    pg.cache.seq_lens[p["r"]] = seq_lens[b] + chunk_size
+                    p["pos"] += chunk_size
+                if decode_guard and any(s.active for s in slots):
+                    self._batch_decode_round_safe(slots, driver)
+                active = full
+        finally:
+            self._prefilling_job = None
+            pg.abort_flag.clear()
+            pg.prefill_staging_end_batch()
 
     def _batch_decode_round(self, slots, driver):
         for i, s in enumerate(slots):
