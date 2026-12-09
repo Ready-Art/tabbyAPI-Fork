@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import traceback
@@ -480,6 +481,44 @@ def _relax_oversized_string_bounds(schema: dict) -> list:
     return relaxed
 
 
+def _fix_exact_length_arrays(schema: dict) -> list:
+    """Give EXACT-length arrays (minItems == maxItems) an explicit prefixItems.
+
+    formatron's sequence_metadata miscompiles min == max WITHOUT prefixItems:
+    the rule-emitting loop `range(1, max_items + 1 - common)` runs zero times,
+    so the array nonterminal itself is never defined -> "KBNF semantics error:
+    the nonterminal `__json_0_N` is not defined" -> request abort (observed
+    live 2026-12-09 on zod `.length(5)` / `.length(3)` schemas). Adding
+    prefixItems of N item copies WHILE KEEPING minItems/maxItems takes the
+    prefix branch, which emits exactly the full-length production (verified:
+    ']' disallowed until all N items are present). prefixItems ALONE would
+    allow any length 1..N, so the bounds must stay. Returns the rewritten
+    paths for a transparent log line. No-op otherwise."""
+    fixed = []
+
+    def walk(node, path):
+        if isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, "%s[%d]" % (path, i))
+            return
+        if not isinstance(node, dict):
+            return
+        mn, mx = node.get("minItems"), node.get("maxItems")
+        if (isinstance(mn, int) and isinstance(mx, int) and mn == mx
+                and mn >= 0 and "prefixItems" not in node):
+            item = node.get("items")
+            if isinstance(item, dict) or item is None or item is True:
+                base = item if isinstance(item, dict) else {}
+                node["prefixItems"] = [copy.deepcopy(base) for _ in range(mn)]
+                fixed.append("%s.length=%d" % (path, mn))
+        for k, v in node.items():
+            if isinstance(v, (dict, list)):
+                walk(v, "%s.%s" % (path, k))
+
+    walk(schema, "$")
+    return fixed
+
+
 def guard_schema_complexity(schema: dict) -> None:
     """Raise GrammarTooComplexError when the schema would wedge the compiler.
 
@@ -762,6 +801,18 @@ class ExLlamaV2Grammar:
                     "the exact character cap is dropped, max_tokens still bounds "
                     "output). Set TABBY_GRAMMAR_RELAX_STRINGS=off to reject instead.",
                     {"relaxed": relaxed},
+                )
+
+            # Exact-length arrays (minItems == maxItems, e.g. zod .length(N))
+            # miscompile in kbnf (undefined nonterminal -> request abort);
+            # adding prefixItems while keeping the bounds takes the compiling
+            # prefix branch and preserves the exact cardinality.
+            fixed_arrays = _fix_exact_length_arrays(schema)
+            if fixed_arrays:
+                xlogger.info(
+                    "Added prefixItems to exact-length array(s) so the grammar "
+                    "compiles; cardinality and item types are preserved.",
+                    {"fixed": fixed_arrays},
                 )
 
             # Refuse known-pathological schemas up front (structured-output
