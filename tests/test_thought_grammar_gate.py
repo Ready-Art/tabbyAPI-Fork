@@ -85,7 +85,8 @@ class FakeTok:
         self.mapping = mapping
 
     def encode(self, text, encode_special_tokens=False):
-        return torch.tensor(self.mapping[text], dtype=torch.long)
+        # (1, L) batch shape, like the real ExLlamaV2Tokenizer.encode
+        return torch.tensor([self.mapping[text]], dtype=torch.long)
 
 
 OP, CL = 100, 200          # single-token channel tags (Gemma-4 style)

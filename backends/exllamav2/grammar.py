@@ -571,8 +571,12 @@ def make_thought_gate(prompt, tokenizer, start_token, end_token,
     if not start_token or not end_token:
         return None
     try:
-        start_ids = tokenizer.encode(start_token, encode_special_tokens=True).tolist()
-        end_ids = tokenizer.encode(end_token, encode_special_tokens=True).tolist()
+        # encode() returns a (1, L) batch tensor -- flatten before tolist(),
+        # exactly like hooks._prepare_force (a nested list breaks int()).
+        s_enc = tokenizer.encode(start_token, encode_special_tokens=True)
+        e_enc = tokenizer.encode(end_token, encode_special_tokens=True)
+        start_ids = s_enc.view(-1).tolist() if hasattr(s_enc, "view") else list(s_enc)
+        end_ids = e_enc.view(-1).tolist() if hasattr(e_enc, "view") else list(e_enc)
     except Exception:
         return None
     if not start_ids or not end_ids:
