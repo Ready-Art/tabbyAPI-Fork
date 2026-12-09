@@ -79,9 +79,11 @@ class BaseSamplerRequest(BaseModel):
         default=None,
         description="Per-tenant prefix-cache namespace (vLLM-compatible). Requests "
         "share prompt-cache K/V (and recurrent-state checkpoints) ONLY with the same "
-        "cache_salt; different salts are fully isolated (no cross-tenant cache hits, "
-        "closing the TTFT probing side-channel). Absent/empty = the default shared "
-        "namespace. NOT derived from the API key (keys may be shared across users).",
+        "effective salt; different salts are fully isolated (no cross-tenant cache "
+        "hits, closing the TTFT probing side-channel). An explicit value wins; when "
+        "absent it defaults to the hashed authenticated API key (per-key isolation). "
+        "Users sharing a key can send distinct salts to isolate. Auth disabled = "
+        "shared namespace.",
     )
 
     temperature: Optional[float] = Field(

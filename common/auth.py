@@ -6,6 +6,7 @@ application, it should be fine.
 import aiofiles
 import io
 import secrets
+from contextvars import ContextVar
 from ruamel.yaml import YAML
 from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel
@@ -14,6 +15,30 @@ from common.logger import xlogger
 from typing import Optional
 
 from common.utils import coalesce
+
+# Request-scoped authenticated key token. Set by the auth dependencies below and
+# read by the exllamav2 fork to derive the DEFAULT prefix-cache namespace when a
+# request carries no explicit cache_salt (per-key isolation; the raw key is never
+# persisted -- the fork hashes it). None when auth is disabled.
+current_api_key: ContextVar[Optional[str]] = ContextVar("current_api_key", default=None)
+
+
+def effective_cache_salt(explicit: Optional[str]) -> str:
+    """Resolve the prefix-cache namespace for a request.
+
+    An explicit cache_salt wins (lets users who SHARE a key still isolate
+    themselves). Otherwise default to the authenticated API key so each key
+    isolates automatically (multi-user keys). The key is HASHED (sha256, 128-bit
+    prefix) -- the raw secret is never persisted into cache metadata or logs.
+    Auth disabled / no key -> "" (the default shared namespace, backward compat).
+    """
+    if explicit:
+        return explicit
+    key = current_api_key.get()
+    if key:
+        import hashlib
+        return hashlib.sha256(key.encode("utf8")).hexdigest()[:32]
+    return ""
 
 
 class AuthKeys(BaseModel):
@@ -110,8 +135,10 @@ def get_key_permission(request: Request):
         test_key = test_key.split(" ")[1]
 
     if AUTH_KEYS.verify_key(test_key, "admin_key"):
+        current_api_key.set(test_key)
         return "admin"
     elif AUTH_KEYS.verify_key(test_key, "api_key"):
+        current_api_key.set(test_key)
         return "api"
     else:
         raise ValueError("The provided authentication key is invalid.")
@@ -127,6 +154,7 @@ async def check_api_key(x_api_key: str = Header(None), authorization: str = Head
     if x_api_key:
         if not AUTH_KEYS.verify_key(x_api_key, "api_key"):
             raise HTTPException(401, "Invalid API key")
+        current_api_key.set(x_api_key)
         return x_api_key
 
     if authorization:
@@ -136,6 +164,7 @@ async def check_api_key(x_api_key: str = Header(None), authorization: str = Head
         if split_key[0].lower() != "bearer" or not AUTH_KEYS.verify_key(split_key[1], "api_key"):
             raise HTTPException(401, "Invalid API key")
 
+        current_api_key.set(split_key[1])
         return authorization
 
     raise HTTPException(401, "Please provide an API key")
@@ -151,6 +180,7 @@ async def check_admin_key(x_admin_key: str = Header(None), authorization: str = 
     if x_admin_key:
         if not AUTH_KEYS.verify_key(x_admin_key, "admin_key"):
             raise HTTPException(401, "Invalid admin key")
+        current_api_key.set(x_admin_key)
         return x_admin_key
 
     if authorization:
@@ -159,6 +189,7 @@ async def check_admin_key(x_admin_key: str = Header(None), authorization: str = 
             raise HTTPException(401, "Invalid admin key")
         if split_key[0].lower() != "bearer" or not AUTH_KEYS.verify_key(split_key[1], "admin_key"):
             raise HTTPException(401, "Invalid admin key")
+        current_api_key.set(split_key[1])
         return authorization
 
     raise HTTPException(401, "Please provide an admin key")
