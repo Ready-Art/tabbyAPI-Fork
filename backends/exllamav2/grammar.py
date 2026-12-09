@@ -542,6 +542,182 @@ def guard_schema_complexity(schema: dict) -> None:
     )
 
 
+class ThoughtGateSpec:
+    """Immutable per-job thought-phase gate config: channel tag token ids plus
+    the initial gate state derived from the rendered prompt tail."""
+
+    __slots__ = ("start_ids", "end_ids", "initial")
+
+    def __init__(self, start_ids, end_ids, initial):
+        self.start_ids = tuple(int(t) for t in start_ids)
+        self.end_ids = tuple(int(t) for t in end_ids)
+        self.initial = initial
+
+
+def make_thought_gate(prompt, tokenizer, start_token, end_token,
+                      suppress_header=None):
+    """Build the thought-phase gate for a structured-output job, or None when
+    the model has no reasoning channel configured.
+
+    Initial state from the prompt tail (mirrors the reasoning-budget
+    start_open detection):
+      * ends with the closer tag  -> "active"  (thinking-off templates prefill
+        a closed empty thought block; generation starts in the answer phase)
+      * ends with the opener tag  -> "thought" (force_thought_block / template
+        prefill left the channel open)
+      * otherwise                 -> "armed"   (the model may open the channel
+        itself, or skip thinking; the first generated tokens decide)
+    """
+    if not start_token or not end_token:
+        return None
+    try:
+        start_ids = tokenizer.encode(start_token, encode_special_tokens=True).tolist()
+        end_ids = tokenizer.encode(end_token, encode_special_tokens=True).tolist()
+    except Exception:
+        return None
+    if not start_ids or not end_ids:
+        return None
+    tail = (prompt or "").rstrip()
+    opener_full = (start_token + (suppress_header or "")).rstrip()
+    if tail.endswith(end_token):
+        initial = "active"
+    elif tail.endswith(opener_full) or tail.endswith(start_token):
+        initial = "thought"
+    else:
+        initial = "armed"
+    return ThoughtGateSpec(start_ids, end_ids, initial)
+
+
+class ThoughtPhaseFilter(ExLlamaV2Filter):
+    """Thought-phase gate around a grammar/structured-output filter.
+
+    Structured output must constrain the ANSWER, not the reasoning channel.
+    With thinking enabled the model opens its thought channel right after the
+    generation prompt; a JSON grammar masking those first tokens forbids the
+    opener and forces JSON while the model is still in its thinking phase --
+    observed as an immediate repetition-attractor collapse ("own own own" for
+    thousands of tokens, 2026-12-09). The gate keeps the wrapped filter inert
+    until the thought channel closes (or the model skips thinking / emits a
+    stray closer), then activates it fresh on the first answer token. This
+    mirrors the OAI collector's reasoning/content phase tracking, so the
+    grammar and the parser agree on where the answer starts.
+
+    States: "active" (delegate everything), "armed" (buffer the first tokens
+    waiting for a channel tag), "thought" (inert until the closer tag).
+    """
+
+    def __init__(self, inner, spec):
+        super().__init__(inner.model, inner.tokenizer)
+        self.inner = inner
+        self.spec = spec
+        self.state = spec.initial
+        self.pending = []
+
+    def _activate(self, feed_pending):
+        self.state = "active"
+        if feed_pending:
+            self.inner.begin("")
+            for t in self.pending:
+                self.inner.feed(int(t))
+        self.pending = []
+
+    def feed(self, token):
+        t = int(token)
+        if self.state == "active":
+            self.inner.feed(t)
+            return
+        self.pending.append(t)
+        if self.state == "armed":
+            p = tuple(self.pending)
+            if p == self.spec.start_ids:
+                self.state = "thought"
+                self.pending = []
+            elif p == self.spec.end_ids:
+                self._activate(False)
+            elif (self.spec.start_ids[:len(p)] == p
+                  or self.spec.end_ids[:len(p)] == p):
+                pass                      # still a possible tag prefix
+            else:
+                self._activate(True)      # model skipped thinking
+        else:                             # "thought": watch for the closer
+            n = len(self.spec.end_ids)
+            if len(self.pending) >= n and tuple(self.pending[-n:]) == self.spec.end_ids:
+                self._activate(False)
+            elif len(self.pending) >= n:
+                self.pending = self.pending[-(n - 1):] if n > 1 else []
+
+    def begin(self, prefix_str):
+        self.state = self.spec.initial
+        self.pending = []
+        self.inner.begin(prefix_str)
+
+    def reset(self):
+        # The driver's external-trim resync resets then re-feeds the emission
+        # history; restoring the prompt-derived initial state replays the
+        # channel transitions correctly.
+        self.state = self.spec.initial
+        self.pending = []
+        if hasattr(self.inner, "reset"):
+            self.inner.reset()
+        else:
+            self.inner.begin("")
+
+    def clone(self, c=None):
+        if c is None:
+            c = ThoughtPhaseFilter.__new__(ThoughtPhaseFilter)
+        c.model = self.model
+        c.tokenizer = self.tokenizer
+        c.sequence_str = self.sequence_str
+        c.background_result = None
+        c.inner = self.inner.clone()
+        c.spec = self.spec
+        c.state = self.state
+        c.pending = list(self.pending)
+        return c
+
+    # -- filter protocol: inert while gated, transparent when active --
+
+    def is_completed(self):
+        return self.state == "active" and self.inner.is_completed()
+
+    @property
+    def _formatter(self):
+        # The batch driver's fast path reads f._formatter._engine directly;
+        # expose it only when active so a gated filter stays unconstrained.
+        return self.inner._formatter if self.state == "active" else None
+
+    def next(self):
+        if self.state != "active":
+            return None, None
+        return self.inner.next()
+
+    def next_set(self):
+        if self.state != "active":
+            return None, None
+        return self.inner.next_set()
+
+    def use_background_worker(self):
+        return self.inner.use_background_worker()
+
+    def can_mask_logits(self):
+        return self.inner.can_mask_logits()
+
+    def prepare_logit_mask(self):
+        if self.state != "active":
+            return True
+        return self.inner.prepare_logit_mask()
+
+    def mask_logits(self, logits):
+        if self.state != "active":
+            return logits
+        return self.inner.mask_logits(logits)
+
+    def __getattr__(self, name):
+        if name == "inner":
+            raise AttributeError(name)
+        return getattr(self.inner, name)
+
+
 class ExLlamaV2Grammar:
     """ExLlamaV2 class for various grammar filters/parsers."""
 
@@ -555,6 +731,7 @@ class ExLlamaV2Grammar:
         schema: dict,
         model: ExLlamaV2,
         tokenizer: ExLlamaV2Tokenizer,
+        thought_gate: "ThoughtGateSpec | None" = None,
     ):
         """Adds an ExllamaV2 filter based on a JSON schema."""
 
@@ -633,6 +810,8 @@ class ExLlamaV2Grammar:
             return
 
         lmfilter = _create_formatter_filter(model, tokenizer, f)
+        if thought_gate is not None:
+            lmfilter = ThoughtPhaseFilter(lmfilter, thought_gate)
 
         # Append the filters
         self.filters.append(lmfilter)
@@ -645,9 +824,10 @@ class ExLlamaV2Grammar:
         # Pin the first character so the value always starts as JSON.
         if leading_character is not None:
             try:
-                self.filters.append(
-                    LeadingCharacterFilter(model, tokenizer, leading_character)
-                )
+                lead = LeadingCharacterFilter(model, tokenizer, leading_character)
+                if thought_gate is not None:
+                    lead = ThoughtPhaseFilter(lead, thought_gate)
+                self.filters.append(lead)
             except Exception:
                 xlogger.error(
                     "Could not build the JSON leading-character guard filter; "
@@ -660,6 +840,7 @@ class ExLlamaV2Grammar:
         pattern: str,
         model: ExLlamaV2,
         tokenizer: ExLlamaV2Tokenizer,
+        thought_gate: "ThoughtGateSpec | None" = None,
     ):
         """Adds an ExllamaV2 filter based on regular expressions."""
 
@@ -679,6 +860,8 @@ class ExLlamaV2Grammar:
             return
 
         lmfilter = _create_formatter_filter(model, tokenizer, f)
+        if thought_gate is not None:
+            lmfilter = ThoughtPhaseFilter(lmfilter, thought_gate)
 
         # Append the filters
         self.filters.append(lmfilter)
@@ -688,6 +871,7 @@ class ExLlamaV2Grammar:
         kbnf_string: str,
         model: ExLlamaV2,
         tokenizer: ExLlamaV2Tokenizer,
+        thought_gate: "ThoughtGateSpec | None" = None,
     ):
         """Adds an ExllamaV2 filter based on KBNF grammar."""
 
@@ -708,6 +892,8 @@ class ExLlamaV2Grammar:
             return
 
         lmfilter = _create_formatter_filter(model, tokenizer, f)
+        if thought_gate is not None:
+            lmfilter = ThoughtPhaseFilter(lmfilter, thought_gate)
 
         # Append the filters
         self.filters.append(lmfilter)

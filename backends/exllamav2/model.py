@@ -37,6 +37,7 @@ from backends.exllamav2.fork_generator import (
 from backends.exllamav2.grammar import (
     ExLlamaV2Grammar,
     clear_grammar_func_cache,
+    make_thought_gate,
 )
 from backends.exllamav2.utils import exllama_disabled_flash_attn
 from backends.exllamav2.vision import clear_image_embedding_cache
@@ -2246,19 +2247,42 @@ class ExllamaV2Container(BaseModelContainer):
         self,
         params: BaseSamplerRequest,
         grammar_handler: ExLlamaV2Grammar,
+        prompt: str = None,
     ):
         """Compile the request's grammar/schema filters. Runs in a worker thread
         (see generate_gen): the kbnf compiler releases the GIL, so a slow build
         here cannot wedge the event loop."""
 
+        # Thought-phase gate: with a reasoning channel configured, structured
+        # output constrains only the ANSWER -- the grammar stays inert while the
+        # model thinks (masking thought tokens with a JSON grammar forces the
+        # model off-distribution and collapses generation into repetition loops).
+        gate = None
+        if (
+            prompt is not None
+            and self.reasoning
+            and self.reasoning_start_token
+            and self.reasoning_end_token
+            and os.environ.get("TABBY_THOUGHT_GRAMMAR_GATE", "on").lower()
+            not in ("0", "off", "false", "no")
+        ):
+            gate = make_thought_gate(
+                prompt, self.tokenizer,
+                self.reasoning_start_token, self.reasoning_end_token,
+                self.reasoning_suppress_header,
+            )
+
         if params.json_schema:
-            grammar_handler.add_json_schema_filter(params.json_schema, self.model, self.tokenizer)
+            grammar_handler.add_json_schema_filter(
+                params.json_schema, self.model, self.tokenizer, thought_gate=gate)
 
         if params.regex_pattern:
-            grammar_handler.add_regex_filter(params.regex_pattern, self.model, self.tokenizer)
+            grammar_handler.add_regex_filter(
+                params.regex_pattern, self.model, self.tokenizer, thought_gate=gate)
 
         if params.grammar_string:
-            grammar_handler.add_kbnf_filter(params.grammar_string, self.model, self.tokenizer)
+            grammar_handler.add_kbnf_filter(
+                params.grammar_string, self.model, self.tokenizer, thought_gate=gate)
 
     # Adds logprobs to a generation chunk
     def handle_logprobs(self, result: dict, generation: dict):
@@ -2399,7 +2423,8 @@ class ExllamaV2Container(BaseModelContainer):
             try:
                 await asyncio.wait_for(
                     loop.run_in_executor(
-                        None, self._build_grammar_filters, params, grammar_handler
+                        None, self._build_grammar_filters, params, grammar_handler,
+                        prompt
                     ),
                     timeout=_GRAMMAR_BUILD_TIMEOUT_S,
                 )
