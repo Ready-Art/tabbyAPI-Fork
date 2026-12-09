@@ -2791,6 +2791,12 @@ class ExLlamaV2ForkGeneratorAsync:
         for i, s in enumerate(slots):
             if i == r:
                 continue
+            # A slot mid-admission (job assigned but not yet active) has its prefill
+            # DEFERRED in batched mode: seq_lens[i] is rewound/reset pending the batched
+            # forward while cached_pos still reflects the old lineage. Cloning from it
+            # asserts (clone_row: position > live seq_lens). Only stable slots qualify.
+            if s.job is not None and not s.active:
+                continue
             if s.active:
                 if s.state is None:
                     continue
