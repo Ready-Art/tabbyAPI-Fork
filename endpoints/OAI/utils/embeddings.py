@@ -44,16 +44,20 @@ async def get_embeddings(data: EmbeddingsRequest, request: Request) -> dict:
         data.input = [data.input]
 
     from backends.embedding.model import EmbeddingGemmaContainer
+    from common.embedding_limiter import embedding_slot
 
     try:
-        if isinstance(model.embeddings_container, EmbeddingGemmaContainer):
-            embedding_data = await model.embeddings_container.generate(
-                data.input,
-                dimensions=getattr(data, "dimensions", None),
-                prompt_name=getattr(data, "prompt_name", None),
-            )
-        else:
-            embedding_data = await model.embeddings_container.generate(data.input)
+        # Per-key + server-wide in-flight caps; over-cap -> 429 + Retry-After.
+        # The slot is released on errors and client disconnects alike.
+        async with embedding_slot():
+            if isinstance(model.embeddings_container, EmbeddingGemmaContainer):
+                embedding_data = await model.embeddings_container.generate(
+                    data.input,
+                    dimensions=getattr(data, "dimensions", None),
+                    prompt_name=getattr(data, "prompt_name", None),
+                )
+            else:
+                embedding_data = await model.embeddings_container.generate(data.input)
     except ValueError as exc:
         from fastapi import HTTPException
 

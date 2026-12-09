@@ -761,6 +761,15 @@ embeddings:
   # Longer inputs are truncated. CPU attention memory grows quadratically.
   embeddings_max_seq_len: 2048
 
+  # Max embedding requests running at the same time server-wide
+  # (default: 0 = unlimited). Over-cap requests get 429 + Retry-After.
+  embeddings_max_concurrent: 0
+
+  # Max embedding requests running at the same time per API key
+  # (default: 0 = unlimited). Auth-disabled traffic shares one anonymous
+  # bucket. Over-cap requests get 429 + Retry-After.
+  embeddings_max_concurrent_per_key: 0
+
 # Options for Sampling
 sampling:
   # Select a sampler override preset (default: None).

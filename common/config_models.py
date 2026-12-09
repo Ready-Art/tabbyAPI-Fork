@@ -1180,6 +1180,22 @@ class EmbeddingsConfig(BaseConfigModel):
             "quadratic in this value on the CPU path."
         ),
     )
+    embeddings_max_concurrent: Optional[int] = Field(
+        0,
+        description=(
+            "Max embedding requests running at the same time server-wide "
+            "(default: 0 = unlimited). Requests over the cap are rejected "
+            "immediately with 429 + Retry-After."
+        ),
+    )
+    embeddings_max_concurrent_per_key: Optional[int] = Field(
+        0,
+        description=(
+            "Max embedding requests running at the same time per API key "
+            "(default: 0 = unlimited). Auth-disabled traffic shares one "
+            "anonymous bucket. Requests over the cap get 429 + Retry-After."
+        ),
+    )
 
 
 class MemoryConfig(BaseConfigModel):
