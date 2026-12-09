@@ -426,6 +426,60 @@ def _schema_complexity(schema: dict) -> dict:
     return stats
 
 
+_RELAX_STRINGS_OFF = os.environ.get("TABBY_GRAMMAR_RELAX_STRINGS", "on").lower() in (
+    "0", "off", "false", "no"
+)
+
+
+def _relax_oversized_string_bounds(schema: dict) -> list:
+    """Drop string length bounds that kbnf cannot compile without blowing up.
+
+    kbnf expands a counted character repetition ``{m,M}`` per-length (O(M^2)
+    grammar): a maxLength of a few thousand wedges the compiler for minutes,
+    which is why the structural guard rejects it. Engines like vLLM's xgrammar /
+    llguidance compile bounded repetition as a counter automaton and do not have
+    this cliff; kbnf (a compiled Rust lib) does, and we cannot change its
+    expansion. An UNBOUNDED string is a Kleene star kbnf compiles as a cheap loop
+    -- the common, fast path every schema without maxLength already takes.
+
+    So for a free-text string whose finite length span exceeds the compile-safe
+    cap, relax the oversized bound(s) to unbounded rather than reject the whole
+    schema. The exact upper character cap on a free-text field is rarely essential
+    (max_tokens already bounds the output); the string type, structure, pattern
+    and every other constraint are preserved. Pattern / substring_of strings are
+    left alone (formatron already ignores their length and compiles via regex).
+    Returns the list of relaxed paths for a transparent warning. No-op for schemas
+    whose bounds are already within the cap, so working schemas are unchanged.
+    """
+
+    if _RELAX_STRINGS_OFF:
+        return []
+    relaxed = []
+
+    def walk(node, path):
+        if isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, "%s[%d]" % (path, i))
+            return
+        if not isinstance(node, dict):
+            return
+        if "pattern" not in node and "substring_of" not in node:
+            mx = node.get("maxLength")
+            if isinstance(mx, int) and mx > _MAX_STRING_SPAN:
+                del node["maxLength"]
+                relaxed.append("%s.maxLength=%d" % (path, mx))
+            mn = node.get("minLength")
+            if isinstance(mn, int) and mn > _MAX_STRING_SPAN:
+                del node["minLength"]
+                relaxed.append("%s.minLength=%d" % (path, mn))
+        for k, v in node.items():
+            if isinstance(v, (dict, list)):
+                walk(v, "%s.%s" % (path, k))
+
+    walk(schema, "$")
+    return relaxed
+
+
 def guard_schema_complexity(schema: dict) -> None:
     """Raise GrammarTooComplexError when the schema would wedge the compiler.
 
@@ -514,6 +568,20 @@ class ExLlamaV2Grammar:
                     {"schema": schema},
                 )
                 return
+
+            # Relax oversized free-text string length bounds to unbounded before
+            # the guard: kbnf expands counted repetition per-length and would wedge
+            # on a maxLength of a few thousand (the guard would otherwise reject the
+            # whole schema). Unbounded strings compile as a cheap Kleene star.
+            relaxed = _relax_oversized_string_bounds(schema)
+            if relaxed:
+                xlogger.warning(
+                    "Relaxed oversized string length bound(s) to unbounded so the "
+                    "grammar compiles (kbnf expands counted repetition per-length; "
+                    "the exact character cap is dropped, max_tokens still bounds "
+                    "output). Set TABBY_GRAMMAR_RELAX_STRINGS=off to reject instead.",
+                    {"relaxed": relaxed},
+                )
 
             # Refuse known-pathological schemas up front (structured-output
             # freeze, BUG 123). The off-loop build timeout in generate_gen is
