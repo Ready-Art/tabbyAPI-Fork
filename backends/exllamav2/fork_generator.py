@@ -3624,7 +3624,7 @@ class ExLlamaV2ForkGeneratorAsync:
         # populated full-cache KV (per-row lazy staging leaves key_states[i] None at
         # B>1). Depth = the deepest row frontier this batch will reach.
         _need = max(pg.cache.seq_lens[p["r"]] + p["n"] for p in plans)
-        pg.prefill_staging_begin_batch(_need)
+        pg.prefill_staging_begin_batch(_need, rows=[p["r"] for p in plans])
         active = list(plans)
 
         def _abort(p):
