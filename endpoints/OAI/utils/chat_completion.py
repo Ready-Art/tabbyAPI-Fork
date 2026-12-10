@@ -20,6 +20,10 @@ import re
 
 from common import model
 from common.multimodal import MultimodalEmbeddingWrapper
+from common.auth import check_vision_permission_sync, current_user_id
+from common.vision_limiter import vision_slot
+from common.embedding_stats import record_vision_request
+from common.tabby_config import config
 from common.networking import (
     get_context_length_generator_error,
     get_full_reprocess_generator_error,
@@ -216,24 +220,60 @@ async def format_messages_with_template(
     """Barebones function to format chat completion messages into a prompt."""
 
     template_vars = unwrap(existing_template_vars, {})
-    mm_embeddings = MultimodalEmbeddingWrapper() if model.container.use_vision else None
+    use_vision = model.container.use_vision
+    mm_embeddings = MultimodalEmbeddingWrapper() if use_vision else None
 
-    # Convert all messages to a dictionary representation
-    message_dicts: List[dict] = []
+    # Pre-scan: block video/audio (image-only), count images, gate per key + cap.
+    num_images = 0
     for message in messages:
         if isinstance(message.content, list):
-            concatenated_content = ""
             for content in message.content:
-                if content.type == "text":
-                    concatenated_content += content.text
-                elif content.type == "image_url" and mm_embeddings:
-                    await mm_embeddings.add(content.image_url.url)
-                    concatenated_content += mm_embeddings.text_alias[-1]
+                if content.type in ("video", "video_url", "audio", "input_audio", "audio_url"):
+                    raise HTTPException(
+                        400, "Only image input is supported; video and audio are disabled.")
+                if content.type == "image_url":
+                    if not use_vision:
+                        raise HTTPException(
+                            400, "Image input received but no vision model is loaded.")
+                    num_images += 1
+    if num_images:
+        check_vision_permission_sync()
+        cap = int(config.vision.vision_max_images_per_prompt or 0)
+        if cap > 0 and num_images > cap:
+            raise HTTPException(
+                400, f"Prompt contains {num_images} images; the per-prompt limit is {cap}.")
 
-            # Convert the message content into a concatenated string
-            message.content = concatenated_content
+    # Convert all messages to a dictionary representation. Image processing runs
+    # under the vision concurrency + rate limiter (one slot for the whole prompt).
+    message_dicts: List[dict] = []
 
-        message_dicts.append(message.model_dump(exclude_none=True))
+    async def _process_messages():
+        for message in messages:
+            if isinstance(message.content, list):
+                concatenated_content = ""
+                for content in message.content:
+                    if content.type == "text":
+                        concatenated_content += content.text
+                    elif content.type == "image_url" and mm_embeddings:
+                        await mm_embeddings.add(content.image_url.url)
+                        concatenated_content += mm_embeddings.text_alias[-1]
+
+                # Convert the message content into a concatenated string
+                message.content = concatenated_content
+
+            message_dicts.append(message.model_dump(exclude_none=True))
+
+    if num_images:
+        async with vision_slot(num_images):
+            await _process_messages()
+        soft_tokens = sum(getattr(e, "length", 0) for e in mm_embeddings.content)
+        user = current_user_id.get()
+        xlogger.debug(
+            f"Vision: user={user or '(anonymous)'} {num_images} images, "
+            f"{soft_tokens} soft tokens")
+        record_vision_request(user, num_images, soft_tokens)
+    else:
+        await _process_messages()
 
     # Pre-template: convert tool_call arguments from JSON strings to dicts.
     # OpenAI-compatible clients (Kilo, Roo, etc.) send arguments as JSON

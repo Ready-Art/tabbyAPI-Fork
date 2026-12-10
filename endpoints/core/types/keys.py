@@ -12,6 +12,9 @@ class KeyAddRequest(BaseModel):
     allow_rerank: bool = Field(
         default=False, description="Allow this key to use /rerank and /v1/rerank"
     )
+    allow_vision: bool = Field(
+        default=False, description="Allow this key to send images on chat completions"
+    )
 
 
 class KeyRemoveRequest(BaseModel):
@@ -33,12 +36,18 @@ class KeyRerankRequest(BaseModel):
     allowed: bool = True
 
 
+class KeyVisionRequest(BaseModel):
+    key: str
+    allowed: bool = True
+
+
 class KeyInfo(BaseModel):
     key: str
     user: str
     banned: bool
     allow_embeddings: bool = False
     allow_rerank: bool = False
+    allow_vision: bool = False
 
 
 class KeyListResponse(BaseModel):

@@ -1156,6 +1156,10 @@ class ExLlamaV2ForkGeneratorAsync:
         self._loop = asyncio.get_running_loop()
         self._queue: asyncio.Queue = asyncio.Queue()
         self._prefilling_job = None
+        # Active vision jobs' indexed embeddings (id(job) -> job). The union is
+        # published on every rank's model so all prefill paths inject image soft
+        # tokens; synced on the scheduler thread at admission / finish.
+        self._mm_active = {}
         # Scalar-path busy slot read by _busy_count() on the FIRST admission check,
         # before any job has run (_run_job sets it). Must exist from construction.
         self._current_job = None
@@ -1221,6 +1225,34 @@ class ExLlamaV2ForkGeneratorAsync:
             self._bq.put_nowait(job)
         else:
             self._queue.put_nowait(job)
+
+    # ---- multimodal (vision) indexed-embedding registry ----
+
+    def _mm_sync(self):
+        """Publish the union of active vision jobs' embeddings on every rank. The
+        allocator gives each embedding a globally-unique id range, so a combined
+        list scatters correctly per position regardless of which job is prefilling.
+        Scheduler thread only (pipe calls)."""
+        if not self.mp:
+            return
+        # Dedup by first_index: a cached image embedding is shared across jobs.
+        seen, union = set(), []
+        for j in self._mm_active.values():
+            for e in j.embeddings:
+                if e.first_index not in seen:
+                    seen.add(e.first_index)
+                    union.append(e)
+        self.tp_group.set_mm_embeddings(union or None)
+
+    def _mm_add(self, job):
+        if getattr(job, "embeddings", None) and id(job) not in self._mm_active:
+            self._mm_active[id(job)] = job
+            self._mm_sync()
+
+    def _mm_remove(self, job):
+        if id(job) in self._mm_active:
+            del self._mm_active[id(job)]
+            self._mm_sync()
 
     # ---- admission control: 429 + Retry-After when the batch is full ----
 
@@ -2184,6 +2216,7 @@ class ExLlamaV2ForkGeneratorAsync:
             pg.mtp_reset_cache()
         # Adapter identity for row 0 (§13): after the decision (reset zeroes it).
         pg.set_row_lora(0, job_lid)
+        self._mm_add(job)
         self._cached_lora = job_lid
         self._cached_salt = job_salt
         # EXL2_PROMPT_CACHE_DEBUG=1: dump the resolved prompt-cache decision and the
@@ -3351,6 +3384,8 @@ class ExLlamaV2ForkGeneratorAsync:
         slot.last_used = time.monotonic()
         slot.cached_tokens = start
         slot.job = job
+        # Publish this job's vision embeddings (if any) on every rank before prefill.
+        self._mm_add(job)
         # Adapter identity for this row (§13): set AFTER the reuse/reset/clone/restore
         # decision (reset_row zeroes it; clone/restore carry the same-identity source
         # lid). Prefill + decode LoRA masks derive from it on every rank.
@@ -3783,6 +3818,7 @@ class ExLlamaV2ForkGeneratorAsync:
     ):
         # Capacity frees the moment the eos result is queued (see _busy_count).
         job._finished = True
+        self._mm_remove(job)
         result = {
             "stage": "streaming",
             "identifier": job.identifier,
@@ -3836,8 +3872,9 @@ class ExLlamaV2ForkJobAsync:
             if len(input_ids) > 1:
                 raise ValueError("CFG is not supported by the fork TP/MTP paths")
             input_ids = input_ids[0]
-        if embeddings:
-            raise ValueError("Multimodal embeddings are not supported by the fork TP/MTP paths")
+        # Multimodal (vision) indexed embeddings: published on every rank's model at
+        # admission (see _mm_add) so all prefill paths inject the image soft tokens.
+        self.embeddings = list(embeddings) if embeddings else []
         if input_ids.dim() == 1:
             input_ids = input_ids.unsqueeze(0)
         if input_ids.shape[0] != 1:

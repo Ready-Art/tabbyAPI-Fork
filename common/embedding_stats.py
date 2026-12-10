@@ -20,11 +20,12 @@ from loguru import logger
 from common.tabby_config import config
 
 # kind -> {user label -> [requests, units, prompt_tokens]}
-_stats: dict[str, dict[str, list[int]]] = {"embeddings": {}, "rerank": {}}
-_window_start: dict[str, float | None] = {"embeddings": None, "rerank": None}
+_stats: dict[str, dict[str, list[int]]] = {"embeddings": {}, "rerank": {}, "vision": {}}
+_window_start: dict[str, float | None] = {"embeddings": None, "rerank": None, "vision": None}
 
 # console line prefix + unit noun per kind
-_KIND_LABEL = {"embeddings": ("Embeddings", "inputs"), "rerank": ("Rerank", "pairs")}
+_KIND_LABEL = {"embeddings": ("Embeddings", "inputs"), "rerank": ("Rerank", "pairs"),
+               "vision": ("Vision", "images")}
 
 
 def _interval() -> int:
@@ -54,6 +55,12 @@ def record_embedding_request(user: str | None, inputs: int, tokens: int):
 def record_rerank_request(user: str | None, pairs: int, tokens: int):
     """Count one successful rerank request (event-loop thread only)."""
     _record("rerank", user, pairs, tokens)
+
+
+def record_vision_request(user: str | None, images: int, tokens: int):
+    """Count one successful image-processing request (event-loop thread only).
+    ``tokens`` is the soft-token count produced for the prompt's images."""
+    _record("vision", user, images, tokens)
 
 
 def _flush_kind(kind: str) -> bool:

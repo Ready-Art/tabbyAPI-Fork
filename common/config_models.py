@@ -1297,6 +1297,110 @@ class RerankConfig(BaseConfigModel):
     )
 
 
+class VisionConfig(BaseConfigModel):
+    """Options for the native Gemma-4 vision tower (mmproj-style separate artifact).
+
+    Loads a separate vision weight quant alongside the main EXL2.5 text model and
+    runs concurrently with it. IMAGE ONLY -- video and audio are rejected.
+    """
+
+    vision_model_dir: Optional[str] = Field(
+        "models",
+        description=("Directory to look for vision mmproj artifacts (default: models)."),
+    )
+    vision_model_name: Optional[str] = Field(
+        None,
+        description=(
+            "A vision mmproj directory to load alongside the main model "
+            "(e.g. gemma-4-31B-vision-mmproj). Built from a HF checkpoint with "
+            "backends/vision/convert_mmproj.py. Enables image input on chat completions."
+        ),
+    )
+    vision_device: Optional[Literal["cpu", "cuda"]] = Field(
+        "cpu",
+        description=(
+            "Device to run the vision tower on (default: cpu). cpu: CPU/RAM primary. "
+            "cuda: all layers on GPU (overrides vision_gpu_layers)."
+        ),
+    )
+    vision_gpu_layers: Optional[int] = Field(
+        0,
+        description=(
+            "Number of trailing vision encoder layers to offload to VRAM "
+            "(default: 0 = pure CPU/RAM). The pooler + projector follow the last "
+            "layer; the patch embedder + position table always stay in RAM. When the "
+            "main model uses tensor parallelism (MP), offloaded layers are TP-sharded "
+            "across the same GPUs. Non-master GPUs pay a ~300 MiB CUDA context."
+        ),
+    )
+    vision_weights: Optional[Literal["fp16", "int8", "q6", "int4"]] = Field(
+        "fp16",
+        description=(
+            "Weight-only precision for the vision tower (default: fp16 = dense). "
+            "int8: per-output-channel (~2x smaller). q6/int4: per-group symmetric "
+            "(~2.7x / ~4x smaller). Compute stays fp32 (CPU) / bf16 (GPU)."
+        ),
+    )
+    vision_cpu_threads: Optional[int] = Field(
+        0,
+        description=(
+            "Torch intra-op threads for CPU vision forwards "
+            "(default: 0 = auto, min(16, cores)). Forwards run on a dedicated "
+            "worker thread so generation is never blocked by the event loop."
+        ),
+    )
+    vision_max_soft_tokens: Optional[int] = Field(
+        280,
+        description=(
+            "Soft-token cap per image (default: 280). One of 70/140/280/560/1120. "
+            "The actual count is variable, set by the image's aspect-ratio-preserving "
+            "resize into the patch budget (an image never exceeds this cap)."
+        ),
+    )
+    vision_max_images_per_prompt: Optional[int] = Field(
+        0,
+        description=(
+            "Max images a single prompt may process (default: 0 = unlimited). "
+            "Prompts over the cap are rejected with 400. Abuse guard."
+        ),
+    )
+    vision_max_concurrent: Optional[int] = Field(
+        0,
+        description=(
+            "Max image-processing requests running at the same time server-wide "
+            "(default: 0 = unlimited). Over-cap requests get 429 + Retry-After."
+        ),
+    )
+    vision_max_concurrent_per_key: Optional[int] = Field(
+        0,
+        description=(
+            "Max image-processing requests running at the same time per API key "
+            "(default: 0 = unlimited). Auth-disabled traffic shares one anonymous "
+            "bucket. Over-cap requests get 429 + Retry-After."
+        ),
+    )
+    vision_rate_limit: Optional[int] = Field(
+        0,
+        description=(
+            "Server-wide rate limit: max images processed per rolling "
+            "vision_rate_window seconds (default: 0 = unlimited). Over-limit "
+            "requests get 429 + Retry-After."
+        ),
+    )
+    vision_rate_limit_per_key: Optional[int] = Field(
+        0,
+        description=(
+            "Per-API-key rate limit: max images processed per rolling "
+            "vision_rate_window seconds (default: 0 = unlimited). Auth-disabled "
+            "traffic shares one anonymous bucket. Over-limit requests get 429."
+        ),
+    )
+    vision_rate_window: Optional[int] = Field(
+        60,
+        description=("Rolling window in seconds for the vision rate limits (default: 60)."),
+    )
+
+
 class MemoryConfig(BaseConfigModel):
     """Options for development and experimentation"""
 
@@ -1435,6 +1539,9 @@ class TabbyConfigModel(BaseModel):
     )
     rerank: Optional[RerankConfig] = Field(
         default_factory=RerankConfig.model_construct,
+    )
+    vision: Optional[VisionConfig] = Field(
+        default_factory=VisionConfig.model_construct,
     )
     sampling: Optional[SamplingConfig] = Field(
         default_factory=SamplingConfig.model_construct,

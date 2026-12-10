@@ -26,12 +26,22 @@ class ChatCompletionLogprobs(BaseModel):
 
 class ChatCompletionImageUrl(BaseModel):
     url: str
+    detail: Optional[str] = None
 
 
 class ChatCompletionMessagePart(BaseModel):
-    type: Literal["text", "image_url"] = "text"
+    # video/audio variants are accepted by the schema only so they can be rejected
+    # with a clear 400 (vision is image-only); see format_messages_with_template.
+    type: Literal[
+        "text", "image_url", "video", "video_url", "audio", "input_audio", "audio_url"
+    ] = "text"
     text: Optional[str] = None
     image_url: Optional[ChatCompletionImageUrl] = None
+    video: Optional[dict] = None
+    video_url: Optional[dict] = None
+    audio: Optional[dict] = None
+    input_audio: Optional[dict] = None
+    audio_url: Optional[dict] = None
 
 
 class ChatCompletionMessage(BaseModel):

@@ -24,5 +24,22 @@ async def get_image_embedding_exl2(url: str) -> "ExLlamaV2MMEmbedding":
     )
 
 
+@alru_cache(64)
+async def get_image_embedding_fork(url: str, max_soft_tokens: int = 0) -> "ExLlamaV2MMEmbedding":
+    """Native Gemma-4 vision tower (mmproj) -> soft-token MMEmbedding. The boi/eoi
+    tokens are emitted as normal special-token text around the alias (see the
+    multimodal wrapper), so only the N soft tokens are indexed embeddings -- no
+    cross-rank embedding lookup is needed on the master."""
+    image = await get_image(url)
+    vc = model.vision_container
+    result = (await vc.embed_images([image], max_soft_tokens or None))[0]
+    return ExLlamaV2MMEmbedding(
+        model=model.container.model,
+        embeddings=result["embeddings"],
+        text_alias=None,
+    )
+
+
 def clear_image_embedding_cache():
     get_image_embedding_exl2.cache_clear()
+    get_image_embedding_fork.cache_clear()

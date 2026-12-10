@@ -98,6 +98,23 @@ async def entrypoint_async():
             # kill startup; /rerank answers 503 until a model is loaded.
             logger.error(f"Rerank model load failed: {ex}")
 
+    # If an initial vision mmproj is specified, load the native vision tower
+    # (runs concurrently with the main model; image-only). Enables image input
+    # on chat completions for keys with allow_vision.
+    vision_model_name = config.vision.vision_model_name
+    if vision_model_name:
+        vision_model_path = pathlib.Path(config.vision.vision_model_dir)
+        vision_model_path = vision_model_path / vision_model_name
+
+        try:
+            await model.load_vision_model(vision_model_path, **config.vision.model_dump())
+            if model.container is not None:
+                model.container.use_vision = True
+        except (ImportError, ValueError, OSError) as ex:
+            # Same contract as embeddings/rerank: a bad vision path must not hang
+            # or kill startup; image input stays disabled until a model is loaded.
+            logger.error(f"Vision model load failed: {ex}")
+
     # Initialize auth keys
     await load_auth_keys(config.network.disable_auth)
 

@@ -56,15 +56,17 @@ class UserKey(BaseModel):
     """A user API key with an identifier (username/org/email) and a ban flag.
     Managed hot (add/remove/ban) via the admin endpoints without a restart.
 
-    ``allow_embeddings`` gates the /v1/embeddings endpoint and ``allow_rerank``
-    gates /rerank + /v1/rerank for this key (opt-in per key; the legacy
-    api_key/admin_key always have access)."""
+    ``allow_embeddings`` gates the /v1/embeddings endpoint, ``allow_rerank``
+    gates /rerank + /v1/rerank, and ``allow_vision`` gates image input on chat
+    completions for this key (opt-in per key; the legacy api_key/admin_key always
+    have access)."""
 
     key: str
     user: str = ""
     banned: bool = False
     allow_embeddings: bool = False
     allow_rerank: bool = False
+    allow_vision: bool = False
 
 
 class AuthKeys(BaseModel):
@@ -292,6 +294,7 @@ def add_user_key(
     key: Optional[str] = None,
     allow_embeddings: bool = False,
     allow_rerank: bool = False,
+    allow_vision: bool = False,
 ) -> UserKey:
     """Add a user key (generate a random one if absent). Raises ValueError on a
     duplicate key. Persists immediately; effective without restart."""
@@ -304,6 +307,7 @@ def add_user_key(
         uk = UserKey(
             key=key, user=user or "", banned=False,
             allow_embeddings=allow_embeddings, allow_rerank=allow_rerank,
+            allow_vision=allow_vision,
         )
         AUTH_KEYS.user_keys = AUTH_KEYS.user_keys + [uk]
         _persist_keys()
@@ -436,4 +440,53 @@ async def check_rerank_permission():
             403,
             "This API key is not allowed to use the rerank model. "
             "An admin can grant access via POST /v1/auth/keys/rerank.",
+        )
+
+
+def set_user_key_vision(key: str, allowed: bool) -> bool:
+    """Grant/revoke vision (image input) access for a user key. Returns False if
+    not found. Persists; effective on the next request (no restart)."""
+    if AUTH_KEYS is None:
+        return False
+    with _key_lock:
+        found = False
+        new_list = []
+        for uk in AUTH_KEYS.user_keys:
+            if uk.key == key:
+                uk = uk.model_copy(update={"allow_vision": allowed})
+                found = True
+            new_list.append(uk)
+        if not found:
+            return False
+        AUTH_KEYS.user_keys = new_list
+        _persist_keys()
+    return True
+
+
+def vision_allowed_for_key(test_key: Optional[str]) -> bool:
+    """Whether a key may send images on chat completions. Auth disabled -> everyone;
+    the legacy api_key/admin_key always may; user keys need allow_vision."""
+    if DISABLE_AUTH or AUTH_KEYS is None:
+        return True
+    if test_key is None:
+        return False
+    if test_key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
+        return True
+    for uk in AUTH_KEYS.user_keys:
+        if uk.key == test_key:
+            return uk.allow_vision and not uk.banned
+    return False
+
+
+def check_vision_permission_sync():
+    """Synchronous gate for image input inside chat completions (the request's key
+    is already recorded in current_api_key by check_api_key). Raises 403 when the
+    key lacks allow_vision."""
+    if DISABLE_AUTH:
+        return
+    if not vision_allowed_for_key(current_api_key.get()):
+        raise HTTPException(
+            403,
+            "This API key is not allowed to use vision (image input). "
+            "An admin can grant access via POST /v1/auth/keys/vision.",
         )

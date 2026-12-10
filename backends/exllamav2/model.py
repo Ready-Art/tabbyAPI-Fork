@@ -2587,10 +2587,6 @@ class ExllamaV2Container(BaseModelContainer):
         # Create and add a new job
         # Don't use the request ID here as there can be multiple jobs per request
         if self.fork_mode:
-            if mm_embeddings_content:
-                raise ValueError(
-                    "Vision input is not supported by the fork TP/MTP paths"
-                )
             job_cls = ExLlamaV2ForkJobAsync
         else:
             job_cls = ExLlamaV2DynamicJobAsync

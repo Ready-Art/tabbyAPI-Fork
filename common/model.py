@@ -15,6 +15,7 @@ from typing import Dict, Optional
 from backends.base_model_container import BaseModelContainer
 from backends.embedding.model import EmbeddingGemmaContainer
 from backends.rerank.model import RerankContainer
+from backends.vision.model import Gemma4VisionContainer
 from common.errors import ContextLengthExceededError, ContextLengthHTTPException
 from common.logger import get_loading_progress_bar
 from common.multimodal import MultimodalEmbeddingWrapper
@@ -29,6 +30,7 @@ from common.utils import deep_merge_dict, unwrap
 container: Optional[BaseModelContainer] = None
 embeddings_container = None
 rerank_container = None
+vision_container = None
 
 
 _BACKEND_REGISTRY: Dict[str, BaseModelContainer] = {}
@@ -379,6 +381,53 @@ async def unload_rerank_model():
 
     await rerank_container.unload()
     rerank_container = None
+
+
+async def load_vision_model(model_path: pathlib.Path, **kwargs):
+    global vision_container
+
+    # Fail fast on a bad path (same contract as load_embedding_model).
+    model_path = pathlib.Path(model_path).resolve()
+    if not model_path.is_dir():
+        raise ValueError(
+            f"Vision mmproj directory not found: {model_path}. "
+            "Check vision.vision_model_dir and vision_model_name in config.yml "
+            "(build the mmproj with backends/vision/convert_mmproj.py)."
+        )
+    if not (model_path / "mmproj.safetensors").exists():
+        raise ValueError(
+            f"{model_path} has no mmproj.safetensors -- not a vision mmproj artifact."
+        )
+
+    if vision_container and getattr(vision_container, "loaded", False):
+        loaded_model_name = vision_container.model_dir.name
+        if loaded_model_name == model_path.name:
+            raise ValueError(f'Vision model "{loaded_model_name}" is already loaded! Aborting.')
+        xlogger.info("Unloading existing vision model.")
+        await unload_vision_model()
+
+    vision_container = None
+    new_vision_container = Gemma4VisionContainer(model_path)
+    await new_vision_container.load(**kwargs)
+    vision_container = new_vision_container
+
+
+async def unload_vision_model():
+    global vision_container
+
+    if vision_container is not None:
+        vision_container.unload()
+    vision_container = None
+
+
+async def check_vision_container():
+    """FastAPI depends that checks if a vision model is loaded."""
+    if vision_container is None:
+        error_message = handle_request_error(
+            "No vision models are currently loaded.",
+            exc_info=False,
+        ).error.message
+        raise HTTPException(503, error_message)
 
 
 async def check_model_container():

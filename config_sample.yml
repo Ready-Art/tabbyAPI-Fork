@@ -833,6 +833,72 @@ rerank:
   # bucket. Over-cap requests get 429 + Retry-After.
   rerank_max_concurrent_per_key: 0
 
+# Options for the native Gemma-4 vision tower (mmproj-style separate artifact).
+# Loads a SEPARATE vision weight quant alongside the main EXL2.5 text model
+# (the text quant is never modified) and runs concurrently with it, like a GGUF
+# mmproj. IMAGE ONLY -- video and audio are rejected. Build the mmproj from a HF
+# checkpoint with: python backends/vision/convert_mmproj.py --model_dir <hf> --output_dir <out>
+vision:
+  # Directory to look for vision mmproj artifacts (default: models).
+  vision_model_dir: models
+
+  # A vision mmproj directory to load alongside the main model.
+  # Example: gemma-4-31B-vision-mmproj (575M params; ~1.15 GB bf16, ~590 MB INT8,
+  # ~450 MB Q6, ~300 MB INT4). Enables image input on chat completions for keys
+  # with allow_vision (grant via POST /v1/auth/keys/vision).
+  vision_model_name:
+
+  # Device to run the vision tower on (default: cpu).
+  # Possible values: cpu, cuda. 'cuda' offloads ALL encoder layers to VRAM
+  # (TP-sharded across the main model's GPUs when it uses tensor parallel).
+  vision_device: cpu
+
+  # Number of trailing vision encoder layers to offload to VRAM
+  # (default: 0 = pure CPU/RAM). The pooler + projector follow the last layer;
+  # the patch embedder + 2-D position table always stay in RAM. On the MP/TP
+  # path offloaded layers are TP-sharded across the same GPUs (non-master GPUs
+  # pay a ~300 MiB CUDA context). 27 = all layers for Gemma-4-31B.
+  vision_gpu_layers: 0
+
+  # Weight-only precision (default: fp16 = dense). int8: per-output-channel
+  # (~2x smaller). q6/int4: per-group symmetric (~2.7x / ~4x smaller).
+  # Compute stays fp32 (CPU) / bf16 (GPU).
+  # Possible values: fp16, int8, q6, int4.
+  vision_weights: fp16
+
+  # Torch intra-op threads for CPU vision forwards (default: 0 = auto,
+  # min(16, cores)). Forwards run on a dedicated worker thread; generation
+  # is never blocked.
+  vision_cpu_threads: 0
+
+  # Soft-token cap per image (default: 280). One of 70/140/280/560/1120.
+  # The actual count is VARIABLE, set by the image's aspect-ratio-preserving
+  # resize into the patch budget (an image never exceeds this cap).
+  vision_max_soft_tokens: 280
+
+  # Max images a single prompt may process (default: 0 = unlimited).
+  # Prompts over the cap are rejected with 400. Abuse guard.
+  vision_max_images_per_prompt: 0
+
+  # Max image-processing requests running at the same time server-wide
+  # (default: 0 = unlimited). Over-cap requests get 429 + Retry-After.
+  vision_max_concurrent: 0
+
+  # Max image-processing requests running at the same time per API key
+  # (default: 0 = unlimited). Auth-disabled traffic shares one anonymous
+  # bucket. Over-cap requests get 429 + Retry-After.
+  vision_max_concurrent_per_key: 0
+
+  # Server-wide rate limit: max IMAGES processed per rolling vision_rate_window
+  # seconds (default: 0 = unlimited). Over-limit requests get 429 + Retry-After.
+  vision_rate_limit: 0
+
+  # Per-API-key rate limit: max images per rolling window (default: 0 = unlimited).
+  vision_rate_limit_per_key: 0
+
+  # Rolling window in seconds for the vision rate limits (default: 60).
+  vision_rate_window: 60
+
 # Options for Sampling
 sampling:
   # Select a sampler override preset (default: None).

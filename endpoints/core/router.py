@@ -10,7 +10,7 @@ from common import model, sampling
 from common.auth import (
     check_admin_key, check_api_key, get_key_permission,
     list_user_keys, add_user_key, remove_user_key, set_user_key_banned, reload_auth_keys,
-    set_user_key_embeddings, set_user_key_rerank,
+    set_user_key_embeddings, set_user_key_rerank, set_user_key_vision,
 )
 from common.downloader import hf_repo_download
 from common.model import check_embeddings_container, check_model_container
@@ -23,7 +23,7 @@ from endpoints.OAI.utils.chat_completion import format_messages_with_template
 from endpoints.core.types.auth import AuthPermissionResponse
 from endpoints.core.types.keys import (
     KeyAddRequest, KeyRemoveRequest, KeyBanRequest, KeyEmbeddingsRequest, KeyRerankRequest,
-    KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
+    KeyVisionRequest, KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
 )
 from endpoints.core.types.download import DownloadRequest, DownloadResponse
 from endpoints.core.types.lora import LoraList, LoraLoadRequest, LoraLoadResponse
@@ -495,10 +495,11 @@ async def key_permission(request: Request) -> AuthPermissionResponse:
 
 @router.get("/v1/auth/keys", dependencies=[Depends(check_admin_key)])
 async def keys_list() -> KeyListResponse:
-    """List user API keys with their identifiers, ban state, embedding and rerank access."""
+    """List user API keys with their identifiers, ban state, embedding/rerank/vision access."""
     return KeyListResponse(keys=[KeyInfo(key=uk.key, user=uk.user, banned=uk.banned,
                                          allow_embeddings=uk.allow_embeddings,
-                                         allow_rerank=uk.allow_rerank)
+                                         allow_rerank=uk.allow_rerank,
+                                         allow_vision=uk.allow_vision)
                                  for uk in list_user_keys()])
 
 
@@ -506,7 +507,8 @@ async def keys_list() -> KeyListResponse:
 async def keys_add(data: KeyAddRequest) -> KeyAddResponse:
     """Add a user API key (generated if absent). Effective immediately."""
     try:
-        uk = add_user_key(data.user, data.key, data.allow_embeddings, data.allow_rerank)
+        uk = add_user_key(data.user, data.key, data.allow_embeddings, data.allow_rerank,
+                          data.allow_vision)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return KeyAddResponse(key=uk.key, user=uk.user)
@@ -539,6 +541,14 @@ async def keys_rerank(data: KeyRerankRequest) -> KeyOpResponse:
     """Grant or revoke rerank-model access (/rerank, /v1/rerank) for a user key.
     Effective immediately (no restart)."""
     ok = set_user_key_rerank(data.key, data.allowed)
+    return KeyOpResponse(success=ok, detail="" if ok else "key not found")
+
+
+@router.post("/v1/auth/keys/vision", dependencies=[Depends(check_admin_key)])
+async def keys_vision(data: KeyVisionRequest) -> KeyOpResponse:
+    """Grant or revoke vision (image input on chat completions) for a user key.
+    Effective immediately (no restart)."""
+    ok = set_user_key_vision(data.key, data.allowed)
     return KeyOpResponse(success=ok, detail="" if ok else "key not found")
 
 
