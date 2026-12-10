@@ -128,7 +128,7 @@ def _generator_state():
     out = {
         "loaded": False, "busy": 0, "slots": 0, "queue": 0, "wait_max": 0.0,
         "gen_live": 0, "kv_free": None, "ram_cache": None, "disk_cache": None,
-        "ram_cache_mb": None, "disk_cache_mb": None,
+        "ram_cache_mb": None, "disk_cache_mb": None, "cold_v2": False,
     }
     c = model.container
     if c is None or not getattr(c, "loaded", False):
@@ -193,10 +193,12 @@ def _generator_state():
             _kv_warned = True
             xlogger.warning(f"[webstats] KV fill read failed ({type(e).__name__}: {e})")
 
-    # Prompt-cache cold tiers (RAM / disk) fill.
+    # Prompt-cache cold tiers (RAM / disk) fill. The V2 split store has no RAM
+    # tier (cap 0); its disk_* fields report the HDD data-volume fill.
     try:
         cs = getattr(gen, "_cold_store", None)
         if cs is not None:
+            out["cold_v2"] = getattr(cs, "meta_dir", None) is not None
             if getattr(cs, "cap", 0) > 0:
                 out["ram_cache"] = round(100.0 * cs.total / cs.cap, 2)
                 out["ram_cache_mb"] = [round(cs.total / 2**20, 1), round(cs.cap / 2**20, 1)]
@@ -250,6 +252,7 @@ def _collect():
         "disk_cache": g["disk_cache"],
         "ram_cache_mb": g["ram_cache_mb"],
         "disk_cache_mb": g["disk_cache_mb"],
+        "cold_v2": g["cold_v2"],
         "rpm": rpm,
         "accept": accept,
         "loaded": g["loaded"],
@@ -461,6 +464,12 @@ def _api_features():
 
     servers = [s.lower() for s in (config.network.api_servers or ["oai"])]
     oai = "oai" in servers
+    v2_meta = (os.environ.get("EXL2_PROMPT_V2_META_PATH")
+               or config.model.prompt_cache_v2_metadata_path)
+    v2_data = (os.environ.get("EXL2_PROMPT_V2_DATA_PATH")
+               or config.model.prompt_cache_v2_data_path)
+    v2 = bool(v2_meta and v2_data
+              and os.environ.get("EXL2_PROMPT_V2", "1") != "0")
     return {
         "chat_completions": oai,
         "text_completions": oai and not bool(config.network.disable_text_completion),
@@ -486,9 +495,16 @@ def _api_features():
         ],
         "full_behavior": "HTTP 429 + Retry-After when all slots are busy",
         "prompt_cache": (
+            "Chat continuations reuse cached K/V (append-only per slot). Idle "
+            "lineages persist to a split disk store: fast lookup metadata on "
+            "SSD/NVMe, K/V payloads on a high-bandwidth HDD array (no RAM "
+            "cache). Survives restarts and reboots; matching conversations "
+            "restore without re-prefill."
+            if v2 else
             "Chat continuations reuse cached K/V (append-only per slot); idle "
             "lineages can offload to RAM/disk cold tiers and restore without re-prefill"
         ),
+        "prompt_cache_v2": v2,
     }
 
 

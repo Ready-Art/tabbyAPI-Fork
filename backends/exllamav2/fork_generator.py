@@ -1090,6 +1090,283 @@ class _ColdPromptStore:
         self.disk_total = 0
 
 
+class _SplitPromptStore(_ColdPromptStore):
+    """Second-generation prompt-cache store (opt-in via prompt_cache_v2_*).
+
+    NO RAM tier: offloaded lineages go straight to disk and the host copies are
+    freed immediately. The two disk roles are split across user-chosen paths:
+
+      METADATA (prompt_cache_v2_metadata_path, SSD/NVMe): the lookup index --
+           one consolidated index.json + one tiny raw-int64 token-ids file per
+           lineage. Matching reads ONLY the in-RAM index rebuilt from these at
+           startup; high-IOPS small reads are cheap on this path.
+      DATA (prompt_cache_v2_data_path, high-bandwidth low-IOPS volume such as a
+           RAID0 HDD array): the multi-GB K/V payloads -- one large shard file
+           per rank per lineage, written/read sequentially with all ranks in
+           parallel (the KV never crosses the process pipes). Few large
+           sequential I/Os per lineage; no small random writes on the array.
+
+    Durability: payload shards are fsynced after write and the SSD index is
+    replaced atomically (tmp + rename + fsync), so the store survives restarts
+    AND hard reboots; a torn write degrades to a dropped lineage (re-prefill),
+    never a failed job. The index is restored at startup and the whole live
+    VRAM cache is flushed here at shutdown (same contract as the first system's
+    persistent disk tier). Lineages are invalidated ONLY by a model change or a
+    setting change captured in the cache fingerprint.
+
+    Enabling this store DISABLES the first system (RAM offload + single-path
+    disk tier). Eviction is LRU (oldest last_used, then fewest hits) under the
+    hard data cap; duplicate lineages are suppressed exactly as in the first
+    system. Inherits match()/touch()/eviction plumbing from _ColdPromptStore
+    with cap=0, so no RAM tier ever holds a bundle."""
+
+    def __init__(self, pg, meta_dir, data_dir, cap_mb, model_key="",
+                 fingerprint=""):
+        self.meta_dir = meta_dir
+        self._index_entries = {}
+        self._meta_ok = True
+        try:
+            os.makedirs(meta_dir, exist_ok=True)
+        except Exception as e:
+            xlogger.warning(
+                f"[prompt-v2] metadata path unusable ({type(e).__name__}: {e}); "
+                f"split store disabled"
+            )
+            self._meta_ok = False
+        super().__init__(pg, 0, data_dir if self._meta_ok else None, cap_mb,
+                         model_key=model_key, persist=True,
+                         fingerprint=fingerprint)
+
+    # ------------------------------------------------------- SSD index helpers
+
+    @staticmethod
+    def _fsync_path(path):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _rewrite_index(self):
+        """Atomically replace the consolidated SSD index (tmp + rename + fsync).
+        One small SSD write per put/drop -- never touches the HDD array."""
+        import json as _json
+        md = self.meta_dir
+        payload = {
+            "version": 1, "model_key": self.model_key, "fp": self.fingerprint,
+            "entries": self._index_entries,
+        }
+        tmp = os.path.join(md, "index.json.tmp")
+        with open(tmp, "w") as f:
+            _json.dump(payload, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, os.path.join(md, "index.json"))
+        self._fsync_path(md)
+
+    def _delete_meta(self, eid):
+        self._index_entries.pop(eid, None)
+        try:
+            os.remove(os.path.join(self.meta_dir, f"{eid}.ids"))
+        except Exception:
+            pass
+        self._rewrite_index()
+
+    def _load_disk_index(self):
+        """Rebuild the in-RAM index from the SSD metadata path; validate every
+        lineage's HDD shard files (presence + recorded sizes). A model_key or
+        fingerprint mismatch wipes BOTH paths (model/setting change). Orphans
+        (payloads without an index entry, stale temps) are removed."""
+        import glob as _glob
+        import json as _json
+        import numpy as _np
+        d = self.disk_dir
+        md = self.meta_dir
+        self.entries.clear()
+        self.total = 0
+        self.disk_total = 0
+        self._index_entries = {}
+        index = {}
+        try:
+            with open(os.path.join(md, "index.json")) as f:
+                index = _json.load(f)
+        except Exception:
+            index = {}
+        wiped = False
+        if (index.get("model_key", self.model_key) != self.model_key
+                or index.get("fp", self.fingerprint) != self.fingerprint):
+            for pat in ("*.m.pt", "*.r*.pt", "*.tmp"):
+                for p in _glob.glob(os.path.join(d, pat)):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
+            for pat in ("*.ids", "*.tmp", "index.json"):
+                for p in _glob.glob(os.path.join(md, pat)):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
+            index = {}
+            wiped = True
+        kept = dropped = 0
+        for eid, meta in (index.get("entries") or {}).items():
+            files = meta.get("files") or {}
+            idpath = os.path.join(md, f"{eid}.ids")
+            ok = bool(files) and os.path.isfile(idpath)
+            for name, sz in files.items():
+                p = os.path.join(d, name)
+                if not os.path.isfile(p) or os.path.getsize(p) != sz:
+                    ok = False
+                    break
+            if not ok:
+                self.pg.disk_delete_files(eid, d)
+                try:
+                    os.remove(idpath)
+                except Exception:
+                    pass
+                dropped += 1
+                continue
+            try:
+                ids = torch.from_numpy(
+                    _np.fromfile(idpath, dtype=_np.int64).reshape(1, -1))
+                rec = {
+                    "id": eid, "bundle": None, "ids": ids,
+                    "pos": int(meta["pos"]), "wb": int(meta["wb"]),
+                    "prompt_boundary": int(meta["prompt_boundary"]),
+                    "snap_wb": meta["snap_wb"],
+                    "lora_id": meta.get("lora_id", 0),
+                    "salt": meta.get("salt", ""),
+                    "last_used": float(meta.get("saved_at", time.time())),
+                    "hits": 0, "bytes": int(meta["bytes"]), "tier": "disk",
+                }
+                self.entries[eid] = rec
+                self._index_entries[eid] = meta
+                self.disk_total += rec["bytes"]
+                kept += 1
+            except Exception:
+                self.pg.disk_delete_files(eid, d)
+                try:
+                    os.remove(idpath)
+                except Exception:
+                    pass
+                dropped += 1
+        # Orphan cleanup on both paths.
+        for p in (_glob.glob(os.path.join(d, "*.tmp"))
+                  + _glob.glob(os.path.join(md, "*.tmp"))):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+        for p in _glob.glob(os.path.join(d, "*.pt")):
+            eid = os.path.basename(p).split(".")[0]
+            if eid not in self.entries:
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+        for p in _glob.glob(os.path.join(md, "*.ids")):
+            eid = os.path.basename(p)[: -len(".ids")]
+            if eid not in self.entries:
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+        while self.disk_total > self.disk_cap:
+            if not self._evict_coldest_disk("DATA cap (index restore)"):
+                break
+        self._rewrite_index()
+        xlogger.info(
+            f"[prompt-v2] persistent index restored: {kept} lineages "
+            f"({self.disk_total / 2**20:.0f}/{self.disk_cap / 2**20:.0f} MB), "
+            f"{dropped} dropped"
+            + ("; MODEL/SETTING CHANGE: previous cache wiped" if wiped else "")
+            + f"; metadata at {md}, data at {d}"
+        )
+
+    def _disk_write_index(self, rec):
+        """Write the tiny identification files to the SSD metadata path: raw
+        int64 token ids + the consolidated index entry. The K/V shard files were
+        already written (and fsynced) on the data volume by disk_save_bundle."""
+        eid = rec["id"]
+        d = self.disk_dir
+        md = self.meta_dir
+        files = {}
+        for name in os.listdir(d):
+            if name.startswith(eid + ".") and name.endswith(".pt"):
+                files[name] = os.path.getsize(os.path.join(d, name))
+        rec["ids"].contiguous().view(-1).numpy().tofile(
+            os.path.join(md, f"{eid}.ids"))
+        self._index_entries[eid] = {
+            "pos": rec["pos"], "wb": rec["wb"],
+            "prompt_boundary": rec["prompt_boundary"], "snap_wb": rec["snap_wb"],
+            "lora_id": rec.get("lora_id", 0), "salt": rec.get("salt", ""),
+            "bytes": rec["bytes"], "saved_at": time.time(), "files": files,
+        }
+        self._rewrite_index()
+
+    def _persist_to_disk(self, rec):
+        """Write a bundle straight to the data volume (no RAM tier): rank shards
+        in parallel, fsync for reboot durability, then the SSD index. Host copies
+        are freed immediately on success; on failure everything is removed and
+        the bundle dropped (failure-soft, never a failed job)."""
+        eid = rec["id"]
+        try:
+            if not self.pg.disk_save_bundle(rec["bundle"], self.disk_dir):
+                raise IOError("rank shard save failed")
+            for name in os.listdir(self.disk_dir):
+                if name.startswith(eid + ".") and name.endswith(".pt"):
+                    self._fsync_path(os.path.join(self.disk_dir, name))
+            self._fsync_path(self.disk_dir)
+            self._disk_write_index(rec)
+        except Exception as e:
+            self.pg.disk_delete_files(eid, self.disk_dir)
+            self._delete_meta(eid)
+            xlogger.warning(
+                f"[prompt-v2] save failed ({type(e).__name__}: {e}); "
+                f"lineage discarded"
+            )
+            try:
+                self.pg.drop_offload_bundle(rec["bundle"])
+            except Exception:
+                pass
+            return False
+        try:
+            self.pg.drop_offload_bundle(rec["bundle"])
+        except Exception:
+            pass
+        rec["bundle"] = None
+        rec["tier"] = "disk"
+        rec["last_used"] = time.time()
+        return True
+
+    def drop(self, eid, reason=""):
+        rec = self.entries.get(eid)
+        super().drop(eid, reason)
+        if rec is not None and rec["tier"] == "disk":
+            self._delete_meta(eid)
+
+    def consume(self, eid):
+        rec = self.entries.get(eid)
+        super().consume(eid)
+        if rec is not None and rec["tier"] == "disk":
+            self._delete_meta(eid)
+
+    def release(self, keep_disk=True):
+        if not keep_disk:
+            for eid in list(self.entries):
+                try:
+                    os.remove(os.path.join(self.meta_dir, f"{eid}.ids"))
+                except Exception:
+                    pass
+            self._index_entries = {}
+            try:
+                os.remove(os.path.join(self.meta_dir, "index.json"))
+            except Exception:
+                pass
+        super().release(keep_disk)
+
+
 class _Slot:
     """One cache row of the multi-batch scheduler: the live job (if any) plus the
     slot's append-only prompt-cache lineage. The lineage survives job completion so
@@ -1168,6 +1445,9 @@ class ExLlamaV2ForkGeneratorAsync:
         prompt_cache_ram_limit_mb: int = 8192,
         prompt_cache_disk_path: str = "",
         prompt_cache_disk_limit_mb: int = 102400,
+        prompt_cache_v2_metadata_path: str = "",
+        prompt_cache_v2_data_path: str = "",
+        prompt_cache_v2_limit_mb: int = 512000,
         priority_queue: bool = False,
         batch_window_ms: int = 50,
         batch_window_max_tokens: int = 4096,
@@ -1306,6 +1586,23 @@ class ExLlamaV2ForkGeneratorAsync:
         ram_on = bool(prompt_cache_offload) and ram_cap_mb > 0
         disk_on = (bool(disk_path) and disk_cap_mb > 0
                    and os.environ.get("EXL2_PROMPT_DISK", "1") != "0")
+        # Second-generation split store (opt-in): lookup metadata on SSD/NVMe,
+        # K/V payloads on a separate high-bandwidth low-IOPS volume (RAID0 HDD),
+        # NO RAM tier. Enabling it DISABLES the first system entirely (RAM
+        # offload + single-path disk tier). Env overrides:
+        # EXL2_PROMPT_V2_META_PATH / EXL2_PROMPT_V2_DATA_PATH /
+        # EXL2_PROMPT_V2_LIMIT_MB; kill switch EXL2_PROMPT_V2=0.
+        v2_meta = os.environ.get(
+            "EXL2_PROMPT_V2_META_PATH", prompt_cache_v2_metadata_path or "")
+        v2_data = os.environ.get(
+            "EXL2_PROMPT_V2_DATA_PATH", prompt_cache_v2_data_path or "")
+        v2_cap_mb = int(os.environ.get(
+            "EXL2_PROMPT_V2_LIMIT_MB", str(prompt_cache_v2_limit_mb)))
+        v2_on = (bool(v2_meta) and bool(v2_data) and v2_cap_mb > 0
+                 and os.environ.get("EXL2_PROMPT_V2", "1") != "0")
+        if v2_on:
+            ram_on = False
+            disk_on = False
         self.offload_enabled = (
             (ram_on or disk_on)
             and self.mp
@@ -1323,24 +1620,45 @@ class ExLlamaV2ForkGeneratorAsync:
         # EXL2_PROMPT_DISK_PERSIST=0 restores the old ephemeral wipe-at-init.
         _persist = os.environ.get("EXL2_PROMPT_DISK_PERSIST", "1") != "0"
         _fp = _cache_fingerprint(tp_group, mtp_drafter) if self.mp else ""
-        self._cold_store = (
-            _ColdPromptStore(
+        self._cold_store = None
+        if self.offload_enabled and v2_on:
+            self._cold_store = _SplitPromptStore(
+                tp_group, v2_meta, v2_data, v2_cap_mb,
+                model_key=_model_key, fingerprint=_fp)
+            if self._cold_store.disk_dir is None:
+                # Init failed (unusable path) -- failure-soft: no cold store.
+                self._cold_store = None
+                self.offload_enabled = False
+        elif self.offload_enabled:
+            self._cold_store = _ColdPromptStore(
                 tp_group, ram_cap_mb if ram_on else 0,
                 disk_path if disk_on else None,
                 disk_cap_mb if disk_on else 0,
                 model_key=_model_key, persist=_persist, fingerprint=_fp)
-            if self.offload_enabled else None
-        )
         if self.offload_enabled:
-            _tiers = []
-            if ram_on:
-                _tiers.append(f"RAM cap {ram_cap_mb} MB")
-            if disk_on:
-                _tiers.append(f"DISK cap {disk_cap_mb} MB at {disk_path}")
-            xlogger.info(
-                f"MP MTP prompt-cache cold tier: enabled ({', '.join(_tiers)}, "
-                f"max_batch {self.max_batch}; disk cache "
-                f"{'PERSISTS across restarts (invalidated on model/setting change)' if _persist else 'resets on restart/model change'})"
+            if v2_on:
+                xlogger.info(
+                    f"MP MTP prompt-cache V2 split store: enabled (metadata SSD "
+                    f"{v2_meta}, data {v2_data}, cap {v2_cap_mb} MB, max_batch "
+                    f"{self.max_batch}); NO RAM tier; first system (RAM offload "
+                    f"+ disk tier) disabled; PERSISTS across restarts/reboots "
+                    f"(invalidated on model/setting change)"
+                )
+            else:
+                _tiers = []
+                if ram_on:
+                    _tiers.append(f"RAM cap {ram_cap_mb} MB")
+                if disk_on:
+                    _tiers.append(f"DISK cap {disk_cap_mb} MB at {disk_path}")
+                xlogger.info(
+                    f"MP MTP prompt-cache cold tier: enabled ({', '.join(_tiers)}, "
+                    f"max_batch {self.max_batch}; disk cache "
+                    f"{'PERSISTS across restarts (invalidated on model/setting change)' if _persist else 'resets on restart/model change'})"
+                )
+        elif v2_on:
+            xlogger.warning(
+                "prompt_cache_v2_* requires the mp tensor-parallel backend with "
+                "MTP drafting (DFlash is not supported); split store ignored"
             )
 
         # Shim for container access patterns (generator.generator.*)

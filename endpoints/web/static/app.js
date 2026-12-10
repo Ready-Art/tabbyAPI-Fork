@@ -331,7 +331,10 @@ function renderCharts() {
   drawChart($("c-vram"), vramSeries.length ? vramSeries : [{ points: [] }], { minSpan: 300 });
   drawChart($("c-prefill"), [{ color: PALETTE[1], points: points((s) => s.prefill_tps) }], { minSpan: 300 });
   drawChart($("c-kv"), [{ color: PALETTE[2], points: points((s) => s.kv_free) }], { max: 100, minSpan: 300 });
-  drawChart($("c-cold"), [
+  const coldV2 = !!(cur && cur.cold_v2);
+  drawChart($("c-cold"), coldV2 ? [
+    { label: "HDD store (K/V)", color: PALETTE[3], points: points((s) => s.disk_cache) },
+  ] : [
     { label: "RAM tier", color: PALETTE[0], points: points((s) => s.ram_cache) },
     { label: "Disk tier", color: PALETTE[3], points: points((s) => s.disk_cache) },
   ], { max: 100, minSpan: 300 });
@@ -347,8 +350,8 @@ function renderCharts() {
     const kvTxt = cur.kv_free === null ? "n/a" : fmtNum(cur.kv_free, 1) + "% free";
     $("n-kv2").textContent = kvTxt;
     const cold = [];
-    if (cur.ram_cache !== null) cold.push(`RAM ${fmtNum(cur.ram_cache, 1)}%` + (cur.ram_cache_mb ? ` (${fmtNum(cur.ram_cache_mb[0], 0)}/${fmtNum(cur.ram_cache_mb[1], 0)} MB)` : ""));
-    if (cur.disk_cache !== null) cold.push(`Disk ${fmtNum(cur.disk_cache, 1)}%` + (cur.disk_cache_mb ? ` (${fmtNum(cur.disk_cache_mb[0], 0)}/${fmtNum(cur.disk_cache_mb[1], 0)} MB)` : ""));
+    if (!coldV2 && cur.ram_cache !== null) cold.push(`RAM ${fmtNum(cur.ram_cache, 1)}%` + (cur.ram_cache_mb ? ` (${fmtNum(cur.ram_cache_mb[0], 0)}/${fmtNum(cur.ram_cache_mb[1], 0)} MB)` : ""));
+    if (cur.disk_cache !== null) cold.push(`${coldV2 ? "HDD" : "Disk"} ${fmtNum(cur.disk_cache, 1)}%` + (cur.disk_cache_mb ? ` (${fmtNum(cur.disk_cache_mb[0], 0)}/${fmtNum(cur.disk_cache_mb[1], 0)} MB)` : ""));
     $("n-cold").textContent = cold.length ? cold.join(" · ") : "offload disabled";
   }
 }
@@ -447,6 +450,8 @@ function renderInfo(d) {
     comfyOn ? "Run ComfyUI workflows via /v1/comfyui — prompts and images stay private to your key. Per-key access: ask an admin." : "Not available on this server.", !comfyOn));
   fg.appendChild(featureCard("🧩", "Structured output",
     "JSON schema, regex or grammar constraints — reliable machine-readable replies."));
+  if (a.prompt_cache_v2) fg.appendChild(featureCard("💾", "Persistent conversation memory",
+    "Cached conversations survive restarts and reboots — lookup metadata on SSD, K/V on a fast HDD array (no RAM cache). Continuing a chat skips re-processing."));
   if (a.tool_format) fg.appendChild(featureCard("🛠️", "Tool calling", `Function/tool use with the ${a.tool_format} format.`));
 
   // Friendly policies

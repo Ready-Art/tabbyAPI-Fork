@@ -445,6 +445,44 @@ class ModelConfig(BaseConfigModel):
             "EXL2_PROMPT_DISK_PERSIST (explicit config wins over launch env)."
         ),
     )
+    prompt_cache_v2_metadata_path: Optional[str] = Field(
+        None,
+        description=(
+            "Directory for the V2 prompt-cache store's LOOKUP METADATA on a fast\n"
+            "SSD/NVMe path (default: None = off). ExllamaV2 ReadyArt fork only, mp\n"
+            "backend + MTP drafting. Second, optional prompt-cache system: when\n"
+            "enabled (together with prompt_cache_v2_data_path) it DISABLES the first\n"
+            "system (prompt_cache_offload RAM tier + prompt_cache_disk_path disk\n"
+            "tier). NO prompt cache is kept in RAM: the token-id/lookup index lives\n"
+            "here (small high-IOPS reads), while the multi-GB K/V payloads live on\n"
+            "prompt_cache_v2_data_path (a high-bandwidth, low-IOPS volume such as a\n"
+            "RAID0 HDD array). Persists across restarts AND reboots (fsynced writes,\n"
+            "atomic index replace); invalidated only on model/setting change.\n"
+            "Env overrides: EXL2_PROMPT_V2_META_PATH / EXL2_PROMPT_V2_DATA_PATH /\n"
+            "EXL2_PROMPT_V2_LIMIT_MB; kill switch EXL2_PROMPT_V2=0. EXPERIMENTAL."
+        ),
+    )
+    prompt_cache_v2_data_path: Optional[str] = Field(
+        None,
+        description=(
+            "Directory for the V2 prompt-cache store's K/V PAYLOADS on a separate\n"
+            "high-bandwidth, low-IOPS volume (e.g. a RAID0 HDD array). One large\n"
+            "shard file per rank per lineage, written/read sequentially with all\n"
+            "ranks in parallel -- no small random I/O on the array. Hard byte cap:\n"
+            "prompt_cache_v2_limit_mb (LRU eviction). Required together with\n"
+            "prompt_cache_v2_metadata_path to enable the V2 store. EXPERIMENTAL."
+        ),
+    )
+    prompt_cache_v2_limit_mb: Optional[int] = Field(
+        512000,
+        description=(
+            "Hard cap for the V2 prompt-cache data volume, in MB (default: 512000\n"
+            "= 500 GB). The oldest/least-used lineages are deleted first when full\n"
+            "(same LRU semantics as the first system's disk tier). Only used when\n"
+            "the V2 store is enabled. EXPERIMENTAL."
+        ),
+        ge=256,
+    )
     warmup: Optional[bool] = Field(
         False,
         description=(

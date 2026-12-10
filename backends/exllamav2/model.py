@@ -167,6 +167,9 @@ class ExllamaV2Container(BaseModelContainer):
     prompt_cache_ram_limit_mb: int = 8192
     prompt_cache_disk_path: str = ""
     prompt_cache_disk_limit_mb: int = 102400
+    prompt_cache_v2_metadata_path: str = ""
+    prompt_cache_v2_data_path: str = ""
+    prompt_cache_v2_limit_mb: int = 512000
 
     # GPU split vars
     gpu_split: List[float] = []
@@ -755,17 +758,54 @@ class ExllamaV2Container(BaseModelContainer):
                 "1" if self.prompt_cache_disk_persist else "0")
         else:
             os.environ.setdefault("EXL2_PROMPT_DISK_PERSIST", "1")
-        if self.prompt_cache_offload or self.prompt_cache_disk_path:
+        # V2 split store (opt-in second system): lookup metadata on SSD/NVMe,
+        # K/V payloads on a separate high-bandwidth low-IOPS volume (RAID0 HDD),
+        # NO RAM tier. Enabling it disables the first system (RAM offload +
+        # single-path disk tier). Same mp+MTP gate as the first system.
+        self.prompt_cache_v2_metadata_path = unwrap(
+            kwargs.get("prompt_cache_v2_metadata_path"), "") or ""
+        self.prompt_cache_v2_data_path = unwrap(
+            kwargs.get("prompt_cache_v2_data_path"), "") or ""
+        self.prompt_cache_v2_limit_mb = unwrap(
+            kwargs.get("prompt_cache_v2_limit_mb"), 512000)
+        _v2_meta = os.environ.get(
+            "EXL2_PROMPT_V2_META_PATH", self.prompt_cache_v2_metadata_path)
+        _v2_data = os.environ.get(
+            "EXL2_PROMPT_V2_DATA_PATH", self.prompt_cache_v2_data_path)
+        _v2_on = (bool(_v2_meta) and bool(_v2_data)
+                  and self.prompt_cache_v2_limit_mb > 0
+                  and os.environ.get("EXL2_PROMPT_V2", "1") != "0")
+        if self.prompt_cache_offload or self.prompt_cache_disk_path or _v2_on:
             _hc_off = getattr(self.config.arch.lm, "hc_residual", False)
             if not (self.tp_backend == "mp" and self.use_mtp and not self.use_dflash
                     and (not self.use_builtin_mtp or not _hc_off)):
                 xlogger.warning(
-                    "prompt_cache_offload / prompt_cache_disk_path require the mp "
+                    "prompt_cache_offload / prompt_cache_disk_path / "
+                    "prompt_cache_v2_* require the mp "
                     "tensor-parallel backend with MTP drafting (DFlash / Qwen4-Exp "
                     "built-in MTP are not supported). Disabling the cold tiers."
                 )
                 self.prompt_cache_offload = False
                 self.prompt_cache_disk_path = ""
+                self.prompt_cache_v2_metadata_path = ""
+                self.prompt_cache_v2_data_path = ""
+                _v2_on = False
+            elif _v2_on:
+                if self.prompt_cache_offload or self.prompt_cache_disk_path:
+                    xlogger.info(
+                        "prompt_cache_v2 split store enabled: disabling the "
+                        "first prompt-cache system (RAM offload + disk tier)."
+                    )
+                self.prompt_cache_offload = False
+                self.prompt_cache_disk_path = ""
+                xlogger.info(
+                    f"Fork MP+MTP: prompt-cache V2 split store enabled "
+                    f"(metadata SSD {_v2_meta}, data {_v2_data}, cap "
+                    f"{self.prompt_cache_v2_limit_mb} MB; NO RAM tier; "
+                    f"oldest/least-used lineages evicted first; PERSISTS across "
+                    f"restarts/reboots, flushed at shutdown, invalidated on "
+                    f"model/setting change)."
+                )
             else:
                 _tiers = []
                 if self.prompt_cache_offload:
@@ -786,7 +826,7 @@ class ExllamaV2Container(BaseModelContainer):
         # (observed 2026-12-06: thought channel stops opening on followups at ~8k+
         # while a fresh exact-fp16 prefill of the same prompt thinks). Warn so the
         # precision/VRAM tradeoff is explicit instead of a silent behavior regression.
-        if (self.prompt_cache_offload or self.prompt_cache_disk_path) and \
+        if (self.prompt_cache_offload or self.prompt_cache_disk_path or _v2_on) and \
                 str(getattr(self, "kv_cache_v", "")).lower() in ("q6", "6", "int4", "4"):
             xlogger.warning(
                 f"kv_cache_v={getattr(self, 'kv_cache_v', '?')} is lossy for restored "
@@ -1734,6 +1774,9 @@ class ExllamaV2Container(BaseModelContainer):
                     prompt_cache_ram_limit_mb=self.prompt_cache_ram_limit_mb,
                     prompt_cache_disk_path=self.prompt_cache_disk_path,
                     prompt_cache_disk_limit_mb=self.prompt_cache_disk_limit_mb,
+                    prompt_cache_v2_metadata_path=self.prompt_cache_v2_metadata_path,
+                    prompt_cache_v2_data_path=self.prompt_cache_v2_data_path,
+                    prompt_cache_v2_limit_mb=self.prompt_cache_v2_limit_mb,
                     priority_queue=self.priority_queue,
                     batch_window_ms=self.batch_window_ms,
                     batch_window_max_tokens=self.batch_window_max_tokens,

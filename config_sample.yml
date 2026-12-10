@@ -265,6 +265,34 @@ model:
   # EXL2_PROMPT_DISK_PERSIST (explicit config wins over launch env).
   prompt_cache_disk_persist:
 
+  # Directory for the V2 prompt-cache store's LOOKUP METADATA on a fast
+  # SSD/NVMe path (default: None = off). ExllamaV2 ReadyArt fork only, mp
+  # backend + MTP drafting. Second, optional prompt-cache system: when
+  # enabled (together with prompt_cache_v2_data_path) it DISABLES the first
+  # system (prompt_cache_offload RAM tier + prompt_cache_disk_path disk
+  # tier). NO prompt cache is kept in RAM: the token-id/lookup index lives
+  # here (small high-IOPS reads), while the multi-GB K/V payloads live on
+  # prompt_cache_v2_data_path (a high-bandwidth, low-IOPS volume such as a
+  # RAID0 HDD array). Persists across restarts AND reboots (fsynced writes,
+  # atomic index replace); invalidated only on model/setting change.
+  # Env overrides: EXL2_PROMPT_V2_META_PATH / EXL2_PROMPT_V2_DATA_PATH /
+  # EXL2_PROMPT_V2_LIMIT_MB; kill switch EXL2_PROMPT_V2=0. EXPERIMENTAL.
+  prompt_cache_v2_metadata_path:
+
+  # Directory for the V2 prompt-cache store's K/V PAYLOADS on a separate
+  # high-bandwidth, low-IOPS volume (e.g. a RAID0 HDD array). One large
+  # shard file per rank per lineage, written/read sequentially with all
+  # ranks in parallel -- no small random I/O on the array. Hard byte cap:
+  # prompt_cache_v2_limit_mb (LRU eviction). Required together with
+  # prompt_cache_v2_metadata_path to enable the V2 store. EXPERIMENTAL.
+  prompt_cache_v2_data_path:
+
+  # Hard cap for the V2 prompt-cache data volume, in MB (default: 512000
+  # = 500 GB). The oldest/least-used lineages are deleted first when full
+  # (same LRU semantics as the first system's disk tier). Only used when
+  # the V2 store is enabled. EXPERIMENTAL.
+  prompt_cache_v2_limit_mb: 512000
+
   # Run a startup warmup after the model loads (default: False).
   # ExllamaV2 ReadyArt fork only. Sends short dummy generations through the
   # real serving path -- one chat-formatted and one raw-completion request --
