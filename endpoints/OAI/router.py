@@ -5,9 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sse_starlette import EventSourceResponse
 
 from common import model
-from common.auth import check_api_key, check_embeddings_permission
+from common.auth import check_api_key, check_embeddings_permission, check_rerank_permission
 from common.debug_requests import log_chat_completion_request
-from common.model import check_embeddings_container, check_model_container
+from common.model import check_embeddings_container, check_model_container, check_rerank_container
 from common.networking import handle_request_error, DisconnectHandler, run_with_request_disconnect
 from common.request_summary import log_request_summary
 from common.tabby_config import config
@@ -18,6 +18,7 @@ from endpoints.OAI.types.chat_completion import (
     ChatCompletionResponse,
 )
 from endpoints.OAI.types.embedding import EmbeddingsRequest, EmbeddingsResponse
+from endpoints.OAI.types.rerank import RerankRequest, RerankResponse
 from endpoints.OAI.utils.common_ import load_inline_model
 from endpoints.OAI.utils.chat_completion import (
     apply_chat_template,
@@ -29,6 +30,7 @@ from endpoints.OAI.utils.completion import (
     stream_generate_completion,
 )
 from endpoints.OAI.utils.embeddings import get_embeddings
+from endpoints.OAI.utils.rerank import get_rerank
 
 
 api_name = "OAI"
@@ -259,6 +261,34 @@ async def embeddings(request: Request, data: EmbeddingsRequest) -> EmbeddingsRes
         request,
         embeddings_task,
         f"Embeddings request {request.state.id} cancelled",
+    )
+
+    return response
+
+
+# Rerank endpoint (Jina/Cohere/infinity-compatible; /rerank and /v1/rerank aliases)
+@router.post(
+    "/rerank",
+    dependencies=[
+        Depends(check_api_key),
+        Depends(check_rerank_permission),
+        Depends(check_rerank_container),
+    ],
+)
+@router.post(
+    "/v1/rerank",
+    dependencies=[
+        Depends(check_api_key),
+        Depends(check_rerank_permission),
+        Depends(check_rerank_container),
+    ],
+)
+async def rerank(request: Request, data: RerankRequest) -> RerankResponse:
+    rerank_task = asyncio.create_task(get_rerank(data, request))
+    response = await run_with_request_disconnect(
+        request,
+        rerank_task,
+        f"Rerank request {request.state.id} cancelled",
     )
 
     return response

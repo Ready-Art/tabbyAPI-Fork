@@ -14,6 +14,7 @@ from typing import Dict, Optional
 
 from backends.base_model_container import BaseModelContainer
 from backends.embedding.model import EmbeddingGemmaContainer
+from backends.rerank.model import RerankContainer
 from common.errors import ContextLengthExceededError, ContextLengthHTTPException
 from common.logger import get_loading_progress_bar
 from common.multimodal import MultimodalEmbeddingWrapper
@@ -27,6 +28,7 @@ from common.utils import deep_merge_dict, unwrap
 # Global variables for model container
 container: Optional[BaseModelContainer] = None
 embeddings_container = None
+rerank_container = None
 
 
 _BACKEND_REGISTRY: Dict[str, BaseModelContainer] = {}
@@ -328,6 +330,57 @@ async def unload_embedding_model():
     embeddings_container = None
 
 
+async def load_rerank_model(model_path: pathlib.Path, **kwargs):
+    global rerank_container
+
+    # Fail fast on a bad path (same contract as load_embedding_model: without
+    # this, transformers treats a nonexistent local dir as a HF repo ID and
+    # hangs on hub resolution).
+    model_path = pathlib.Path(model_path).resolve()
+    if not model_path.is_dir():
+        raise ValueError(
+            f"Rerank model directory not found: {model_path}. "
+            "Check rerank.rerank_model_dir and rerank_model_name "
+            "in config.yml (the dir is resolved relative to the server's "
+            "working directory unless absolute)."
+        )
+
+    cfg_path = model_path / "config.json"
+    model_type = None
+    if cfg_path.exists():
+        import json
+
+        model_type = json.loads(cfg_path.read_text()).get("model_type")
+    if model_type != "deberta-v2":
+        raise ValueError(
+            f"The native rerank backend supports deberta-v2 models only "
+            f"(got '{model_type}')."
+        )
+
+    if rerank_container and getattr(rerank_container, "loaded", False):
+        loaded_model_name = rerank_container.model_dir.name
+
+        if loaded_model_name == model_path.name:
+            raise ValueError(f'Rerank model "{loaded_model_name}" is already loaded! Aborting.')
+
+        xlogger.info("Unloading existing rerank model.")
+        await unload_rerank_model()
+
+    rerank_container = None
+
+    new_rerank_container = RerankContainer(model_path)
+    await new_rerank_container.load(**kwargs)
+
+    rerank_container = new_rerank_container
+
+
+async def unload_rerank_model():
+    global rerank_container
+
+    await rerank_container.unload()
+    rerank_container = None
+
+
 async def check_model_container():
     """FastAPI depends that checks if a model isn't loaded or currently loading."""
 
@@ -350,6 +403,18 @@ async def check_embeddings_container():
     if embeddings_container is None:
         error_message = handle_request_error(
             "No embedding models are currently loaded.",
+            exc_info=False,
+        ).error.message
+
+        raise HTTPException(503, error_message)
+
+
+async def check_rerank_container():
+    """FastAPI depends that checks if a rerank model is loaded."""
+
+    if rerank_container is None:
+        error_message = handle_request_error(
+            "No rerank models are currently loaded.",
             exc_info=False,
         ).error.message
 

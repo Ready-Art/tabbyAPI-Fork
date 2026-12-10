@@ -84,6 +84,20 @@ async def entrypoint_async():
             # until an embedding model is loaded.
             logger.error(f"Embedding model load failed: {ex}")
 
+    # If an initial rerank model name is specified, create a separate container
+    # and load the model (runs concurrently with the main + embedding models)
+    rerank_model_name = config.rerank.rerank_model_name
+    if rerank_model_name:
+        rerank_model_path = pathlib.Path(config.rerank.rerank_model_dir)
+        rerank_model_path = rerank_model_path / rerank_model_name
+
+        try:
+            await model.load_rerank_model(rerank_model_path, **config.rerank.model_dump())
+        except (ImportError, ValueError, OSError) as ex:
+            # Same contract as embeddings: a bad rerank path must not hang or
+            # kill startup; /rerank answers 503 until a model is loaded.
+            logger.error(f"Rerank model load failed: {ex}")
+
     # Initialize auth keys
     await load_auth_keys(config.network.disable_auth)
 

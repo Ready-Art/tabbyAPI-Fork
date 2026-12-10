@@ -129,6 +129,24 @@ def setup_logger():
     )
 
 
+# ANSI escape sequences (CSI colors/cursor, OSC titles, 2-char escapes).
+# Stripped from the tee'd FILE copy so the log is plain readable text over
+# ssh (cat/less/grep); the terminal keeps its colors.
+_ANSI_RE = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+
+def _split_incomplete_escape(data: bytes):
+    """Hold back a trailing partial escape sequence so chunk boundaries never
+    leave half a color code in the file."""
+    idx = data.rfind(b"\x1b")
+    if idx == -1 or idx < len(data) - 64:
+        return data, b""
+    tail = data[idx:]
+    if _ANSI_RE.fullmatch(tail):
+        return data, b""
+    return data[:idx], tail
+
+
 def setup_console_tee(path: str):
     """Mirror stdout + stderr to a file at the DESCRIPTOR level, keeping the terminal.
 
@@ -137,6 +155,10 @@ def setup_console_tee(path: str):
     and native CUDA/NCCL/segfault messages never pass through Python logging at all.
     Spawned workers inherit fds 1/2, so tee'ing the descriptors captures them too.
     Opt-in via logging.log_file; POSIX only (select on pipes).
+
+    The FILE copy is user-readable plain text: ANSI color codes are stripped and
+    rich soft-wrap is enabled so long lines are never wrapped/cropped at the
+    console width (one log line = one file line, grep-friendly).
     """
 
     import sys
@@ -145,6 +167,9 @@ def setup_console_tee(path: str):
     if os.name != "posix":
         logger.warning(f"log_file console tee is POSIX-only; {path} not enabled")
         return
+
+    # One log line = one file line: disable rich's width-based wrap/crop.
+    RICH_CONSOLE.soft_wrap = True
 
     try:
         directory = os.path.dirname(os.path.abspath(path))
@@ -177,6 +202,7 @@ def setup_console_tee(path: str):
         def _tee():
             routes = {r1: out1, r2: out2}
             term_dead = set()
+            carry = {r1: b"", r2: b""}
             while routes:
                 try:
                     ready, _, _ = select.select(list(routes), [], [], 0.2)
@@ -192,11 +218,18 @@ def setup_console_tee(path: str):
                     except OSError:
                         data = b""
                     if not data:
+                        try:
+                            if carry[rr]:
+                                logf.write(_ANSI_RE.sub(b"", carry[rr]))
+                        except Exception:
+                            pass
                         os.close(rr)
                         del routes[rr]
                         continue
                     try:
-                        logf.write(data)
+                        plain, hold = _split_incomplete_escape(carry[rr] + data)
+                        carry[rr] = hold
+                        logf.write(_ANSI_RE.sub(b"", plain))
                     except Exception:
                         pass
                     fd = routes[rr]

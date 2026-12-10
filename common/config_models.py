@@ -1218,6 +1218,85 @@ class EmbeddingsConfig(BaseConfigModel):
     )
 
 
+class RerankConfig(BaseConfigModel):
+    """Options for the native cross-encoder reranker (DeBERTa-v2).
+
+    Runs concurrently with the main generation model and the embedding model.
+    """
+
+    rerank_model_dir: Optional[str] = Field(
+        "models",
+        description=("Directory to look for rerank models (default: models)."),
+    )
+    rerank_model_name: Optional[str] = Field(
+        None,
+        description=(
+            "An initial rerank model to load alongside the main model "
+            "(e.g. mxbai-rerank-xsmall-v1). Serves /rerank and /v1/rerank."
+        ),
+    )
+    rerank_device: Optional[Literal["cpu", "cuda"]] = Field(
+        "cpu",
+        description=(
+            "Device to load the rerank model on (default: cpu).\n"
+            "cpu: CPU/RAM primary (recommended). cuda: all layers on GPU "
+            "(overrides rerank_gpu_layers)."
+        ),
+    )
+    rerank_gpu_layers: Optional[int] = Field(
+        0,
+        description=(
+            "Number of trailing reranker transformer layers to offload to VRAM "
+            "(default: 0 = pure CPU/RAM). The pooler + classifier head follow "
+            "the last layer. The word-embedding table always stays in RAM.\n"
+            "When the main model uses tensor parallelism (MP/SP/native TP), "
+            "offloaded layers are TP-sharded across the same GPUs so no single "
+            "card holds the whole reranker. Non-master GPUs pay a ~300 MiB "
+            "CUDA context in the master process on first use."
+        ),
+    )
+    rerank_int8: Optional[bool] = Field(
+        False,
+        description=(
+            "Load reranker weights as weight-only INT8 (per-output-channel "
+            "scales; default: False). Cuts RAM/VRAM ~4x vs fp32 with a small "
+            "quality cost; compute stays fp32 (CPU) / bf16 (GPU)."
+        ),
+    )
+    rerank_cpu_threads: Optional[int] = Field(
+        0,
+        description=(
+            "Torch intra-op threads for CPU rerank forwards "
+            "(default: 0 = auto, min(16, cores)). Forwards run on a dedicated "
+            "worker thread so generation is never blocked by the event loop."
+        ),
+    )
+    rerank_max_seq_len: Optional[int] = Field(
+        512,
+        description=(
+            "Max tokens per query+document pair (default: 512, the model's "
+            "trained length). Longer pairs are truncated. Attention memory "
+            "grows quadratic in this value on the CPU path."
+        ),
+    )
+    rerank_max_concurrent: Optional[int] = Field(
+        0,
+        description=(
+            "Max rerank requests running at the same time server-wide "
+            "(default: 0 = unlimited). Requests over the cap are rejected "
+            "immediately with 429 + Retry-After."
+        ),
+    )
+    rerank_max_concurrent_per_key: Optional[int] = Field(
+        0,
+        description=(
+            "Max rerank requests running at the same time per API key "
+            "(default: 0 = unlimited). Auth-disabled traffic shares one "
+            "anonymous bucket. Requests over the cap get 429 + Retry-After."
+        ),
+    )
+
+
 class MemoryConfig(BaseConfigModel):
     """Options for development and experimentation"""
 
@@ -1353,6 +1432,9 @@ class TabbyConfigModel(BaseModel):
     )
     embeddings: Optional[EmbeddingsConfig] = Field(
         default_factory=EmbeddingsConfig.model_construct,
+    )
+    rerank: Optional[RerankConfig] = Field(
+        default_factory=RerankConfig.model_construct,
     )
     sampling: Optional[SamplingConfig] = Field(
         default_factory=SamplingConfig.model_construct,

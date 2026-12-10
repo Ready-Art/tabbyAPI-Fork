@@ -76,8 +76,10 @@ logging:
   # Mirror ALL console output (stdout + stderr) to this file while keeping the
   # terminal output. Unlike the logs/ loguru sink, this also captures spawned TP
   # worker tracebacks ([rankN] worker error), print() output and native CUDA/NCCL
-  # crash messages, because workers inherit the tee'd descriptors. Appends, no
-  # rotation (default: None = off). Example: logs/server.log
+  # crash messages, because workers inherit the tee'd descriptors. The file copy
+  # is plain readable text: ANSI colors stripped, no console-width line wrapping
+  # (one log line = one file line). Appends, no rotation (default: None = off).
+  # Example: logs/server.log
   log_file:
 
   # Log uvicorn's per-request HTTP access lines (default: False).
@@ -781,6 +783,55 @@ embeddings:
   # (default: 0 = unlimited). Auth-disabled traffic shares one anonymous
   # bucket. Over-cap requests get 429 + Retry-After.
   embeddings_max_concurrent_per_key: 0
+
+# Options for the native cross-encoder reranker (DeBERTa-v2).
+# Runs concurrently with the main generation model and the embedding model.
+# Serves /rerank and /v1/rerank (Jina/Cohere/infinity-compatible).
+rerank:
+  # Directory to look for rerank models (default: models).
+  rerank_model_dir: models
+
+  # An initial rerank model to load alongside the main model.
+  # Example: mxbai-rerank-xsmall-v1 (mixedbread-ai/mxbai-rerank-xsmall-v1
+  # downloaded into models/; 70.8M params, ~280 MB RAM fp32 / ~75 MB INT8).
+  rerank_model_name:
+
+  # Device to load the rerank model on (default: cpu).
+  # Possible values: cpu, cuda.
+  # 'cuda' offloads ALL reranker transformer layers to VRAM
+  # (TP-sharded across the main model's GPUs when it uses tensor parallel).
+  rerank_device: cpu
+
+  # Number of trailing reranker transformer layers to offload to VRAM
+  # (default: 0 = pure CPU/RAM). The pooler + classifier head follow the last
+  # layer; the word-embedding table always stays in RAM. On the MP/TP path
+  # offloaded layers are TP-sharded across the same GPUs (small per-card
+  # footprint; non-master GPUs pay a ~300 MiB CUDA context in the master
+  # process). 12 = all layers for mxbai-rerank-xsmall-v1.
+  rerank_gpu_layers: 0
+
+  # Weight-only INT8 loading (default: false). Cuts RAM/VRAM ~4x vs fp32
+  # with a small quality cost; compute stays fp32 (CPU) / bf16 (GPU).
+  rerank_int8: false
+
+  # Torch intra-op threads for CPU rerank forwards (default: 0 = auto,
+  # min(16, cores)). Forwards run on a dedicated worker thread; generation
+  # is never blocked.
+  rerank_cpu_threads: 0
+
+  # Max tokens per query+document pair (default: 512, the model's trained
+  # length). Longer pairs are truncated. CPU attention memory grows
+  # quadratically.
+  rerank_max_seq_len: 512
+
+  # Max rerank requests running at the same time server-wide
+  # (default: 0 = unlimited). Over-cap requests get 429 + Retry-After.
+  rerank_max_concurrent: 0
+
+  # Max rerank requests running at the same time per API key
+  # (default: 0 = unlimited). Auth-disabled traffic shares one anonymous
+  # bucket. Over-cap requests get 429 + Retry-After.
+  rerank_max_concurrent_per_key: 0
 
 # Options for Sampling
 sampling:

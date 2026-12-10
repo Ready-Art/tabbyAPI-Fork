@@ -1,11 +1,12 @@
-"""Aggregated embedding usage logging (per API-key user).
+"""Aggregated embedding + rerank usage logging (per API-key user).
 
-Embedding traffic can be many requests per second; per-request lines are
-DEBUG-only. Instead, one INFO summary line is logged per interval
+Embedding/rerank traffic can be many requests per second; per-request lines
+are DEBUG-only. Instead, one INFO summary line per kind is logged per interval
 (``logging.log_embedding_summary_interval``, default 60s, 0 = off),
 attributing usage to the authenticated user identifiers:
 
     Embeddings (60s): user=alice 42 reqs, 128 inputs, 18432 tok; user=bob 3 reqs, 9 inputs, 1200 tok
+    Rerank (60s): user=alice 12 reqs, 240 pairs, 96000 tok
 
 Requests with no authenticated user (auth disabled) are counted under
 "(anonymous)".
@@ -18,46 +19,67 @@ from loguru import logger
 
 from common.tabby_config import config
 
-# user label -> [requests, inputs, prompt_tokens]
-_stats: dict[str, list[int]] = {}
-_window_start: float | None = None
+# kind -> {user label -> [requests, units, prompt_tokens]}
+_stats: dict[str, dict[str, list[int]]] = {"embeddings": {}, "rerank": {}}
+_window_start: dict[str, float | None] = {"embeddings": None, "rerank": None}
+
+# console line prefix + unit noun per kind
+_KIND_LABEL = {"embeddings": ("Embeddings", "inputs"), "rerank": ("Rerank", "pairs")}
 
 
 def _interval() -> int:
     return config.logging.log_embedding_summary_interval or 0
 
 
-def record_embedding_request(user: str | None, inputs: int, tokens: int):
-    """Count one successful embedding request (event-loop thread only)."""
-    global _window_start
+def _record(kind: str, user: str | None, units: int, tokens: int):
     if _interval() <= 0:
         return
     label = user or "(anonymous)"
-    entry = _stats.get(label)
+    bucket = _stats[kind]
+    entry = bucket.get(label)
     if entry is None:
-        entry = _stats[label] = [0, 0, 0]
+        entry = bucket[label] = [0, 0, 0]
     entry[0] += 1
-    entry[1] += inputs
+    entry[1] += units
     entry[2] += tokens
-    if _window_start is None:
-        _window_start = time.monotonic()
+    if _window_start[kind] is None:
+        _window_start[kind] = time.monotonic()
+
+
+def record_embedding_request(user: str | None, inputs: int, tokens: int):
+    """Count one successful embedding request (event-loop thread only)."""
+    _record("embeddings", user, inputs, tokens)
+
+
+def record_rerank_request(user: str | None, pairs: int, tokens: int):
+    """Count one successful rerank request (event-loop thread only)."""
+    _record("rerank", user, pairs, tokens)
+
+
+def _flush_kind(kind: str) -> bool:
+    bucket = _stats[kind]
+    if not bucket:
+        _window_start[kind] = None
+        return False
+    elapsed = max(1, round(time.monotonic() - _window_start[kind]))
+    name, unit = _KIND_LABEL[kind]
+    parts = [
+        f"user={user} {reqs} reqs, {units} {unit}, {tokens} tok"
+        for user, (reqs, units, tokens) in sorted(bucket.items())
+    ]
+    logger.info(f"{name} ({elapsed}s): " + "; ".join(parts))
+    bucket.clear()
+    _window_start[kind] = None
+    return True
 
 
 def flush_embedding_stats() -> bool:
-    """Log one summary line for the accumulated window; True if logged."""
-    global _window_start
-    if not _stats:
-        _window_start = None
-        return False
-    elapsed = max(1, round(time.monotonic() - _window_start))
-    parts = [
-        f"user={user} {reqs} reqs, {inputs} inputs, {tokens} tok"
-        for user, (reqs, inputs, tokens) in sorted(_stats.items())
-    ]
-    logger.info(f"Embeddings ({elapsed}s): " + "; ".join(parts))
-    _stats.clear()
-    _window_start = None
-    return True
+    """Log one summary line per kind with activity; True if anything logged."""
+    flushed = False
+    for kind in _stats:
+        if _flush_kind(kind):
+            flushed = True
+    return flushed
 
 
 async def _flush_loop():

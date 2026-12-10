@@ -99,6 +99,9 @@ async def signal_handler_async():
 
         if model.embeddings_container:
             await model.unload_embedding_model()
+
+        if model.rerank_container:
+            await model.unload_rerank_model()
     except Exception as e:
         xlogger.warning(f"Shutdown unload error: {e}")
 

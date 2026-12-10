@@ -9,6 +9,9 @@ class KeyAddRequest(BaseModel):
     allow_embeddings: bool = Field(
         default=False, description="Allow this key to use /v1/embeddings"
     )
+    allow_rerank: bool = Field(
+        default=False, description="Allow this key to use /rerank and /v1/rerank"
+    )
 
 
 class KeyRemoveRequest(BaseModel):
@@ -25,11 +28,17 @@ class KeyEmbeddingsRequest(BaseModel):
     allowed: bool = True
 
 
+class KeyRerankRequest(BaseModel):
+    key: str
+    allowed: bool = True
+
+
 class KeyInfo(BaseModel):
     key: str
     user: str
     banned: bool
     allow_embeddings: bool = False
+    allow_rerank: bool = False
 
 
 class KeyListResponse(BaseModel):
