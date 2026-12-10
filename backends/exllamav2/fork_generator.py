@@ -1604,7 +1604,7 @@ class ExLlamaV2ForkGeneratorAsync:
             ram_on = False
             disk_on = False
         self.offload_enabled = (
-            (ram_on or disk_on)
+            (ram_on or disk_on or v2_on)
             and self.mp
             and mtp_drafter is not None
             and not getattr(mtp_drafter, "is_dflash", False)
