@@ -265,7 +265,7 @@ async def stream_generate_completion(
     return_usage = data.stream_options and data.stream_options.include_usage
 
     try:
-        xlogger.info(
+        xlogger.debug(
             f"Received completion streaming request {request.state.id}",
             {
                 "prompts": prompts,
@@ -340,7 +340,7 @@ async def stream_generate_completion(
 
             # Check if all tasks are completed
             if all(task.done() for task in gen_tasks) and gen_queue.empty():
-                xlogger.info(f"Finished completion streaming request {request.state.id}")
+                xlogger.debug(f"Finished completion streaming request {request.state.id}")
                 yield "[DONE]"
                 break
 
@@ -385,7 +385,7 @@ async def generate_completion(
         prompts = [prompts]
 
     try:
-        xlogger.info(
+        xlogger.debug(
             f"Received completion request {request.state.id}",
             {
                 "prompts": prompts,
@@ -427,7 +427,7 @@ async def generate_completion(
             generations.append(r)
         response = _compose_response(request.state.id, generations, model_path.name, return_usage)
 
-        xlogger.info(f"Finished completion request {request.state.id}", {"response": response})
+        xlogger.debug(f"Finished completion request {request.state.id}", {"response": response})
         return response
 
     except CancelledError:

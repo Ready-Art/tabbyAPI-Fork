@@ -38,7 +38,7 @@ def float_list_to_base64(float_array: np.ndarray) -> str:
 async def get_embeddings(data: EmbeddingsRequest, request: Request) -> dict:
     model_path = model.embeddings_container.model_dir
 
-    xlogger.info(f"Received embeddings request {request.state.id}")
+    xlogger.debug(f"Received embeddings request {request.state.id}")
 
     if not isinstance(data.input, list):
         data.input = [data.input]
@@ -81,6 +81,13 @@ async def get_embeddings(data: EmbeddingsRequest, request: Request) -> dict:
         usage=UsageInfo(prompt_tokens=usage, total_tokens=usage),
     )
 
-    xlogger.info(f"Finished embeddings request {request.state.id}")
+    # Aggregated per-user usage summary (one INFO line per interval) instead
+    # of per-request spam. The user identifier comes from the API key.
+    from common.auth import current_user_id
+    from common.embedding_stats import record_embedding_request
+
+    record_embedding_request(current_user_id.get(), len(data.input), usage or 0)
+
+    xlogger.debug(f"Finished embeddings request {request.state.id}")
 
     return response

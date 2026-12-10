@@ -154,6 +154,26 @@ class LoggingConfig(BaseConfigModel):
             "rotation (default: None = off). Example: logs/server.log"
         ),
     )
+    log_http_access: Optional[bool] = Field(
+        False,
+        description=(
+            "Log uvicorn's per-request HTTP access lines (default: False).\n"
+            'Example: 10.0.0.50:0 - "POST /v1/embeddings HTTP/1.1" 200.\n'
+            "Off by default to keep the console quiet under high request rates;\n"
+            "generation requests are still summarized by log_request_summary and\n"
+            "embedding usage by log_embedding_summary_interval."
+        ),
+    )
+    log_embedding_summary_interval: Optional[int] = Field(
+        60,
+        description=(
+            "Seconds between aggregated embedding usage summary lines (default: 60,\n"
+            "0 = off). One INFO line per window attributes usage to the API-key user\n"
+            "identifiers instead of logging every embedding request. Example:\n"
+            "Embeddings (60s): user=alice 42 reqs, 128 inputs, 18432 tok.\n"
+            "Per-request embedding lines are always available at TABBY_LOG_LEVEL=DEBUG."
+        ),
+    )
 
 
 class ModelConfig(BaseConfigModel):

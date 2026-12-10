@@ -80,6 +80,18 @@ logging:
   # rotation (default: None = off). Example: logs/server.log
   log_file:
 
+  # Log uvicorn's per-request HTTP access lines (default: False).
+  # Example: 10.0.0.50:0 - "POST /v1/embeddings HTTP/1.1" 200.
+  # Off by default to keep the console quiet under high request rates.
+  log_http_access: false
+
+  # Seconds between aggregated embedding usage summary lines (default: 60, 0 = off).
+  # One INFO line per window attributes usage to the API-key user identifiers
+  # instead of logging every embedding request. Example:
+  # Embeddings (60s): user=alice 42 reqs, 128 inputs, 18432 tok.
+  # Per-request embedding lines are always available at TABBY_LOG_LEVEL=DEBUG.
+  log_embedding_summary_interval: 60
+
 # Options for model overrides and loading
 # Please read the comments to understand how arguments are handled
 # between initial and API loads

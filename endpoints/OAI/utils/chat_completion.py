@@ -373,7 +373,7 @@ def _parse_tool_calls(
     dumped = [p.model_dump(mode="json") for p in parsed]
 
     if len(parsed):
-        xlogger.info(
+        xlogger.debug(
             f"Parsed {len(parsed)} tool calls in chat completion request {request_id}",
             {"tool_format": tool_format, "parsed": parsed, "dumped": dumped},
             details=f"(format={tool_format})",
@@ -586,7 +586,7 @@ async def stream_generate_chat_completion(
     return_usage = data.stream_options and data.stream_options.include_usage
 
     try:
-        xlogger.info(
+        xlogger.debug(
             f"Received chat completion streaming request {request.state.id}",
             {
                 "prompt": prompt,
@@ -660,7 +660,7 @@ async def stream_generate_chat_completion(
 
             # Check if all tasks are completed
             if all(task.done() for task in gen_tasks) and gen_queue.empty():
-                xlogger.info(f"Finished chat completion streaming request {request.state.id}")
+                xlogger.debug(f"Finished chat completion streaming request {request.state.id}")
                 yield "[DONE]"
                 break
 
@@ -701,7 +701,7 @@ async def generate_chat_completion(
     return_usage = data.stream_options and data.stream_options.include_usage
 
     try:
-        xlogger.info(
+        xlogger.debug(
             f"Received chat completion request {request.state.id}",
             {
                 "prompt": prompt,
@@ -743,7 +743,7 @@ async def generate_chat_completion(
             generations.append(r)
         response = _compose_response(request.state.id, generations, model_path.name, return_usage)
 
-        xlogger.info(f"Finished chat completion request {request.state.id}", {"response": response})
+        xlogger.debug(f"Finished chat completion request {request.state.id}", {"response": response})
         return response
 
     except CancelledError:

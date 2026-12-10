@@ -110,9 +110,16 @@ async def start_api(host: str, port: int):
         host=host,
         port=port,
         log_config=UVICORN_LOG_CONFIG,
+        access_log=config.logging.log_http_access,
         loop=loop,
     )
     server = uvicorn.Server(uvicorn_config)
+
+    # Aggregated per-user embedding usage summaries (one line per interval
+    # instead of per-request spam). Reads the interval live from config.
+    from common.embedding_stats import start_embedding_stats_flusher
+
+    embedding_stats_task = start_embedding_stats_flusher()
 
     # uvicorn's capture_signals replaces SIGINT/SIGTERM with its own handlers, which
     # wait for open connections to close -- a streaming generation keeps one open
@@ -132,3 +139,10 @@ async def start_api(host: str, port: int):
             from common.beavernet import stop_beavernet
 
             await stop_beavernet(beavernet_task)
+
+        # Don't lose the last partial embedding-usage window at shutdown.
+        from common.embedding_stats import flush_embedding_stats
+
+        flush_embedding_stats()
+        embedding_stats_task.cancel()
+        await asyncio.gather(embedding_stats_task, return_exceptions=True)

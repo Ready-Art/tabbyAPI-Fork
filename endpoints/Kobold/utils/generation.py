@@ -61,7 +61,7 @@ async def _stream_collector(data: GenerateRequest, request: Request):
     generation_cache[data.genkey] = {"abort": abort_event, "text": ""}
 
     try:
-        logger.info(f"Received Kobold generation request {data.genkey}")
+        logger.debug(f"Received Kobold generation request {data.genkey}")
 
         generator = model.container.stream_generate(
             request_id=data.genkey,
@@ -84,7 +84,7 @@ async def _stream_collector(data: GenerateRequest, request: Request):
                 yield text
 
             if "finish_reason" in generation:
-                logger.info(f"Finished streaming Kobold request {data.genkey}")
+                logger.debug(f"Finished streaming Kobold request {data.genkey}")
                 break
     except CancelledError:
         # If the request disconnects, break out
