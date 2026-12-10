@@ -439,6 +439,12 @@ function renderInfo(d) {
     aux.rerank.loaded ? `${aux.rerank.model} — sharpen search results. Per-key access: ask an admin.` : "Not loaded on this server.", !aux.rerank.loaded));
   fg.appendChild(featureCard("🖼️", "Vision (images)",
     aux.vision.loaded ? "Send images in chat. Per-key access: ask an admin." : "Not loaded on this server.", !aux.vision.loaded));
+  const ttsOn = !!(aux.tts && aux.tts.loaded);
+  const comfyOn = !!(aux.comfyui && aux.comfyui.loaded);
+  fg.appendChild(featureCard("🗣️", "Text-to-speech",
+    ttsOn ? `Natural speech at /v1/audio/speech — default voice “${aux.tts.default_voice}”, more via /v1/audio/voices. Per-key access: ask an admin.` : "Not available on this server.", !ttsOn));
+  fg.appendChild(featureCard("🎨", "Image generation (ComfyUI)",
+    comfyOn ? "Run ComfyUI workflows via /v1/comfyui — prompts and images stay private to your key. Per-key access: ask an admin." : "Not available on this server.", !comfyOn));
   fg.appendChild(featureCard("🧩", "Structured output",
     "JSON schema, regex or grammar constraints — reliable machine-readable replies."));
   if (a.tool_format) fg.appendChild(featureCard("🛠️", "Tool calling", `Function/tool use with the ${a.tool_format} format.`));
@@ -511,6 +517,8 @@ function renderInfo(d) {
   kvRow(ak, "Chat completions", badge(a.chat_completions, "/v1/chat/completions", "disabled"));
   kvRow(ak, "Text completions", a.text_completions ? badge(true, "/v1/completions", "") : badge(false, "", "disabled — chat only"));
   if (a.kobold) kvRow(ak, "Kobold API", badge(true, "enabled", ""));
+  if (a.tts) kvRow(ak, "Text-to-speech", badge(true, "/v1/audio/speech · /v1/audio/voices", ""));
+  if (a.comfyui) kvRow(ak, "ComfyUI", badge(true, "/v1/comfyui/* (workflow API + websocket)", ""));
   kvRow(ak, "Structured output", a.structured_output.join(", "));
   if (a.tool_format) kvRow(ak, "Tool calling", a.tool_format + " format");
   kvRow(ak, "Logprobs", a.logprobs);
@@ -532,18 +540,28 @@ function renderInfo(d) {
 
   const ax = $("aux-models");
   ax.textContent = "";
-  for (const [key, label] of [["embeddings", "Embeddings"], ["rerank", "Rerank"], ["vision", "Vision tower"]]) {
+  for (const [key, label] of [["embeddings", "Embeddings"], ["rerank", "Rerank"], ["vision", "Vision tower"], ["tts", "Text-to-speech"], ["comfyui", "ComfyUI"]]) {
     const a2 = d.aux_models[key];
+    if (!a2) continue;
+    const isProxy = key === "tts" || key === "comfyui";
     const card = el("div", "card");
     card.style.marginBottom = "10px";
     const head = el("h3");
     head.style.marginTop = "0";
     head.textContent = label + " ";
-    head.appendChild(badge(a2.loaded, "loaded", "not loaded"));
+    head.appendChild(isProxy ? badge(a2.loaded, "enabled", "disabled") : badge(a2.loaded, "loaded", "not loaded"));
     card.appendChild(head);
     const kv = el("div", "kv");
-    if (a2.loaded && a2.model) kvRow(kv, "Model", a2.model);
+    if (a2.loaded && a2.model) kvRow(kv, isProxy ? "Service" : "Model", a2.model);
     kvRow(kv, "Endpoint(s)", a2.endpoints.join(", "));
+    if (key === "tts" && a2.loaded) {
+      kvRow(kv, "Default voice", a2.default_voice);
+      kvRow(kv, "Default model", a2.default_model);
+      if (a2.voices && a2.voices.length) kvRow(kv, "Voices", a2.voices.join(", "));
+    }
+    if (key === "comfyui" && a2.loaded) {
+      kvRow(kv, "Isolation", "Each key sees only its own prompts, queue items and output images.");
+    }
     const lim = Object.entries(a2.limits || {})
       .filter(([, v]) => v !== null && v !== undefined && v !== 0)
       .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`);

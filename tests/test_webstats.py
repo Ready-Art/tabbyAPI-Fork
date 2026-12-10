@@ -158,5 +158,92 @@ class TestWebstats(unittest.TestCase):
             config.network.disable_text_completion = self._old_text
 
 
+class TestProxyWebInfo(unittest.TestCase):
+    """Landing-page info for the TTS/ComfyUI service proxies: enabled flags,
+    endpoint lists, voice defaults — and NEVER the internal upstream URLs."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._old_cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        self._old_tts = config.proxy.tts
+        self._old_comfyui = config.proxy.comfyui
+        self._old_web_enable = config.web.enable
+        self._old_keys = None
+        import common.model as model_mod
+        self._model_mod = model_mod
+        self._old_container = model_mod.container
+        model_mod.container = None
+
+    def tearDown(self):
+        config.proxy.tts = self._old_tts
+        config.proxy.comfyui = self._old_comfyui
+        config.web.enable = self._old_web_enable
+        self._model_mod.container = self._old_container
+        os.chdir(self._old_cwd)
+        self.tmp.cleanup()
+
+    def test_disabled_proxies(self):
+        from common.config_models import TtsProxyConfig, ComfyuiProxyConfig
+        config.proxy.tts = TtsProxyConfig(enable=False)
+        config.proxy.comfyui = ComfyuiProxyConfig(enable=False)
+        info = ws.static_info()
+        self.assertFalse(info["api"]["tts"])
+        self.assertFalse(info["api"]["comfyui"])
+        self.assertFalse(info["aux_models"]["tts"]["loaded"])
+        self.assertFalse(info["aux_models"]["comfyui"]["loaded"])
+
+    def test_enabled_proxies_advertise_endpoints(self):
+        from common.config_models import TtsProxyConfig, ComfyuiProxyConfig
+        config.proxy.tts = TtsProxyConfig(enable=True, base_url="http://10.9.8.7:1234")
+        config.proxy.comfyui = ComfyuiProxyConfig(enable=True, base_url="http://10.9.8.7:5678")
+        info = ws.static_info()
+        self.assertTrue(info["api"]["tts"])
+        self.assertTrue(info["api"]["comfyui"])
+        tts = info["aux_models"]["tts"]
+        self.assertTrue(tts["loaded"])
+        self.assertIn("/v1/audio/speech", tts["endpoints"])
+        self.assertIn("/v1/audio/voices", tts["endpoints"])
+        self.assertEqual(tts["default_voice"], "sohee")
+        self.assertEqual(tts["default_model"], "tts-1")
+        self.assertIn("sohee", tts["voices"])
+        comfy = info["aux_models"]["comfyui"]
+        self.assertTrue(comfy["loaded"])
+        self.assertIn("/v1/comfyui/prompt", comfy["endpoints"])
+        self.assertIn("/v1/comfyui/ws", comfy["endpoints"])
+
+    def test_upstream_urls_never_leak(self):
+        import json
+        from common.config_models import TtsProxyConfig, ComfyuiProxyConfig
+        config.proxy.tts = TtsProxyConfig(enable=True, base_url="http://10.9.8.7:1234")
+        config.proxy.comfyui = ComfyuiProxyConfig(enable=True, base_url="http://10.9.8.7:5678")
+        blob = json.dumps(ws.static_info())
+        self.assertNotIn("10.9.8.7", blob)
+        self.assertNotIn("base_url", blob)
+        self.assertNotIn("http://", blob)
+
+    def test_admin_usage_includes_proxy_flags(self):
+        import asyncio
+        import common.auth as auth
+        from common.auth import AuthKeys, UserKey
+        from endpoints.web.router import admin_usage
+
+        old_keys, old_disable = auth.AUTH_KEYS, auth.DISABLE_AUTH
+        auth.DISABLE_AUTH = False
+        auth.AUTH_KEYS = AuthKeys(
+            api_key="legacy-api", admin_key="legacy-admin",
+            user_keys=[UserKey(key="uk1", user="alice", allow_tts=True, allow_comfyui=False)],
+        )
+        config.web.enable = True
+        try:
+            data = asyncio.run(admin_usage())
+            row = data["keys"][0]
+            self.assertTrue(row["allow_tts"])
+            self.assertFalse(row["allow_comfyui"])
+            self.assertIn("allow_embeddings", row)
+        finally:
+            auth.AUTH_KEYS, auth.DISABLE_AUTH = old_keys, old_disable
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

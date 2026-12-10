@@ -264,6 +264,8 @@ async def admin_usage():
             "allow_embeddings": uk.allow_embeddings,
             "allow_rerank": uk.allow_rerank,
             "allow_vision": uk.allow_vision,
+            "allow_tts": uk.allow_tts,
+            "allow_comfyui": uk.allow_comfyui,
             "ip": uk.ip,
             "limits": key_limits.limits_for_key(uk.key),
             "window_usage": key_limits.usage_snapshot(uk.key),

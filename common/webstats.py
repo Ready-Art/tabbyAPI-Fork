@@ -388,6 +388,7 @@ def _aux_models():
         return {"loaded": loaded, "model": name, "endpoints": endpoints, "limits": limits}
 
     em, rr, vi = config.embeddings, config.rerank, config.vision
+    tts, comfy = config.proxy.tts, config.proxy.comfyui
     return {
         "embeddings": info(
             model.embeddings_container, ["/v1/embeddings"],
@@ -414,6 +415,26 @@ def _aux_models():
                 "rate_window_s": vi.vision_rate_window,
             },
         ),
+        # Service proxies (config-gated, no local container). The internal
+        # upstream URLs are NEVER included here — public page info only.
+        "tts": {
+            "loaded": bool(tts.enable),
+            "model": "faster-qwen3-tts" if tts.enable else None,
+            "endpoints": ["/v1/audio/speech", "/v1/audio/voices"],
+            "limits": {"max_input_chars": tts.max_input_chars},
+            "default_voice": tts.default_voice,
+            "default_model": tts.default_model,
+            "voices": list(tts.voices or []),
+        },
+        "comfyui": {
+            "loaded": bool(comfy.enable),
+            "model": "ComfyUI" if comfy.enable else None,
+            "endpoints": [
+                "/v1/comfyui/prompt", "/v1/comfyui/history", "/v1/comfyui/view",
+                "/v1/comfyui/queue", "/v1/comfyui/upload/image", "/v1/comfyui/ws",
+            ],
+            "limits": {},
+        },
     }
 
 
@@ -444,6 +465,8 @@ def _api_features():
         "chat_completions": oai,
         "text_completions": oai and not bool(config.network.disable_text_completion),
         "kobold": "kobold" in servers,
+        "tts": bool(config.proxy.tts.enable),
+        "comfyui": bool(config.proxy.comfyui.enable),
         "samplers": _SAMPLER_GROUPS,
         "sampler_override_preset": sampling_mod.overrides_container.selected_preset,
         "structured_output": ["json_schema", "regex_pattern", "grammar_string (KBNF)"],
