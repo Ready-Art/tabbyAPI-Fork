@@ -3876,7 +3876,8 @@ class ExLlamaV2ForkGeneratorAsync:
                          seq_ids=st.seq_ids, ban_tokens=ban,
                          full_states=torch.cat(_full_states, dim=1) if _full_states else None,
                          prefill_start=_prefill_p0,
-                         filters=job.filters or None)
+                         filters=job.filters or None,
+                         top_k=job.return_top_tokens or 0)
         slot.active = True
 
     def _batched_prefill(self, plans, slots, driver):
@@ -3989,23 +3990,40 @@ class ExLlamaV2ForkGeneratorAsync:
         filter_map = {
             i: (slots[i].job.filters or None) for i in active
         }
-        toks = driver.step_batch(active, settings_map, self.tokenizer,
-                                 seq_ids_map, ban_map, filter_map)
+        # Logprobs requests only: per-row top-k reporting from the accept walk
+        # (the distribution each emitted token was decided from). Rows without
+        # logprobs keep the exact legacy path -- no extra compute.
+        top_k_map = {
+            i: slots[i].job.return_top_tokens for i in active
+            if getattr(slots[i].job, "return_top_tokens", 0)
+        }
+        res = driver.step_batch(active, settings_map, self.tokenizer,
+                                seq_ids_map, ban_map, filter_map,
+                                top_k_map=top_k_map or None)
+        if top_k_map:
+            toks, tops = res
+        else:
+            toks, tops = res, None
         # Bursts (m_acc+1 tokens per refreshed row): consume in order; a stop/max
         # finish mid-burst deactivates the slot and discards the tail (the same
         # truncation the old one-token loop applied at round boundaries).
         emitted = 0
         for i in active:
-            for tok in toks.get(i, ()):
+            burst = toks.get(i, ())
+            tlist = tops.get(i) if tops is not None else None
+            for j, tok in enumerate(burst):
                 if not slots[i].active:
                     break
-                self._consume_token(slots, i, driver, tok)
+                top = tlist[j] if tlist is not None and j < len(tlist) else None
+                self._consume_token(slots, i, driver, tok, top=top)
                 emitted += 1
         return emitted
 
-    def _consume_token(self, slots, r, driver, tok):
+    def _consume_token(self, slots, r, driver, tok, top=None):
         """One emitted token for slot r -- the sequential MTP token loop body, scoped
-        to the job's own state (stop conditions, text matching, streaming chunks)."""
+        to the job's own state (stop conditions, text matching, streaming chunks).
+        top: optional ((1,1,k) ids, (1,1,k) probs, selected prob) from the driver's
+        accept walk for logprobs requests (None = no reporting / forced token)."""
         slot = slots[r]
         job = slot.job
         st = slot.state
@@ -4032,13 +4050,19 @@ class ExLlamaV2ForkGeneratorAsync:
                     return
                 if not hold and emit_text:
                     st.emitted += emit_text
-                    self._put(job, {
+                    chunk = {
                         "stage": "streaming",
                         "identifier": job.identifier,
                         "text": emit_text,
                         "token_ids": torch.tensor([[tok]], dtype=torch.long),
                         "eos": False,
-                    })
+                    }
+                    if top is not None:
+                        tt, tp, sel = top
+                        chunk["top_k_tokens"] = tt
+                        chunk["top_k_probs"] = tp
+                        chunk["token_probs"] = torch.tensor([[sel]], dtype=torch.float)
+                    self._put(job, chunk)
 
         if st.new_tokens >= job.max_new_tokens:
             flush = st.pending_text(self.tokenizer)

@@ -64,6 +64,7 @@ from common.templating import PromptTemplate, find_prompt_template
 from common.transformers_utils import HFModel
 from common.utils import calculate_rope_alpha, coalesce, unwrap
 from endpoints.core.types.model import ModelCard, ModelCardParameters
+from endpoints.OAI.types.chat_completion import ChatCompletionLogprob, ChatCompletionLogprobLeaf
 from endpoints.OAI.utils.tools import is_supported_format
 
 # Off-loop grammar build timeout (BUG 123). Generous for real tool-calling
@@ -2336,6 +2337,43 @@ class ExllamaV2Container(BaseModelContainer):
             generation["token_probs"] = {
                 token: logprobs[token] for token in list(logprobs.keys())[:1]
             }
+
+        # OAI-format content: the chat/completion endpoints consume this field
+        # (same translation as the exllamav3 backend). The selected token's own
+        # prob comes from the generator when reported (it need not be top-1);
+        # tokens with no reported distribution (e.g. budget-forced) are skipped.
+        token_ids = result.get("token_ids")
+        if token_ids is None or token_ids.numel() == 0:
+            return
+        sel_probs = result.get("token_probs")      # (1, n) tensor or None
+        id_to_piece = self.tokenizer.get_id_to_piece_list(True)
+        content = []
+        for i in range(token_ids.shape[-1]):
+            tid = int(token_ids[0, i].item())
+            if sel_probs is not None and sel_probs.numel() > i:
+                lp = float(sel_probs[0, i].log().item())
+            elif top_tokens.numel() > 0 and top_probs.shape[1] > i:
+                lp = float(top_probs[0, i, 0].log().item())
+            else:
+                continue
+            c = ChatCompletionLogprob(
+                token=self.tokenizer.extended_id_to_piece.get(tid, id_to_piece[tid]),
+                token_id=tid,
+                logprob=-1000.0 if lp == float("-inf") else lp,
+            )
+            if top_tokens.numel() > 0 and top_probs.shape[1] > i:
+                c.top_logprobs = [
+                    ChatCompletionLogprobLeaf(
+                        token=self.tokenizer.extended_id_to_piece.get(t, id_to_piece[t]),
+                        token_id=t,
+                        logprob=-1000.0 if p == float("-inf") else p,
+                    )
+                    for t, p in zip(top_tokens[0, i].tolist(),
+                                    top_probs[0, i].log().tolist())
+                ]
+            content.append(c)
+        if content:
+            generation["logprobs_content"] = content
 
     # Creates and returns a finish chunk
     def handle_finish_chunk(self, result: dict, request_id: str, full_text: str):
