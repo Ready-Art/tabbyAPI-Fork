@@ -47,7 +47,11 @@
 > **Request source + kind logging.** Every generation request logs one line saying where it came from (`BeaverNET` via the built-in agent, or `direct(<client address>)`) and whether it is tool usage, reasoning usage or regular chat — e.g. `Request 3f9a2c1d: BeaverNET POST /v1/chat/completions model=my-model kind=chat+tools+reasoning stream=yes`. On by default (`logging.log_request_summary`). Text completions can be fully disabled with `network.disable_text_completion: true` (404 on `/v1/completions`; the BeaverNet agent drops the path too). [Server options.](docs/02.-Server-options.md)
 
 > [!NOTE]
-> 
+>
+> **Built-in public web page + key registration.** A landing page at `/` (default ON) shows the loaded model, live statistics/graphs (CPU, GPUs, combined generation/prefill tok/s, slot activity, queue wait, KV-cache and RAM/disk prompt-cache fill), serving policies and plain-language feature info. Visitors can request an API key (proof-of-work anti-bot + honeypot + rate caps); keys are **manually approved** in the admin console at `/admin` and are text-only until an admin grants embeddings/rerank/vision access. Per-key abuse limits (max tokens, prompt size, uncached-input token budgets, request rates) are editable per key; unused keys auto-expire; registrant IPs are stored immutably. Owner customization (title, tagline, Discord link, accent color, announcement) lives under `web:` in config.yml. Works via domain, direct IP or reverse proxy. [Web + limits options.](docs/02.-Server-options.md#web-page-options)
+
+> [!NOTE]
+>
 > Want to run GGUF models? Take a look at [YALS](https://github.com/theroyallab/YALS), TabbyAPI's sister project.
 
 A FastAPI based application that allows for generating text using an LLM (large language model) using the [Exllamav2](https://github.com/turboderp-org/exllamav2) and [Exllamav3](https://github.com/turboderp-org/exllamav3) backends.

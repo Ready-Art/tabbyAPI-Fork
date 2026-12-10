@@ -1097,6 +1097,24 @@ class SamplingConfig(BaseConfigModel):
             "Remove it if not necessary."
         ),
     )
+    ban_regex: Optional[List[str]] = Field(
+        default_factory=list,
+        description=(
+            "Regex patterns hard-banned from the GENERATED text (default: [] = off).\n"
+            "Proactive logit masking: tokens that would complete a banned pattern are\n"
+            "masked before sampling -- no backtracking/regeneration, and it works with\n"
+            "tensor parallel + MTP speculative decoding + multi-batch. Patterns are\n"
+            "case-insensitive (IGNORECASE | MULTILINE | DOTALL); typographic apostrophes\n"
+            "are folded to '. Enforcement window: the last 512 characters of generated\n"
+            "text (patterns with unbounded repetition can only match within it).\n"
+            "Per-request override: send \"ban_regex\" in the request body (string or list).\n"
+            "A sampler override preset's ban_regex takes precedence over this list.\n"
+            "Requires the 'regex' Python module. Example (antislop \"not X but Y\" list):\n"
+            "ban_regex:\n"
+            '  - "\\\\bnot\\\\s+(?:just|only|merely)?\\\\s*(?:(?!but\\\\b|[.?!]).){1,50}?'
+            '[,;:—–-]?\\\\s*but\\\\s+(?:also\\\\s+)?"'
+        ),
+    )
 
 
 class LoraInstanceModel(BaseConfigModel):
@@ -1513,6 +1531,206 @@ class BeavernetConfig(BaseConfigModel):
     )
 
 
+class WebConfig(BaseConfigModel):
+    """Options for the built-in landing page, live statistics and API-key registration"""
+
+    enable: Optional[bool] = Field(
+        True,
+        description=(
+            "Serve the built-in landing page at / (default: True).\n"
+            "Shows the loaded model, live server statistics/graphs, slot activity,\n"
+            "queue status, cache usage and the API-key registration form. Works via\n"
+            "domain name and direct IP alike (all URLs are relative). The admin\n"
+            "console lives at /admin (admin key required). Set false to disable the\n"
+            "page and the /v1/web/* endpoints entirely."
+        ),
+    )
+    title: Optional[str] = Field(
+        "TabbyAPI",
+        description="Landing page title shown in the header and browser tab (default: TabbyAPI).",
+    )
+    tagline: Optional[str] = Field(
+        "",
+        description="Short tagline under the title (default: empty). Example: 'Community LLM inference'.",
+    )
+    announcement: Optional[str] = Field(
+        "",
+        description=(
+            "Optional announcement banner on the landing page (default: empty = hidden).\n"
+            "Plain text only; rendered as text, never HTML."
+        ),
+    )
+    discord_url: Optional[str] = Field(
+        "",
+        description=(
+            "Discord invite URL shown on the registration card (default: empty = hidden).\n"
+            "Visitors are told to join the Discord for access. Must be an https:// URL."
+        ),
+    )
+    accent_color: Optional[str] = Field(
+        "#e8a33d",
+        description="Accent color for the page theme, hex #rrggbb (default: #e8a33d).",
+    )
+    footer: Optional[str] = Field(
+        "",
+        description="Optional footer text on the landing page (default: empty). Plain text.",
+    )
+    show_stats: Optional[bool] = Field(
+        True,
+        description=(
+            "Show the live statistics/graphs section on the landing page (default: True).\n"
+            "When false, /v1/web/stats answers 404 and the page hides all graphs."
+        ),
+    )
+    registration_enable: Optional[bool] = Field(
+        True,
+        description=(
+            "Enable the API-key registration form (default: True).\n"
+            "Registrations ALWAYS require manual admin approval at /admin; approved\n"
+            "keys are text-only (vision/rerank/embeddings access must be granted per\n"
+            "key by an admin). Anti-bot: proof-of-work challenge + honeypot + minimum\n"
+            "fill time + per-IP and global caps."
+        ),
+    )
+    pow_bits: Optional[int] = Field(
+        18,
+        ge=8,
+        le=26,
+        description=(
+            "Proof-of-work difficulty for registration, in leading zero bits of\n"
+            "sha256(seed:nonce) (default: 18 ≈ a fraction of a second in a browser).\n"
+            "Raise to slow bots further; 26 is the maximum."
+        ),
+    )
+    max_pending_registrations: Optional[int] = Field(
+        25,
+        ge=1,
+        description=(
+            "Global cap on pending (unreviewed) registrations (default: 25).\n"
+            "New submissions are rejected with 429 while the cap is reached."
+        ),
+    )
+    registrations_per_ip_per_day: Optional[int] = Field(
+        3,
+        ge=1,
+        description="Maximum registration submissions per IP per 24 h (default: 3).",
+    )
+    min_fill_ms: Optional[int] = Field(
+        3000,
+        ge=0,
+        description=(
+            "Minimum time between loading the registration form and submitting it,\n"
+            "in milliseconds (default: 3000). Faster submissions are rejected as bots."
+        ),
+    )
+    unused_key_days: Optional[int] = Field(
+        14,
+        ge=0,
+        description=(
+            "Automatically remove user API keys unused for this many days (default: 14,\n"
+            "0 = disabled). Usage is timestamped per key (key_usage.yml); the legacy\n"
+            "api_key/admin_key are never auto-removed. Keys with no recorded usage get\n"
+            "a full grace period from the first sweep."
+        ),
+    )
+    trust_proxy: Optional[bool] = Field(
+        False,
+        description=(
+            "Trust X-Forwarded-For for client-IP rate limiting (default: False).\n"
+            "ONLY enable behind a trusted reverse proxy that overwrites the header;\n"
+            "otherwise clients can spoof it to evade registration rate limits."
+        ),
+    )
+    regex_descriptions: Optional[List[str]] = Field(
+        default_factory=list,
+        description=(
+            "Optional human-readable descriptions for sampling.ban_regex patterns,\n"
+            "shown on the landing page INSTEAD of the raw regexes (default: empty =\n"
+            "auto-generated short summaries). One string per pattern, in order; a\n"
+            "shorter list falls back to auto summaries for the remaining patterns."
+        ),
+    )
+
+    @field_validator("accent_color")
+    def accent_color_validator(cls, v):
+        if v is None:
+            return v
+        v = v.strip()
+        if len(v) != 7 or v[0] != "#" or any(c not in "0123456789abcdefABCDEF" for c in v[1:]):
+            raise ValueError("accent_color must be a hex color like #e8a33d")
+        return v
+
+    @field_validator("discord_url")
+    def discord_url_validator(cls, v):
+        if v is None or v == "":
+            return v
+        if not v.startswith("https://"):
+            raise ValueError("discord_url must be an https:// URL")
+        return v
+
+
+class KeyLimitsConfig(BaseConfigModel):
+    """Default per-API-key abuse limits (0 = unlimited). Individual user keys can
+    override each value via POST /v1/auth/keys/limits (stored in api_tokens.yml).
+    The legacy api_key/admin_key are always exempt."""
+
+    default_max_tokens: Optional[int] = Field(
+        0,
+        ge=0,
+        description=(
+            "Default cap on generated tokens per request for user keys (default: 0 =\n"
+            "unlimited). Explicit max_tokens above the cap is rejected with 400;\n"
+            "auto-filled lengths are clamped. Per-key override: max_tokens."
+        ),
+    )
+    default_max_prompt_tokens: Optional[int] = Field(
+        0,
+        ge=0,
+        description=(
+            "Default cap on prompt context size (tokens) for user keys (default: 0 =\n"
+            "unlimited, still bounded by the model context). Larger prompts are\n"
+            "rejected with 400. Per-key override: max_prompt_tokens."
+        ),
+    )
+    default_token_budget_per_min: Optional[int] = Field(
+        0,
+        ge=0,
+        description=(
+            "Default budget of UNCACHED input (prompt) tokens per rolling minute for\n"
+            "user keys (default: 0 = unlimited). Cached prompt-cache hits are free.\n"
+            "Charged at request completion; exceeding answers 429 + Retry-After.\n"
+            "Per-key override: token_budget_per_min."
+        ),
+    )
+    default_token_budget_per_hour: Optional[int] = Field(
+        0,
+        ge=0,
+        description=(
+            "Default budget of UNCACHED input tokens per rolling hour for user keys\n"
+            "(default: 0 = unlimited). Per-key override: token_budget_per_hour."
+        ),
+    )
+    default_rate_per_sec: Optional[int] = Field(
+        0,
+        ge=0,
+        description=(
+            "Default request rate cap per second for user keys on generation\n"
+            "endpoints (default: 0 = unlimited). Exceeding answers 429 + Retry-After.\n"
+            "Per-key override: rate_per_sec."
+        ),
+    )
+    default_rate_per_min: Optional[int] = Field(
+        0,
+        ge=0,
+        description="Default request rate cap per minute for user keys (default: 0 = unlimited).",
+    )
+    default_rate_per_hour: Optional[int] = Field(
+        0,
+        ge=0,
+        description="Default request rate cap per hour for user keys (default: 0 = unlimited).",
+    )
+
+
 class TabbyConfigModel(BaseModel):
     """Base model for a TabbyConfig."""
 
@@ -1554,6 +1772,12 @@ class TabbyConfigModel(BaseModel):
     )
     beavernet: Optional[BeavernetConfig] = Field(
         default_factory=BeavernetConfig.model_construct,
+    )
+    web: Optional[WebConfig] = Field(
+        default_factory=WebConfig.model_construct,
+    )
+    limits: Optional[KeyLimitsConfig] = Field(
+        default_factory=KeyLimitsConfig.model_construct,
     )
 
     model_config = ConfigDict(validate_assignment=True, protected_namespaces=())

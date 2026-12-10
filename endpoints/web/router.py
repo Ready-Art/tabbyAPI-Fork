@@ -1,0 +1,281 @@
+"""Built-in landing page, live statistics and API-key registration endpoints.
+
+Public (no auth): page assets, /v1/web/info, /v1/web/stats, registration flow.
+Admin (admin key): registration review, key usage listing. Key management
+mutations reuse the existing /v1/auth/keys/* admin endpoints.
+
+Security: no cookies (header auth only -> CSRF-immune), strict CSP on pages,
+all user-supplied text rendered as text on the client, pydantic length caps on
+every input, rate limits on challenge/submit/claim/admin-login, constant-time
+claim comparison, IPs stored hashed, X-Forwarded-For trusted only when
+web.trust_proxy is explicitly enabled.
+"""
+
+import pathlib
+import time
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from common import key_registration as reg
+from common import key_usage, webstats
+import common.auth as auth
+from common.auth import check_admin_key
+from common.tabby_config import config
+
+router = APIRouter()
+
+_STATIC_DIR = pathlib.Path(__file__).parent / "static"
+
+_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'self'; form-action 'self'"
+)
+_SECURITY_HEADERS = {
+    "Content-Security-Policy": _CSP,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+class SecureStaticFiles(StaticFiles):
+    """Static assets with the page security headers attached."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.update(_SECURITY_HEADERS)
+        return response
+
+
+def _web_enabled():
+    if not config.web.enable:
+        raise HTTPException(404, "The web page is disabled on this server.")
+
+
+def _page(filename: str):
+    return FileResponse(
+        _STATIC_DIR / filename, media_type="text/html", headers=_SECURITY_HEADERS
+    )
+
+
+# ---------------------------------------------------------------- pages
+
+
+@router.get("/", include_in_schema=False)
+async def landing_page():
+    _web_enabled()
+    return _page("index.html")
+
+
+@router.get("/admin", include_in_schema=False)
+async def admin_page():
+    _web_enabled()
+    return _page("admin.html")
+
+
+# ---------------------------------------------------------------- public info
+
+
+_info_cache = {"ts": 0.0, "data": None}
+_stats_cache = {"ts": 0.0, "data": None}
+
+
+@router.get("/v1/web/info")
+async def web_info():
+    """Public page info: customization, model card, policies, aux models.
+    Never contains keys, key-holder identities, prompts, IPs or paths."""
+    _web_enabled()
+    now = time.monotonic()
+    if _info_cache["data"] is None or now - _info_cache["ts"] > 5:
+        _info_cache.update(ts=now, data=webstats.static_info())
+    return _info_cache["data"]
+
+
+@router.get("/v1/web/stats")
+async def web_stats(since: Optional[float] = None):
+    """Live samples + history. since=<unix ts> returns only newer samples
+    (incremental polling); omit for the downsampled full history."""
+    _web_enabled()
+    if not config.web.show_stats:
+        raise HTTPException(404, "Statistics are disabled on this server.")
+    if since is not None:
+        return webstats.snapshot(since=since)
+    now = time.monotonic()
+    if _stats_cache["data"] is None or now - _stats_cache["ts"] > 1:
+        _stats_cache.update(ts=now, data=webstats.snapshot())
+    return _stats_cache["data"]
+
+
+# ---------------------------------------------------------------- registration
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    contact: str = Field("", max_length=128)
+    challenge_id: str = Field(..., min_length=1, max_length=64)
+    nonce: str = Field(..., min_length=1, max_length=64)
+    website: str = Field("", max_length=200)  # honeypot -- humans leave it empty
+    fill_ms: int = Field(0, ge=0, le=86_400_000)
+
+
+class ClaimRequest(BaseModel):
+    id: str = Field(..., min_length=1, max_length=32)
+    claim_token: str = Field(..., min_length=1, max_length=128)
+
+
+class ApproveRequest(BaseModel):
+    id: str = Field(..., min_length=1, max_length=32)
+
+
+class DenyRequest(BaseModel):
+    id: str = Field(..., min_length=1, max_length=32)
+    note: str = Field("", max_length=200)
+
+
+def _registration_enabled():
+    _web_enabled()
+    if not config.web.registration_enable:
+        raise HTTPException(403, "Registration is disabled on this server.")
+
+
+def _reg_error(e: reg.RegistrationError):
+    return HTTPException(e.status, str(e))
+
+
+@router.post("/v1/web/register/challenge")
+async def register_challenge(request: Request):
+    """Issue a one-time proof-of-work challenge (rate-limited per IP)."""
+    _registration_enabled()
+    try:
+        return reg.issue_challenge(reg.client_ip(request))
+    except reg.RegistrationError as e:
+        raise _reg_error(e) from e
+
+
+@router.post("/v1/web/register")
+async def register_submit(request: Request, data: RegisterRequest):
+    """Submit a registration request. Returns {id, claim_token} -- the claim
+    token is shown ONCE and required to collect the key after approval."""
+    _registration_enabled()
+    try:
+        return reg.submit_registration(
+            reg.client_ip(request), data.username, data.contact, data.nonce,
+            data.challenge_id, data.website, data.fill_ms,
+        )
+    except reg.RegistrationError as e:
+        raise _reg_error(e) from e
+
+
+@router.get("/v1/web/register/status/{rid}")
+async def register_status(rid: str):
+    if len(rid) > 32:
+        raise HTTPException(404, "Registration not found.")
+    try:
+        return reg.registration_status(rid)
+    except reg.RegistrationError as e:
+        raise _reg_error(e) from e
+
+
+@router.post("/v1/web/register/claim")
+async def register_claim(request: Request, data: ClaimRequest):
+    """One-time key reveal with the claim token from submission."""
+    _web_enabled()
+    try:
+        return reg.claim_key(data.id, data.claim_token, reg.client_ip(request))
+    except reg.RegistrationError as e:
+        raise _reg_error(e) from e
+
+
+# ---------------------------------------------------------------- admin
+
+
+@router.post("/v1/web/admin/login")
+async def admin_login(request: Request):
+    """Rate-limited admin-key check for the /admin console. The key itself is
+    sent as X-Admin-Key (or Authorization: Bearer) on every admin call."""
+    _web_enabled()
+    ip = reg.client_ip(request)
+    try:
+        reg.rate_limit("admin_login", reg._ip_hash(ip), 10, 600)
+    except reg.RegistrationError as e:
+        raise _reg_error(e) from e
+    if auth.DISABLE_AUTH:
+        return {"ok": True}
+    key = request.headers.get("x-admin-key")
+    if not key:
+        authz = request.headers.get("authorization") or ""
+        if authz.lower().startswith("bearer "):
+            key = authz.split(" ", 1)[1]
+    if auth.AUTH_KEYS is None or not key or not auth.AUTH_KEYS.verify_key(key, "admin_key"):
+        raise HTTPException(401, "Invalid admin key")
+    return {"ok": True}
+
+
+@router.get("/v1/web/admin/registrations", dependencies=[Depends(check_admin_key)])
+async def admin_registrations():
+    _web_enabled()
+    return {"registrations": reg.list_registrations()}
+
+
+@router.post(
+    "/v1/web/admin/registrations/approve", dependencies=[Depends(check_admin_key)]
+)
+async def admin_approve(data: ApproveRequest):
+    """Approve a pending registration -> creates a TEXT-ONLY user key."""
+    _web_enabled()
+    try:
+        return reg.approve(data.id)
+    except reg.RegistrationError as e:
+        raise _reg_error(e) from e
+
+
+@router.post(
+    "/v1/web/admin/registrations/deny", dependencies=[Depends(check_admin_key)]
+)
+async def admin_deny(data: DenyRequest):
+    _web_enabled()
+    try:
+        return reg.deny(data.id, data.note)
+    except reg.RegistrationError as e:
+        raise _reg_error(e) from e
+
+
+@router.get("/v1/web/admin/usage", dependencies=[Depends(check_admin_key)])
+async def admin_usage():
+    """User keys joined with timestamped usage, effective abuse limits, current
+    window usage and the immutable registrant IP (admin-only)."""
+    _web_enabled()
+    from common.auth import list_user_keys
+    from common import key_limits
+
+    out = []
+    for uk in list_user_keys():
+        u = key_usage.usage_for_key(uk.key) or {}
+        out.append({
+            "key": uk.key,
+            "user": uk.user,
+            "banned": uk.banned,
+            "allow_embeddings": uk.allow_embeddings,
+            "allow_rerank": uk.allow_rerank,
+            "allow_vision": uk.allow_vision,
+            "ip": uk.ip,
+            "limits": key_limits.limits_for_key(uk.key),
+            "window_usage": key_limits.usage_snapshot(uk.key),
+            "last_used": u.get("last"),
+            "first_seen": u.get("first"),
+            "requests": u.get("count", 0),
+        })
+    return {
+        "keys": out,
+        "unused_key_days": int(config.web.unused_key_days or 0),
+        "default_limits": {
+            f: int(getattr(config.limits, "default_" + f, 0) or 0)
+            for f in key_limits._LIMIT_FIELDS
+        },
+    }

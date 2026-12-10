@@ -5,6 +5,7 @@ from common.tabby_config import config
 
 from common import model
 from common.auth import check_api_key
+from common.key_limits import check_key_rate_limit
 from common.model import check_model_container
 from common.request_summary import log_request_summary
 from common.utils import unwrap
@@ -47,7 +48,12 @@ def setup():
 
 @kai_router.post(
     "/generate",
-    dependencies=[Depends(check_api_key), Depends(check_model_container), Depends(log_request_summary)],
+    dependencies=[
+        Depends(check_api_key),
+        Depends(check_key_rate_limit),
+        Depends(check_model_container),
+        Depends(log_request_summary),
+    ],
 )
 async def generate(request: Request, data: GenerateRequest) -> GenerateResponse:
     response = await get_generation(data, request)
@@ -57,7 +63,12 @@ async def generate(request: Request, data: GenerateRequest) -> GenerateResponse:
 
 @extra_kai_router.post(
     "/generate/stream",
-    dependencies=[Depends(check_api_key), Depends(check_model_container), Depends(log_request_summary)],
+    dependencies=[
+        Depends(check_api_key),
+        Depends(check_key_rate_limit),
+        Depends(check_model_container),
+        Depends(log_request_summary),
+    ],
 )
 async def generate_stream(request: Request, data: GenerateRequest) -> GenerateResponse:
     model.check_context_length(data.prompt, data)

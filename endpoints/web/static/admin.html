@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin console · TabbyAPI</title>
+<link rel="stylesheet" href="/web/static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <h1>Admin console</h1>
+    <span class="tagline">Registration approval · API keys · usage</span>
+    <span class="spacer"></span>
+    <a class="admin-link" href="/">← Landing page</a>
+    <button type="button" class="secondary small" id="logout-btn" hidden>Log out</button>
+  </header>
+
+  <!-- Login -->
+  <div class="card" id="login-card" style="max-width:460px">
+    <h2>Admin login</h2>
+    <p class="small dim">Enter the server's admin key (from api_tokens.yml). The key is kept
+    in this tab's session storage only and sent as a header — no cookies are used.</p>
+    <form id="login-form" autocomplete="off">
+      <label for="admin-key">Admin key</label>
+      <input id="admin-key" type="password" autocomplete="off" required>
+      <button type="submit" id="login-btn">Log in</button>
+      <div class="msg" id="login-msg"></div>
+    </form>
+  </div>
+
+  <!-- Console -->
+  <div id="console" hidden>
+    <div class="tabs">
+      <button type="button" id="tab-reg" class="active">Registrations</button>
+      <button type="button" id="tab-keys">API keys &amp; usage</button>
+    </div>
+
+    <div class="card" id="panel-reg">
+      <h2>Key registration requests</h2>
+      <p class="small dim">Approving creates a <strong>text-only</strong> user key (embeddings,
+      rerank and vision access stay off until granted on the Keys tab). The requester collects
+      the key once with their claim token.</p>
+      <button type="button" class="secondary small" id="reg-refresh">Refresh</button>
+      <div class="table-scroll" style="margin-top:10px">
+        <table>
+          <thead><tr>
+            <th>User</th><th>Contact</th><th>IP</th><th>Submitted</th><th>Status</th><th>Note</th><th>Actions</th>
+          </tr></thead>
+          <tbody id="reg-tbody"></tbody>
+        </table>
+      </div>
+      <div class="msg" id="reg-msg"></div>
+    </div>
+
+    <div class="card" id="panel-keys" hidden>
+      <h2>User API keys</h2>
+      <p class="small dim" id="expiry-note"></p>
+      <button type="button" class="secondary small" id="keys-refresh">Refresh</button>
+      <div class="table-scroll" style="margin-top:10px">
+        <table>
+          <thead><tr>
+            <th>User</th><th>Registrant IP</th><th>Key</th><th>Requests</th><th>Last used</th>
+            <th>Embed</th><th>Rerank</th><th>Vision</th><th>Actions</th>
+          </tr></thead>
+          <tbody id="keys-tbody"></tbody>
+        </table>
+      </div>
+      <h3>Per-key abuse limits</h3>
+      <p class="small dim">0 = unlimited. Empty field = use the server default.
+      Token budgets count <strong>uncached</strong> input tokens only (cache hits are free).
+      The registrant IP is immutable and shown read-only above.</p>
+      <form id="limits-form" autocomplete="off" style="max-width:640px">
+        <label for="limits-key">Key</label>
+        <select id="limits-key"></select>
+        <div class="grid cols3" id="limits-fields"></div>
+        <button type="submit">Save limits</button>
+        <div class="msg" id="limits-msg"></div>
+      </form>
+      <h3>Add a key manually</h3>
+      <form id="addkey-form" autocomplete="off" style="max-width:460px">
+        <label for="addkey-user">User identifier</label>
+        <input id="addkey-user" maxlength="64" required>
+        <button type="submit">Add key</button>
+        <div class="msg" id="keys-msg"></div>
+      </form>
+    </div>
+  </div>
+
+  <footer class="page"><span class="dim">Admin actions are logged server-side. Keys are secrets — share them only with their owner.</span></footer>
+</div>
+<script src="/web/static/admin.js"></script>
+</body>
+</html>

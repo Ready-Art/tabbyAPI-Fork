@@ -75,6 +75,43 @@ async def full_reprocess_exception_handler(
     )
 
 
+class KeyLimitExceededError(ValueError):
+    """Raised when a request exceeds its API key's per-key abuse limits
+    (prompt-context cap or generation-length cap). Rate/budget limits answer
+    429 at endpoint admission instead; this is the 400 size-cap path."""
+
+
+class KeyLimitHTTPException(HTTPException):
+    """HTTP error for per-key limit violations."""
+
+    def __init__(self, message: str):
+        super().__init__(status_code=400, detail=message)
+
+
+def key_limit_error_content(message: str) -> dict:
+    """Build an OpenAI-compatible per-key-limit error."""
+
+    return {
+        "error": {
+            "message": message,
+            "type": "invalid_request_error",
+            "param": None,
+            "code": "key_limit_exceeded",
+        }
+    }
+
+
+async def key_limit_exception_handler(
+    request: Request, exc: KeyLimitHTTPException
+) -> JSONResponse:
+    """Return the OpenAI error shape expected by compatible clients."""
+
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=key_limit_error_content(exc.detail),
+    )
+
+
 class GrammarTooComplexError(ValueError):
     """Raised when a JSON schema / grammar constraint cannot be compiled safely:
     either the structural complexity guard rejected it, or the kbnf compiler

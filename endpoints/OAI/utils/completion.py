@@ -18,6 +18,8 @@ from common.errors import (
     FullReprocessHTTPException,
     GrammarTooComplexError,
     GrammarHTTPException,
+    KeyLimitExceededError,
+    KeyLimitHTTPException,
 )
 from common.logger import xlogger
 from typing import List, Optional
@@ -27,6 +29,7 @@ from common.networking import (
     get_context_length_generator_error,
     get_full_reprocess_generator_error,
     get_grammar_generator_error,
+    get_key_limit_generator_error,
     get_generator_error,
     handle_request_error,
     DisconnectHandler,
@@ -360,6 +363,10 @@ async def stream_generate_completion(
         yield get_grammar_generator_error(str(exc))
         yield "[DONE]"
 
+    except KeyLimitExceededError as exc:
+        yield get_key_limit_generator_error(str(exc))
+        yield "[DONE]"
+
     except Exception as e:
         xlogger.error("Error during completion", str(e), details=f"\n{str(e)}")
         yield get_generator_error("Completion aborted. Please check the server console.")
@@ -444,6 +451,10 @@ async def generate_completion(
     except GrammarTooComplexError as exc:
         error_message = handle_request_error(str(exc), exc_info=False).error.message
         raise GrammarHTTPException(error_message) from exc
+
+    except KeyLimitExceededError as exc:
+        error_message = handle_request_error(str(exc), exc_info=False).error.message
+        raise KeyLimitHTTPException(error_message) from exc
 
     except Exception as exc:
         error_message = handle_request_error(

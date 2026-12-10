@@ -1,0 +1,358 @@
+"use strict";
+/* Admin console: registration approval + key/usage management.
+   Admin key lives in sessionStorage (this tab only); sent as X-Admin-Key.
+   No cookies. All dynamic content via textContent. */
+
+const $ = (id) => document.getElementById(id);
+const KEY_STORAGE = "tabby_admin_key";
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
+}
+
+function getKey() { return sessionStorage.getItem(KEY_STORAGE) || ""; }
+
+async function api(path, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign({}, opts.headers, { "X-Admin-Key": getKey() });
+  if (opts.body && !opts.headers["Content-Type"]) opts.headers["Content-Type"] = "application/json";
+  const res = await fetch(path, opts);
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* non-JSON */ }
+  if (res.status === 401) {
+    logout();
+    throw new Error("Admin key rejected — logged out.");
+  }
+  if (!res.ok) {
+    const msg = data && data.detail ? data.detail : `Request failed (${res.status})`;
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return data;
+}
+
+function setMsg(node, text, ok) {
+  node.textContent = text;
+  node.className = "msg " + (ok ? "ok" : "err");
+}
+
+function fmtTime(ts) {
+  if (!ts) return "–";
+  const d = new Date(ts * 1000);
+  return d.toLocaleString();
+}
+
+function fmtAgo(ts) {
+  if (!ts) return "never";
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return Math.floor(s) + " s ago";
+  if (s < 3600) return Math.floor(s / 60) + " m ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago";
+  return Math.floor(s / 86400) + " d ago";
+}
+
+/* ---------------------------------------------------------------- login */
+function logout() {
+  sessionStorage.removeItem(KEY_STORAGE);
+  $("console").hidden = true;
+  $("login-card").hidden = false;
+  $("logout-btn").hidden = true;
+  $("admin-key").value = "";
+}
+
+async function doLogin(ev) {
+  ev.preventDefault();
+  const key = $("admin-key").value.trim();
+  const msg = $("login-msg");
+  msg.textContent = "";
+  if (!key) return;
+  $("login-btn").disabled = true;
+  try {
+    const res = await fetch("/v1/web/admin/login", { method: "POST", headers: { "X-Admin-Key": key } });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data && data.detail ? data.detail : `Login failed (${res.status})`);
+    }
+    sessionStorage.setItem(KEY_STORAGE, key);
+    $("admin-key").value = "";
+    enterConsole();
+  } catch (e) {
+    setMsg(msg, e.message, false);
+  } finally {
+    $("login-btn").disabled = false;
+  }
+}
+
+function enterConsole() {
+  $("login-card").hidden = true;
+  $("console").hidden = false;
+  $("logout-btn").hidden = false;
+  refreshRegs();
+  refreshKeys();
+  refreshLimits();
+}
+
+/* ---------------------------------------------------------------- registrations */
+async function refreshRegs() {
+  const tbody = $("reg-tbody");
+  const msg = $("reg-msg");
+  try {
+    const data = await api("/v1/web/admin/registrations");
+    tbody.textContent = "";
+    const regs = (data.registrations || []).slice().sort((a, b) => b.created - a.created);
+    if (!regs.length) {
+      const tr = el("tr");
+      const td = el("td", "dim", "No registration requests.");
+      td.colSpan = 7;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    for (const r of regs) {
+      const tr = el("tr");
+      tr.appendChild(el("td", null, r.user));
+      tr.appendChild(el("td", null, r.contact || "–"));
+      tr.appendChild(el("td", "mono small", r.ip || "–"));
+      tr.appendChild(el("td", "num", fmtTime(r.created)));
+      const st = el("td");
+      const cls = r.status === "approved" || r.status === "claimed" ? "on" : r.status === "pending" ? "warn" : "off";
+      st.appendChild(el("span", "badge " + cls, r.status));
+      tr.appendChild(st);
+      tr.appendChild(el("td", "dim small", r.note || ""));
+      const act = el("td");
+      if (r.status === "pending") {
+        const ok = el("button", "small", "Approve");
+        ok.onclick = async () => {
+          ok.disabled = true;
+          try {
+            await api("/v1/web/admin/registrations/approve", { method: "POST", body: JSON.stringify({ id: r.id }) });
+            setMsg(msg, `Approved ${r.user}. They can now claim their key.`, true);
+            refreshRegs(); refreshKeys();
+          } catch (e) { setMsg(msg, e.message, false); ok.disabled = false; }
+        };
+        const no = el("button", "secondary small", "Deny");
+        no.onclick = async () => {
+          const note = window.prompt("Optional denial note (shown to you, not the requester):", "") || "";
+          no.disabled = true;
+          try {
+            await api("/v1/web/admin/registrations/deny", { method: "POST", body: JSON.stringify({ id: r.id, note }) });
+            setMsg(msg, `Denied ${r.user}.`, true);
+            refreshRegs();
+          } catch (e) { setMsg(msg, e.message, false); no.disabled = false; }
+        };
+        act.appendChild(ok);
+        act.appendChild(no);
+      } else {
+        act.appendChild(el("span", "dim small", "–"));
+      }
+      tr.appendChild(act);
+      tbody.appendChild(tr);
+    }
+  } catch (e) {
+    setMsg(msg, e.message, false);
+  }
+}
+
+/* ---------------------------------------------------------------- keys */
+async function refreshKeys() {
+  const tbody = $("keys-tbody");
+  const msg = $("keys-msg");
+  try {
+    const data = await api("/v1/web/admin/usage");
+    defaultLimits = data.default_limits || {};
+    $("expiry-note").textContent = data.unused_key_days > 0
+      ? `Keys unused for ${data.unused_key_days} days are removed automatically (hourly sweep).`
+      : "Automatic unused-key removal is disabled.";
+    tbody.textContent = "";
+    if (!data.keys.length) {
+      const tr = el("tr");
+      const td = el("td", "dim", "No user keys.");
+      td.colSpan = 9;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    for (const k of data.keys) {
+      const tr = el("tr");
+      tr.appendChild(el("td", null, k.user || "(unnamed)"));
+      const ipTd = el("td", "mono small", k.ip || "–");
+      ipTd.title = "Registrant IP — immutable";
+      tr.appendChild(ipTd);
+
+      const keyTd = el("td", "mono small");
+      const masked = k.key.slice(0, 4) + "…" + k.key.slice(-4);
+      const span = el("span", null, masked);
+      const reveal = el("button", "secondary small", "show");
+      reveal.onclick = () => {
+        if (span.textContent === masked) { span.textContent = k.key; reveal.textContent = "hide"; }
+        else { span.textContent = masked; reveal.textContent = "show"; }
+      };
+      keyTd.appendChild(span);
+      keyTd.appendChild(reveal);
+      tr.appendChild(keyTd);
+
+      tr.appendChild(el("td", "num", String(k.requests || 0)));
+      const lastTd = el("td", "num");
+      lastTd.textContent = fmtAgo(k.last_used);
+      lastTd.title = fmtTime(k.last_used);
+      tr.appendChild(lastTd);
+
+      for (const [field, endpoint] of [
+        ["allow_embeddings", "/v1/auth/keys/embeddings"],
+        ["allow_rerank", "/v1/auth/keys/rerank"],
+        ["allow_vision", "/v1/auth/keys/vision"],
+      ]) {
+        const td = el("td");
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = !!k[field];
+        cb.style.width = "auto";
+        cb.onchange = async () => {
+          try {
+            await api(endpoint, { method: "POST", body: JSON.stringify({ key: k.key, allowed: cb.checked }) });
+            setMsg(msg, `${k.user}: ${field.replace("allow_", "")} ${cb.checked ? "granted" : "revoked"}.`, true);
+          } catch (e) { setMsg(msg, e.message, false); cb.checked = !cb.checked; }
+        };
+        td.appendChild(cb);
+        tr.appendChild(td);
+      }
+
+      const act = el("td");
+      const ban = el("button", "secondary small", k.banned ? "Unban" : "Ban");
+      ban.onclick = async () => {
+        try {
+          await api("/v1/auth/keys/ban", { method: "POST", body: JSON.stringify({ key: k.key, banned: !k.banned }) });
+          refreshKeys();
+        } catch (e) { setMsg(msg, e.message, false); }
+      };
+      const rm = el("button", "danger small", "Remove");
+      rm.onclick = async () => {
+        if (!window.confirm(`Remove key for ${k.user || "(unnamed)"}? This cannot be undone.`)) return;
+        try {
+          await api("/v1/auth/keys/remove", { method: "POST", body: JSON.stringify({ key: k.key }) });
+          setMsg(msg, "Key removed.", true);
+          refreshKeys();
+        } catch (e) { setMsg(msg, e.message, false); }
+      };
+      act.appendChild(ban);
+      act.appendChild(rm);
+      if (k.banned) tr.style.opacity = "0.55";
+      tr.appendChild(act);
+      tbody.appendChild(tr);
+    }
+  } catch (e) {
+    setMsg(msg, e.message, false);
+  }
+}
+
+/* ---------------------------------------------------------------- limits editor */
+const LIMIT_FIELDS = [
+  ["max_tokens", "Max generated tokens / request"],
+  ["max_prompt_tokens", "Max prompt tokens"],
+  ["token_budget_per_min", "Uncached input tokens / min"],
+  ["token_budget_per_hour", "Uncached input tokens / hour"],
+  ["rate_per_sec", "Requests / second"],
+  ["rate_per_min", "Requests / minute"],
+  ["rate_per_hour", "Requests / hour"],
+];
+let defaultLimits = {};
+let rawKeys = [];
+
+function renderLimitFields() {
+  const box = $("limits-fields");
+  box.textContent = "";
+  const key = $("limits-key").value;
+  const uk = rawKeys.find((k) => k.key === key);
+  for (const [field, label] of LIMIT_FIELDS) {
+    const wrap = el("div");
+    const lab = el("label", null, label);
+    lab.htmlFor = "lim-" + field;
+    const inp = el("input");
+    inp.type = "number";
+    inp.min = "0";
+    inp.id = "lim-" + field;
+    inp.placeholder = "default (" + (defaultLimits[field] || 0) + ")";
+    const v = uk ? uk[field] : null;
+    if (v !== null && v !== undefined) inp.value = String(v);
+    wrap.appendChild(lab);
+    wrap.appendChild(inp);
+    box.appendChild(wrap);
+  }
+}
+
+async function refreshLimits() {
+  try {
+    const data = await api("/v1/auth/keys");
+    rawKeys = data.keys || [];
+    const sel = $("limits-key");
+    const prev = sel.value;
+    sel.textContent = "";
+    for (const k of rawKeys) {
+      const opt = el("option", null, (k.user || "(unnamed)") + " · " + k.key.slice(0, 4) + "…");
+      opt.value = k.key;
+      sel.appendChild(opt);
+    }
+    if (prev && rawKeys.some((k) => k.key === prev)) sel.value = prev;
+    renderLimitFields();
+  } catch (e) {
+    setMsg($("limits-msg"), e.message, false);
+  }
+}
+
+async function doSaveLimits(ev) {
+  ev.preventDefault();
+  const msg = $("limits-msg");
+  const key = $("limits-key").value;
+  if (!key) { setMsg(msg, "No key selected.", false); return; }
+  const limits = {};
+  for (const [field] of LIMIT_FIELDS) {
+    const raw = $("lim-" + field).value.trim();
+    limits[field] = raw === "" ? null : Math.max(0, parseInt(raw, 10) || 0);
+  }
+  try {
+    await api("/v1/auth/keys/limits", { method: "POST", body: JSON.stringify({ key, limits }) });
+    setMsg(msg, "Limits saved — effective immediately.", true);
+    refreshLimits();
+    refreshKeys();
+  } catch (e) {
+    setMsg(msg, e.message, false);
+  }
+}
+
+async function doAddKey(ev) {
+  ev.preventDefault();
+  const msg = $("keys-msg");
+  const user = $("addkey-user").value.trim();
+  if (!user) return;
+  try {
+    const res = await api("/v1/auth/keys/add", { method: "POST", body: JSON.stringify({ user }) });
+    setMsg(msg, `Key created for ${res.user}: ${res.key} (copy it now — share only with the owner).`, true);
+    $("addkey-user").value = "";
+    refreshKeys();
+  } catch (e) {
+    setMsg(msg, e.message, false);
+  }
+}
+
+/* ---------------------------------------------------------------- tabs/boot */
+function showTab(which) {
+  $("tab-reg").classList.toggle("active", which === "reg");
+  $("tab-keys").classList.toggle("active", which === "keys");
+  $("panel-reg").hidden = which !== "reg";
+  $("panel-keys").hidden = which !== "keys";
+}
+
+$("login-form").addEventListener("submit", doLogin);
+$("logout-btn").addEventListener("click", logout);
+$("tab-reg").addEventListener("click", () => showTab("reg"));
+$("tab-keys").addEventListener("click", () => showTab("keys"));
+$("reg-refresh").addEventListener("click", refreshRegs);
+$("keys-refresh").addEventListener("click", () => { refreshKeys(); refreshLimits(); });
+$("addkey-form").addEventListener("submit", doAddKey);
+$("limits-form").addEventListener("submit", doSaveLimits);
+$("limits-key").addEventListener("change", renderLimitFields);
+
+if (getKey()) enterConsole();
+setInterval(() => {
+  if (!$("console").hidden && !$("panel-reg").hidden) refreshRegs();
+}, 15000);

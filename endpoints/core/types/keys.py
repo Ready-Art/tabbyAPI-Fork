@@ -41,6 +41,19 @@ class KeyVisionRequest(BaseModel):
     allowed: bool = True
 
 
+class KeyLimitsRequest(BaseModel):
+    key: str
+    limits: dict = Field(
+        description=(
+            "Per-key abuse limits. Fields: max_tokens, max_prompt_tokens, "
+            "token_budget_per_min, token_budget_per_hour, rate_per_sec, rate_per_min, "
+            "rate_per_hour. Integer >= 0 (0 = unlimited); null clears the field "
+            "(config limits: default applies). The key's registrant IP is immutable "
+            "and cannot be set here."
+        )
+    )
+
+
 class KeyInfo(BaseModel):
     key: str
     user: str
@@ -48,6 +61,14 @@ class KeyInfo(BaseModel):
     allow_embeddings: bool = False
     allow_rerank: bool = False
     allow_vision: bool = False
+    ip: Optional[str] = None
+    max_tokens: Optional[int] = None
+    max_prompt_tokens: Optional[int] = None
+    token_budget_per_min: Optional[int] = None
+    token_budget_per_hour: Optional[int] = None
+    rate_per_sec: Optional[int] = None
+    rate_per_min: Optional[int] = None
+    rate_per_hour: Optional[int] = None
 
 
 class KeyListResponse(BaseModel):

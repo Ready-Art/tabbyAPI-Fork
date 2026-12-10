@@ -13,6 +13,8 @@ from common.errors import (
     full_reprocess_exception_handler,
     GrammarHTTPException,
     grammar_exception_handler,
+    KeyLimitHTTPException,
+    key_limit_exception_handler,
 )
 from common.networking import get_global_depends
 from common.tabby_config import config
@@ -36,6 +38,7 @@ def setup_app(host: Optional[str] = None, port: Optional[int] = None):
     app.add_exception_handler(ContextLengthHTTPException, context_length_exception_handler)
     app.add_exception_handler(FullReprocessHTTPException, full_reprocess_exception_handler)
     app.add_exception_handler(GrammarHTTPException, grammar_exception_handler)
+    app.add_exception_handler(KeyLimitHTTPException, key_limit_exception_handler)
 
     # ALlow CORS requests
     app.add_middleware(
@@ -72,6 +75,19 @@ def setup_app(host: Optional[str] = None, port: Optional[int] = None):
 
     # Include core API request paths
     app.include_router(CoreRouter)
+
+    # Built-in landing page + stats + key registration (web.enable, default ON).
+    # Pages/assets carry strict security headers; all URLs are relative so the
+    # page works via domain name and direct IP alike.
+    if config.web.enable:
+        from endpoints.web.router import router as WebRouter, SecureStaticFiles, _STATIC_DIR
+
+        app.include_router(WebRouter)
+        app.mount(
+            "/web/static",
+            SecureStaticFiles(directory=str(_STATIC_DIR)),
+            name="web-static",
+        )
 
     return app
 
@@ -121,6 +137,19 @@ async def start_api(host: str, port: int):
 
     embedding_stats_task = start_embedding_stats_flusher()
 
+    # Timestamped API-key usage tracking + unused-key expiry sweeper (runs even
+    # when the landing page is disabled), per-key abuse-limit counters, and the
+    # landing-page stats sampler.
+    from common import key_usage, key_limits
+
+    key_limits.load()
+    key_usage_tasks = await key_usage.start_key_usage_tasks()
+    webstats_task = None
+    if config.web.enable and config.web.show_stats:
+        from common import webstats
+
+        webstats_task = await webstats.start_webstats_sampler()
+
     # uvicorn's capture_signals replaces SIGINT/SIGTERM with its own handlers, which
     # wait for open connections to close -- a streaming generation keeps one open
     # indefinitely, so Ctrl+C never shut the server down. Re-install tabby's handler
@@ -146,3 +175,14 @@ async def start_api(host: str, port: int):
         flush_embedding_stats()
         embedding_stats_task.cancel()
         await asyncio.gather(embedding_stats_task, return_exceptions=True)
+
+        # Persist the last key-usage / abuse-limit windows; stop the tasks.
+        key_usage.flush(force=True)
+        key_limits.flush(force=True)
+        for task in key_usage_tasks:
+            task.cancel()
+        if webstats_task is not None:
+            webstats_task.cancel()
+        await asyncio.gather(*key_usage_tasks, return_exceptions=True)
+        if webstats_task is not None:
+            await asyncio.gather(webstats_task, return_exceptions=True)

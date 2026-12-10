@@ -19,6 +19,14 @@ from typing import Dict, List, Optional, Union
 from common.utils import filter_none_values, unwrap
 
 
+def _config_ban_regex() -> List[str]:
+    """config.yml sampling.ban_regex fallback (preset overrides win). Lazy import
+    keeps this module free of config import cycles at load time."""
+    from common.tabby_config import config
+
+    return deepcopy(config.sampling.ban_regex or [])
+
+
 # Common class for sampler params
 class BaseSamplerRequest(BaseModel):
     """Common class for sampler params that are used in APIs"""
@@ -50,7 +58,9 @@ class BaseSamplerRequest(BaseModel):
     )
 
     ban_regex: Optional[Union[str, List[str]]] = Field(
-        default_factory=lambda: get_default_sampler_value("ban_regex", []),
+        default_factory=lambda: (
+            get_default_sampler_value("ban_regex", None) or _config_ban_regex()
+        ),
         description="Regex patterns hard-banned from the generated text. Proactive "
         "logit masking (no backtracking); works with MP + MTP + batching. "
         "Patterns are case-insensitive; matches are enforced within a 512-char "

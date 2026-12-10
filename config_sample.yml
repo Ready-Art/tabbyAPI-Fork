@@ -76,20 +76,20 @@ logging:
   # Mirror ALL console output (stdout + stderr) to this file while keeping the
   # terminal output. Unlike the logs/ loguru sink, this also captures spawned TP
   # worker tracebacks ([rankN] worker error), print() output and native CUDA/NCCL
-  # crash messages, because workers inherit the tee'd descriptors. The file copy
-  # is plain readable text: ANSI colors stripped, no console-width line wrapping
-  # (one log line = one file line). Appends, no rotation (default: None = off).
-  # Example: logs/server.log
+  # crash messages, because workers inherit the tee'd descriptors. Appends, no
+  # rotation (default: None = off). Example: logs/server.log
   log_file:
 
   # Log uvicorn's per-request HTTP access lines (default: False).
   # Example: 10.0.0.50:0 - "POST /v1/embeddings HTTP/1.1" 200.
-  # Off by default to keep the console quiet under high request rates.
+  # Off by default to keep the console quiet under high request rates;
+  # generation requests are still summarized by log_request_summary and
+  # embedding usage by log_embedding_summary_interval.
   log_http_access: false
 
-  # Seconds between aggregated embedding usage summary lines (default: 60, 0 = off).
-  # One INFO line per window attributes usage to the API-key user identifiers
-  # instead of logging every embedding request. Example:
+  # Seconds between aggregated embedding usage summary lines (default: 60,
+  # 0 = off). One INFO line per window attributes usage to the API-key user
+  # identifiers instead of logging every embedding request. Example:
   # Embeddings (60s): user=alice 42 reqs, 128 inputs, 18432 tok.
   # Per-request embedding lines are always available at TABBY_LOG_LEVEL=DEBUG.
   log_embedding_summary_interval: 60
@@ -253,17 +253,19 @@ model:
   # past this budget. EXPERIMENTAL.
   prompt_cache_disk_limit_mb: 102400
 
-  # Run a startup warmup after the model loads (default: false).
-  # ExllamaV2 ReadyArt fork only. Sends short dummy generations through the real
-  # serving path -- one chat-formatted and one raw-completion request -- so the
-  # target/drafter CUDA graphs capture and kernels JIT before the first real
-  # request (which otherwise pays the one-time graph-capture cost). Uses the MTP
-  # speculative path when drafting is enabled. Output is discarded; a warmup
-  # failure is logged and never blocks the load. Adds a few seconds to load time.
+  # Run a startup warmup after the model loads (default: False).
+  # ExllamaV2 ReadyArt fork only. Sends short dummy generations through the
+  # real serving path -- one chat-formatted and one raw-completion request --
+  # so the target/drafter CUDA graphs capture and kernels JIT before the
+  # first real request (the first response otherwise pays the one-time
+  # graph-capture cost). Uses the MTP speculative path when drafting is
+  # enabled. Output is discarded; a warmup failure is logged and never
+  # blocks the load. Adds a few seconds to model load time.
   warmup: false
 
-  # Number of tokens each warmup request generates (default: 32). Only used when
-  # warmup is enabled. Enough to capture the decode/verify graphs.
+  # Number of tokens each warmup request generates (default: 32).
+  # Only used when warmup is enabled. Enough to capture the decode/verify
+  # graphs; larger values warm more steps but take longer.
   warmup_tokens: 32
 
   # Set the prompt template for this model. (default: None)
@@ -732,9 +734,8 @@ lora:
   loras:
 
 # Options for embedding models and loading.
-# EmbeddingGemma-2 models run on the native CPU-first backend (no extras needed)
-# CONCURRENTLY with the main generation model. Other embedding models use
-# infinity-emb, which requires the "extras" feature: pip install .[extras]
+# NOTE: Embeddings requires the "extras" feature to be installed
+# Install it via "pip install .[extras]"
 embeddings:
   # Directory to look for embedding models (default: models).
   embedding_model_dir: models
@@ -742,158 +743,110 @@ embeddings:
   # Device to load embedding models on (default: cpu).
   # Possible values: cpu, auto, cuda.
   # NOTE: It's recommended to load embedding models on the CPU.
-  # 'cuda' offloads ALL EmbeddingGemma-2 transformer layers to VRAM
-  # (TP-sharded across the main model's GPUs when it uses tensor parallel).
+  # If using an AMD GPU, set this value to 'cuda'.
   embeddings_device: cpu
 
   # An initial embedding model to load alongside the main model.
-  # Example: embeddinggemma-2 (google/embeddinggemma-2 downloaded into models/).
   embedding_model_name:
 
-  # Backend selection (default: auto).
-  # auto: embedding_gemma2 -> native CPU-first backend; others -> infinity-emb.
-  # Possible values: auto, native, infinity.
+  # Embedding backend (default: auto).
+  # auto: embedding_gemma2 models use the native CPU-first backend (no extras required); other models use infinity-emb.
+  # native: force the native backend (embedding_gemma2 only).
+  # infinity: force infinity-emb (requires the extras feature).
   embedding_backend: auto
 
-  # Number of trailing EmbeddingGemma-2 transformer layers to offload to VRAM
-  # (default: 0 = pure CPU/RAM). The embed table + PLE projection always stay
-  # in RAM. On the MP/TP path offloaded layers are TP-sharded across the same
-  # GPUs (small per-card footprint; non-master GPUs pay a ~300 MiB CUDA
-  # context in the master process). 24 = all layers.
+  # Number of trailing EmbeddingGemma-2 transformer layers to offload to VRAM (default: 0 = pure CPU/RAM). The final norm + embedding projection follow the last layer. The embed table and PLE projection always stay in RAM.
+  # When the main model uses tensor parallelism (MP/SP/native TP), offloaded layers are TP-sharded across the same GPUs so no single card holds the whole embedding model. Non-master GPUs pay a ~300 MiB CUDA context in the master process on first use.
+  # embeddings_device: cuda overrides this to all layers.
   embeddings_gpu_layers: 0
 
-  # Weight-only INT8 loading (default: false). Cuts RAM/VRAM ~4x vs fp32
-  # with a small quality cost; compute stays fp32 (CPU) / bf16 (GPU).
+  # Load EmbeddingGemma-2 weights as weight-only INT8 (per-output-channel scales; default: False). Cuts RAM/VRAM ~4x vs fp32 with a small quality cost; compute stays fp32 (CPU) / bf16 (GPU).
   embeddings_int8: false
 
-  # Torch intra-op threads for CPU embedding forwards (default: 0 = torch's
-  # default, typically the physical core count). Forwards run on a dedicated
-  # worker thread; generation is never blocked.
+  # Torch intra-op threads for CPU embedding forwards (default: 0 = torch's default, typically the physical core count). Forwards run on a dedicated worker thread so generation is never blocked by the event loop.
   embeddings_cpu_threads: 0
 
-  # Max tokens per embedding input (default: 2048; model supports up to 8192).
-  # Longer inputs are truncated. CPU attention memory grows quadratically.
+  # Max tokens per embedding input (default: 2048; the model supports up to 8192). Longer inputs are truncated. Attention memory grows quadratic in this value on the CPU path.
   embeddings_max_seq_len: 2048
 
-  # Max embedding requests running at the same time server-wide
-  # (default: 0 = unlimited). Over-cap requests get 429 + Retry-After.
+  # Max embedding requests running at the same time server-wide (default: 0 = unlimited). Requests over the cap are rejected immediately with 429 + Retry-After.
   embeddings_max_concurrent: 0
 
-  # Max embedding requests running at the same time per API key
-  # (default: 0 = unlimited). Auth-disabled traffic shares one anonymous
-  # bucket. Over-cap requests get 429 + Retry-After.
+  # Max embedding requests running at the same time per API key (default: 0 = unlimited). Auth-disabled traffic shares one anonymous bucket. Requests over the cap get 429 + Retry-After.
   embeddings_max_concurrent_per_key: 0
 
 # Options for the native cross-encoder reranker (DeBERTa-v2).
+
 # Runs concurrently with the main generation model and the embedding model.
-# Serves /rerank and /v1/rerank (Jina/Cohere/infinity-compatible).
 rerank:
   # Directory to look for rerank models (default: models).
   rerank_model_dir: models
 
-  # An initial rerank model to load alongside the main model.
-  # Example: mxbai-rerank-xsmall-v1 (mixedbread-ai/mxbai-rerank-xsmall-v1
-  # downloaded into models/; 70.8M params, ~280 MB RAM fp32 / ~75 MB INT8).
+  # An initial rerank model to load alongside the main model (e.g. mxbai-rerank-xsmall-v1). Serves /rerank and /v1/rerank.
   rerank_model_name:
 
   # Device to load the rerank model on (default: cpu).
-  # Possible values: cpu, cuda.
-  # 'cuda' offloads ALL reranker transformer layers to VRAM
-  # (TP-sharded across the main model's GPUs when it uses tensor parallel).
+  # cpu: CPU/RAM primary (recommended). cuda: all layers on GPU (overrides rerank_gpu_layers).
   rerank_device: cpu
 
-  # Number of trailing reranker transformer layers to offload to VRAM
-  # (default: 0 = pure CPU/RAM). The pooler + classifier head follow the last
-  # layer; the word-embedding table always stays in RAM. On the MP/TP path
-  # offloaded layers are TP-sharded across the same GPUs (small per-card
-  # footprint; non-master GPUs pay a ~300 MiB CUDA context in the master
-  # process). 12 = all layers for mxbai-rerank-xsmall-v1.
+  # Number of trailing reranker transformer layers to offload to VRAM (default: 0 = pure CPU/RAM). The pooler + classifier head follow the last layer. The word-embedding table always stays in RAM.
+  # When the main model uses tensor parallelism (MP/SP/native TP), offloaded layers are TP-sharded across the same GPUs so no single card holds the whole reranker. Non-master GPUs pay a ~300 MiB CUDA context in the master process on first use.
   rerank_gpu_layers: 0
 
-  # Weight-only INT8 loading (default: false). Cuts RAM/VRAM ~4x vs fp32
-  # with a small quality cost; compute stays fp32 (CPU) / bf16 (GPU).
+  # Load reranker weights as weight-only INT8 (per-output-channel scales; default: False). Cuts RAM/VRAM ~4x vs fp32 with a small quality cost; compute stays fp32 (CPU) / bf16 (GPU).
   rerank_int8: false
 
-  # Torch intra-op threads for CPU rerank forwards (default: 0 = auto,
-  # min(16, cores)). Forwards run on a dedicated worker thread; generation
-  # is never blocked.
+  # Torch intra-op threads for CPU rerank forwards (default: 0 = auto, min(16, cores)). Forwards run on a dedicated worker thread so generation is never blocked by the event loop.
   rerank_cpu_threads: 0
 
-  # Max tokens per query+document pair (default: 512, the model's trained
-  # length). Longer pairs are truncated. CPU attention memory grows
-  # quadratically.
+  # Max tokens per query+document pair (default: 512, the model's trained length). Longer pairs are truncated. Attention memory grows quadratic in this value on the CPU path.
   rerank_max_seq_len: 512
 
-  # Max rerank requests running at the same time server-wide
-  # (default: 0 = unlimited). Over-cap requests get 429 + Retry-After.
+  # Max rerank requests running at the same time server-wide (default: 0 = unlimited). Requests over the cap are rejected immediately with 429 + Retry-After.
   rerank_max_concurrent: 0
 
-  # Max rerank requests running at the same time per API key
-  # (default: 0 = unlimited). Auth-disabled traffic shares one anonymous
-  # bucket. Over-cap requests get 429 + Retry-After.
+  # Max rerank requests running at the same time per API key (default: 0 = unlimited). Auth-disabled traffic shares one anonymous bucket. Requests over the cap get 429 + Retry-After.
   rerank_max_concurrent_per_key: 0
 
 # Options for the native Gemma-4 vision tower (mmproj-style separate artifact).
-# Loads a SEPARATE vision weight quant alongside the main EXL2.5 text model
-# (the text quant is never modified) and runs concurrently with it, like a GGUF
-# mmproj. IMAGE ONLY -- video and audio are rejected. Build the mmproj from a HF
-# checkpoint with: python backends/vision/convert_mmproj.py --model_dir <hf> --output_dir <out>
+
+# Loads a separate vision weight quant alongside the main EXL2.5 text model and
+# runs concurrently with it. IMAGE ONLY -- video and audio are rejected.
 vision:
   # Directory to look for vision mmproj artifacts (default: models).
   vision_model_dir: models
 
-  # A vision mmproj directory to load alongside the main model.
-  # Example: gemma-4-31B-vision-mmproj (575M params; ~1.15 GB bf16, ~590 MB INT8,
-  # ~450 MB Q6, ~300 MB INT4). Enables image input on chat completions for keys
-  # with allow_vision (grant via POST /v1/auth/keys/vision).
+  # A vision mmproj directory to load alongside the main model (e.g. gemma-4-31B-vision-mmproj). Built from a HF checkpoint with backends/vision/convert_mmproj.py. Enables image input on chat completions.
   vision_model_name:
 
-  # Device to run the vision tower on (default: cpu).
-  # Possible values: cpu, cuda. 'cuda' offloads ALL encoder layers to VRAM
-  # (TP-sharded across the main model's GPUs when it uses tensor parallel).
+  # Device to run the vision tower on (default: cpu). cpu: CPU/RAM primary. cuda: all layers on GPU (overrides vision_gpu_layers).
   vision_device: cpu
 
-  # Number of trailing vision encoder layers to offload to VRAM
-  # (default: 0 = pure CPU/RAM). The pooler + projector follow the last layer;
-  # the patch embedder + 2-D position table always stay in RAM. On the MP/TP
-  # path offloaded layers are TP-sharded across the same GPUs (non-master GPUs
-  # pay a ~300 MiB CUDA context). 27 = all layers for Gemma-4-31B.
+  # Number of trailing vision encoder layers to offload to VRAM (default: 0 = pure CPU/RAM). The pooler + projector follow the last layer; the patch embedder + position table always stay in RAM. When the main model uses tensor parallelism (MP), offloaded layers are TP-sharded across the same GPUs. Non-master GPUs pay a ~300 MiB CUDA context.
   vision_gpu_layers: 0
 
-  # Weight-only precision (default: fp16 = dense). int8: per-output-channel
-  # (~2x smaller). q6/int4: per-group symmetric (~2.7x / ~4x smaller).
-  # Compute stays fp32 (CPU) / bf16 (GPU).
-  # Possible values: fp16, int8, q6, int4.
+  # Weight-only precision for the vision tower (default: fp16 = dense). int8: per-output-channel (~2x smaller). q6/int4: per-group symmetric (~2.7x / ~4x smaller). Compute stays fp32 (CPU) / bf16 (GPU).
   vision_weights: fp16
 
-  # Torch intra-op threads for CPU vision forwards (default: 0 = auto,
-  # min(16, cores)). Forwards run on a dedicated worker thread; generation
-  # is never blocked.
+  # Torch intra-op threads for CPU vision forwards (default: 0 = auto, min(16, cores)). Forwards run on a dedicated worker thread so generation is never blocked by the event loop.
   vision_cpu_threads: 0
 
-  # Soft-token cap per image (default: 280). One of 70/140/280/560/1120.
-  # The actual count is VARIABLE, set by the image's aspect-ratio-preserving
-  # resize into the patch budget (an image never exceeds this cap).
+  # Soft-token cap per image (default: 280). One of 70/140/280/560/1120. The actual count is variable, set by the image's aspect-ratio-preserving resize into the patch budget (an image never exceeds this cap).
   vision_max_soft_tokens: 280
 
-  # Max images a single prompt may process (default: 0 = unlimited).
-  # Prompts over the cap are rejected with 400. Abuse guard.
+  # Max images a single prompt may process (default: 0 = unlimited). Prompts over the cap are rejected with 400. Abuse guard.
   vision_max_images_per_prompt: 0
 
-  # Max image-processing requests running at the same time server-wide
-  # (default: 0 = unlimited). Over-cap requests get 429 + Retry-After.
+  # Max image-processing requests running at the same time server-wide (default: 0 = unlimited). Over-cap requests get 429 + Retry-After.
   vision_max_concurrent: 0
 
-  # Max image-processing requests running at the same time per API key
-  # (default: 0 = unlimited). Auth-disabled traffic shares one anonymous
-  # bucket. Over-cap requests get 429 + Retry-After.
+  # Max image-processing requests running at the same time per API key (default: 0 = unlimited). Auth-disabled traffic shares one anonymous bucket. Over-cap requests get 429 + Retry-After.
   vision_max_concurrent_per_key: 0
 
-  # Server-wide rate limit: max IMAGES processed per rolling vision_rate_window
-  # seconds (default: 0 = unlimited). Over-limit requests get 429 + Retry-After.
+  # Server-wide rate limit: max images processed per rolling vision_rate_window seconds (default: 0 = unlimited). Over-limit requests get 429 + Retry-After.
   vision_rate_limit: 0
 
-  # Per-API-key rate limit: max images per rolling window (default: 0 = unlimited).
+  # Per-API-key rate limit: max images processed per rolling vision_rate_window seconds (default: 0 = unlimited). Auth-disabled traffic shares one anonymous bucket. Over-limit requests get 429.
   vision_rate_limit_per_key: 0
 
   # Rolling window in seconds for the vision rate limits (default: 60).
@@ -916,10 +869,10 @@ sampling:
   # are folded to '. Enforcement window: the last 512 characters of generated
   # text (patterns with unbounded repetition can only match within it).
   # Per-request override: send "ban_regex" in the request body (string or list).
+  # A sampler override preset's ban_regex takes precedence over this list.
   # Requires the 'regex' Python module. Example (antislop "not X but Y" list):
   # ban_regex:
   #   - "\\bnot\\s+(?:just|only|merely)?\\s*(?:(?!but\\b|[.?!]).){1,50}?[,;:—–-]?\\s*but\\s+(?:also\\s+)?"
-  #   - "\\bit'?s\\s+not\\s+(?:just|only|merely)?\\s*(?:(?!it'?s\\b|[.?!]).){1,50}?[,;:—–-]\\s*it'?s\\s+"
   ban_regex: []
 
 # Options for development and experimentation
@@ -989,3 +942,112 @@ beavernet:
   # existing one (default: False). Use if the upstream is connected from
   # another machine (close code 4006).
   new_upstream: false
+
+# Options for the built-in landing page, live statistics and API-key registration
+web:
+  # Serve the built-in landing page at / (default: True).
+  # Shows the loaded model, live server statistics/graphs, slot activity,
+  # queue status, cache usage and the API-key registration form. Works via
+  # domain name and direct IP alike (all URLs are relative). The admin
+  # console lives at /admin (admin key required). Set false to disable the
+  # page and the /v1/web/* endpoints entirely.
+  enable: true
+
+  # Landing page title shown in the header and browser tab (default: TabbyAPI).
+  title: TabbyAPI
+
+  # Short tagline under the title (default: empty). Example: 'Community LLM inference'.
+  tagline: ''
+
+  # Optional announcement banner on the landing page (default: empty = hidden).
+  # Plain text only; rendered as text, never HTML.
+  announcement: ''
+
+  # Discord invite URL shown on the registration card (default: empty = hidden).
+  # Visitors are told to join the Discord for access. Must be an https:// URL.
+  discord_url: ''
+
+  # Accent color for the page theme, hex #rrggbb (default: #e8a33d).
+  accent_color: '#e8a33d'
+
+  # Optional footer text on the landing page (default: empty). Plain text.
+  footer: ''
+
+  # Show the live statistics/graphs section on the landing page (default: True).
+  # When false, /v1/web/stats answers 404 and the page hides all graphs.
+  show_stats: true
+
+  # Enable the API-key registration form (default: True).
+  # Registrations ALWAYS require manual admin approval at /admin; approved
+  # keys are text-only (vision/rerank/embeddings access must be granted per
+  # key by an admin). Anti-bot: proof-of-work challenge + honeypot + minimum
+  # fill time + per-IP and global caps.
+  registration_enable: true
+
+  # Proof-of-work difficulty for registration, in leading zero bits of
+  # sha256(seed:nonce) (default: 18 ≈ a fraction of a second in a browser).
+  # Raise to slow bots further; 26 is the maximum.
+  pow_bits: 18
+
+  # Global cap on pending (unreviewed) registrations (default: 25).
+  # New submissions are rejected with 429 while the cap is reached.
+  max_pending_registrations: 25
+
+  # Maximum registration submissions per IP per 24 h (default: 3).
+  registrations_per_ip_per_day: 3
+
+  # Minimum time between loading the registration form and submitting it,
+  # in milliseconds (default: 3000). Faster submissions are rejected as bots.
+  min_fill_ms: 3000
+
+  # Automatically remove user API keys unused for this many days (default: 14,
+  # 0 = disabled). Usage is timestamped per key (key_usage.yml); the legacy
+  # api_key/admin_key are never auto-removed. Keys with no recorded usage get
+  # a full grace period from the first sweep.
+  unused_key_days: 14
+
+  # Trust X-Forwarded-For for client-IP rate limiting (default: False).
+  # ONLY enable behind a trusted reverse proxy that overwrites the header;
+  # otherwise clients can spoof it to evade registration rate limits.
+  trust_proxy: false
+
+  # Optional human-readable descriptions for sampling.ban_regex patterns,
+  # shown on the landing page INSTEAD of the raw regexes (default: empty =
+  # auto-generated short summaries). One string per pattern, in order; a
+  # shorter list falls back to auto summaries for the remaining patterns.
+  regex_descriptions: []
+
+# Default per-API-key abuse limits (0 = unlimited). Individual user keys can
+# override each value via POST /v1/auth/keys/limits (stored in api_tokens.yml).
+# The legacy api_key/admin_key are always exempt.
+limits:
+  # Default cap on generated tokens per request for user keys (default: 0 =
+  # unlimited). Explicit max_tokens above the cap is rejected with 400;
+  # auto-filled lengths are clamped. Per-key override: max_tokens.
+  default_max_tokens: 0
+
+  # Default cap on prompt context size (tokens) for user keys (default: 0 =
+  # unlimited, still bounded by the model context). Larger prompts are
+  # rejected with 400. Per-key override: max_prompt_tokens.
+  default_max_prompt_tokens: 0
+
+  # Default budget of UNCACHED input (prompt) tokens per rolling minute for
+  # user keys (default: 0 = unlimited). Cached prompt-cache hits are free.
+  # Charged at request completion; exceeding answers 429 + Retry-After.
+  # Per-key override: token_budget_per_min.
+  default_token_budget_per_min: 0
+
+  # Default budget of UNCACHED input tokens per rolling hour for user keys
+  # (default: 0 = unlimited). Per-key override: token_budget_per_hour.
+  default_token_budget_per_hour: 0
+
+  # Default request rate cap per second for user keys on generation
+  # endpoints (default: 0 = unlimited). Exceeding answers 429 + Retry-After.
+  # Per-key override: rate_per_sec.
+  default_rate_per_sec: 0
+
+  # Default request rate cap per minute for user keys (default: 0 = unlimited).
+  default_rate_per_min: 0
+
+  # Default request rate cap per hour for user keys (default: 0 = unlimited).
+  default_rate_per_hour: 0

@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TabbyAPI</title>
+<link rel="stylesheet" href="/web/static/style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="page slim">
+    <span class="brand" id="brand-name">TabbyAPI</span>
+    <span class="spacer"></span>
+    <a class="admin-link" href="/admin">Admin</a>
+  </header>
+
+  <!-- Hero -->
+  <section class="hero">
+    <div class="hero-status"><span class="dot" id="status-dot"></span><span id="status-text">Connecting…</span></div>
+    <h1 id="page-title">TabbyAPI</h1>
+    <p class="tagline" id="page-tagline"></p>
+    <p class="hero-desc">Free community LLM inference. Grab an API key, point your favorite app at
+    this server, and chat — OpenAI-compatible, no setup hassle.</p>
+    <div class="hero-cta">
+      <a class="btn primary" href="#get-key">Get an API key</a>
+      <a class="btn ghost" id="discord-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Join the Discord</a>
+    </div>
+    <div class="hero-model" id="hero-model"></div>
+  </section>
+
+  <div class="banner" id="announcement" hidden></div>
+
+  <!-- At a glance -->
+  <section class="grid cols3 glance">
+    <div class="card glance-card">
+      <div class="glance-label">Server activity</div>
+      <div class="glance-big" id="t-slots">–</div>
+      <div class="glance-sub">conversations in progress</div>
+      <div class="meter"><div id="slots-bar"></div></div>
+      <div class="glance-foot"><span id="t-queue-sub">queue: –</span><span id="t-wait">–</span></div>
+    </div>
+    <div class="card glance-card">
+      <div class="glance-label">Speed right now</div>
+      <div class="glance-big" id="t-gen">–</div>
+      <div class="glance-sub">tokens per second (generation)</div>
+      <div class="glance-foot"><span>Prefill: <strong id="t-prefill">–</strong> tok/s</span><span id="t-rpm">–</span></div>
+    </div>
+    <div class="card glance-card">
+      <div class="glance-label">Room to talk</div>
+      <div class="glance-big" id="hero-ctx">–</div>
+      <div class="glance-sub">tokens of context per conversation</div>
+      <div class="meter"><div id="kv-bar"></div></div>
+      <div class="glance-foot"><span id="n-kv">KV cache: –</span><span id="t-uptime">–</span></div>
+    </div>
+  </section>
+
+  <!-- Health strip -->
+  <section class="health card" id="health-strip">
+    <div class="health-item"><span class="health-label">CPU</span><div class="meter slim-meter"><div id="m-cpu"></div></div><span class="health-val" id="t-cpu">–</span></div>
+    <div class="health-item"><span class="health-label">GPU</span><div class="meter slim-meter"><div id="m-gpu"></div></div><span class="health-val" id="n-gpu">–</span></div>
+    <div class="health-item"><span class="health-label">RAM</span><div class="meter slim-meter"><div id="m-ram"></div></div><span class="health-val" id="t-ram-sub">–</span></div>
+  </section>
+
+  <!-- Get a key -->
+  <section id="get-key" class="getkey">
+    <h2 class="section-title">Get your API key</h2>
+    <div class="steps">
+      <div class="step"><span class="step-num">1</span><span>Request a key below (or ask in the Discord).</span></div>
+      <div class="step"><span class="step-num">2</span><span>An admin approves it — usually quickly.</span></div>
+      <div class="step"><span class="step-num">3</span><span>Claim your key and start chatting.</span></div>
+    </div>
+    <div class="grid cols2" id="reg-section">
+      <div class="card" id="reg-card">
+        <h2>Request a key</h2>
+        <p class="small dim" id="discord-p">Prefer to ask a human? <a id="discord-link2" href="#" target="_blank" rel="noopener noreferrer">Join the Discord</a>.</p>
+        <form id="reg-form" autocomplete="off">
+          <label for="reg-user">Pick a username</label>
+          <input id="reg-user" name="username" maxlength="32" placeholder="e.g. coolcat42" required>
+          <label for="reg-contact">Discord handle (optional, helps us reach you)</label>
+          <input id="reg-contact" name="contact" maxlength="64" placeholder="name#1234">
+          <div class="hp" aria-hidden="true">
+            <label for="reg-website">Leave this field empty</label>
+            <input id="reg-website" name="website" tabindex="-1" autocomplete="off">
+          </div>
+          <button type="submit" id="reg-submit">Request my key</button>
+          <div class="progress" id="pow-progress" hidden><div></div></div>
+          <div class="msg" id="reg-msg"></div>
+        </form>
+        <div id="reg-result" hidden>
+          <p class="small"><strong>Save these now — the claim token is shown only once.</strong></p>
+          <div class="secret-box" id="reg-id-box"></div>
+          <div class="secret-box" id="reg-claim-box"></div>
+          <button type="button" class="secondary small" id="reg-copy">Copy both</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Claim your key</h2>
+        <p class="small dim">Already requested one? Paste your request ID and claim token here.
+        If it's still pending, check back a bit later.</p>
+        <form id="claim-form" autocomplete="off">
+          <label for="claim-id">Request ID</label>
+          <input id="claim-id" maxlength="32" required>
+          <label for="claim-token">Claim token</label>
+          <input id="claim-token" maxlength="128" required>
+          <button type="submit" id="claim-btn">Check / claim my key</button>
+          <div class="msg" id="claim-msg"></div>
+        </form>
+        <div id="claim-result" hidden>
+          <p class="small"><strong>Your API key — copy it now, it's shown only once:</strong></p>
+          <div class="secret-box" id="claim-key-box"></div>
+          <button type="button" class="secondary small" id="claim-copy">Copy key</button>
+          <p class="dim small">In your app, set the API base URL to this server and use the key as
+          <span class="mono">Authorization: Bearer &lt;key&gt;</span>.</p>
+        </div>
+        <p class="dim small" id="expiry-note"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section>
+    <h2 class="section-title">What you can do</h2>
+    <div class="grid cols3" id="feature-grid"></div>
+  </section>
+
+  <!-- Good to know -->
+  <section>
+    <h2 class="section-title">Good to know</h2>
+    <div class="card">
+      <ul class="plain friendly" id="policy-friendly"></ul>
+    </div>
+  </section>
+
+  <!-- Live charts (friendly pair) -->
+  <section id="stats-section">
+    <h2 class="section-title">Live activity</h2>
+    <div class="grid cols2">
+      <div class="card chart-card"><div class="chart-title"><span>Server usage</span><span class="now" id="n-use"></span></div><div class="chart-box"><canvas id="c-use"></canvas></div></div>
+      <div class="card chart-card"><div class="chart-title"><span>Generation speed (tok/s)</span><span class="now" id="n-gen"></span></div><div class="chart-box"><canvas id="c-gen"></canvas></div></div>
+    </div>
+
+    <details class="more" id="details-stats">
+      <summary>Detailed statistics (CPU, GPUs, caches…)</summary>
+      <div class="tiles" id="tiles">
+        <div class="tile"><div class="label">Slots in use</div><div class="value" id="t-slots2">–</div><div class="sub" id="t-slots-sub"></div></div>
+        <div class="tile"><div class="label">Waiting in queue</div><div class="value" id="t-queue">–</div><div class="sub">requests</div></div>
+        <div class="tile"><div class="label">Requests/min</div><div class="value" id="t-rpm2">–</div><div class="sub" id="t-total-sub"></div></div>
+        <div class="tile"><div class="label">Draft acceptance</div><div class="value" id="t-accept">–</div><div class="sub" id="t-accept-sub"></div></div>
+      </div>
+      <div class="grid cols2" id="charts">
+        <div class="card chart-card"><div class="chart-title"><span>CPU / RAM load (%)</span><span class="now" id="n-cpu"></span></div><div class="chart-box"><canvas id="c-cpu"></canvas></div></div>
+        <div class="card chart-card"><div class="chart-title"><span>GPU utilization (%)</span><span class="now" id="n-gpu2"></span></div><div class="chart-box"><canvas id="c-gpu"></canvas></div></div>
+        <div class="card chart-card"><div class="chart-title"><span>GPU VRAM used (GB)</span><span class="now" id="n-vram"></span></div><div class="chart-box"><canvas id="c-vram"></canvas></div></div>
+        <div class="card chart-card"><div class="chart-title"><span>Prefill speed (tok/s)</span><span class="now" id="n-prefill"></span></div><div class="chart-box"><canvas id="c-prefill"></canvas></div></div>
+        <div class="card chart-card"><div class="chart-title"><span>KV cache free — all slots (%)</span><span class="now" id="n-kv2"></span></div><div class="chart-box"><canvas id="c-kv"></canvas></div></div>
+        <div class="card chart-card"><div class="chart-title"><span>Prompt cache offload fill (%)</span><span class="now" id="n-cold"></span></div><div class="chart-box"><canvas id="c-cold"></canvas></div></div>
+      </div>
+      <p class="dim small" id="stats-note"></p>
+    </details>
+  </section>
+
+  <!-- Technical details -->
+  <details class="more" id="details-tech">
+    <summary>Technical details (model, samplers, API options)</summary>
+    <div class="grid cols2" style="margin-top:12px">
+      <div class="card">
+        <h2>Loaded model</h2>
+        <div class="kv" id="model-kv"></div>
+        <h2 style="margin-top:16px">Serving policies</h2>
+        <div class="kv" id="policy-kv"></div>
+        <h3>Text-filter rules <span class="dim small" id="regex-count"></span></h3>
+        <ul class="plain small" id="regex-list"></ul>
+      </div>
+      <div class="card">
+        <h2>API &amp; options</h2>
+        <div class="kv" id="api-kv"></div>
+        <h3>Supported samplers</h3>
+        <div id="samplers"></div>
+        <p class="dim small" id="preset-note"></p>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h2>Embeddings · Rerank · Vision</h2>
+      <div id="aux-models"></div>
+      <p class="dim small">Access to these models is granted per API key by an admin.
+      Keys issued through registration are text-only by default.</p>
+    </div>
+  </details>
+
+  <footer class="page">
+    <span id="footer-text"></span>
+    <span class="dim" id="footer-default">Powered by tabbyAPI (ReadyArt fork) · OpenAI-compatible API at /v1</span>
+  </footer>
+</div>
+<script src="/web/static/app.js"></script>
+</body>
+</html>

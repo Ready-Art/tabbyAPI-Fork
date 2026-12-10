@@ -50,6 +50,14 @@ def _set_request_key(test_key: Optional[str]):
     """Record the authenticated key + its user identifier for this request."""
     current_api_key.set(test_key)
     current_user_id.set(AUTH_KEYS.user_for_key(test_key) if (AUTH_KEYS and test_key) else None)
+    # Timestamped per-key usage (unused-key auto-removal + admin usage view).
+    if test_key:
+        try:
+            from common import key_usage
+
+            key_usage.record(test_key)
+        except Exception:
+            pass
 
 
 class UserKey(BaseModel):
@@ -59,7 +67,16 @@ class UserKey(BaseModel):
     ``allow_embeddings`` gates the /v1/embeddings endpoint, ``allow_rerank``
     gates /rerank + /v1/rerank, and ``allow_vision`` gates image input on chat
     completions for this key (opt-in per key; the legacy api_key/admin_key always
-    have access)."""
+    have access).
+
+    Per-key abuse limits (None = fall back to config ``limits:`` defaults;
+    0 = unlimited): max_tokens, max_prompt_tokens, token_budget_per_min/hour
+    (UNCACHED input tokens), rate_per_sec/min/hour (request counts).
+
+    ``ip`` is the registrant's client IP, written ONCE at registration approval
+    and never updated or cleared by any key mutation (all mutators copy with
+    explicit field updates). An append-only audit line is also written at
+    approval (key_ip_audit.jsonl) so the record survives key removal."""
 
     key: str
     user: str = ""
@@ -67,6 +84,14 @@ class UserKey(BaseModel):
     allow_embeddings: bool = False
     allow_rerank: bool = False
     allow_vision: bool = False
+    max_tokens: Optional[int] = None
+    max_prompt_tokens: Optional[int] = None
+    token_budget_per_min: Optional[int] = None
+    token_budget_per_hour: Optional[int] = None
+    rate_per_sec: Optional[int] = None
+    rate_per_min: Optional[int] = None
+    rate_per_hour: Optional[int] = None
+    ip: Optional[str] = None
 
 
 class AuthKeys(BaseModel):
@@ -295,23 +320,72 @@ def add_user_key(
     allow_embeddings: bool = False,
     allow_rerank: bool = False,
     allow_vision: bool = False,
+    ip: Optional[str] = None,
+    limits: Optional[dict] = None,
 ) -> UserKey:
     """Add a user key (generate a random one if absent). Raises ValueError on a
-    duplicate key. Persists immediately; effective without restart."""
+    duplicate key. Persists immediately; effective without restart.
+
+    ``ip`` (registrant client IP) is written once here and never mutated later.
+    ``limits`` optionally sets per-key abuse limits at creation."""
     if AUTH_KEYS is None:
         raise ValueError("Auth is disabled; no key store")
     key = key or secrets.token_hex(16)
+    limit_fields = {
+        k: int(v) for k, v in (limits or {}).items()
+        if k in _LIMIT_FIELDS and v is not None
+    }
     with _key_lock:
         if any(uk.key == key for uk in AUTH_KEYS.user_keys) or key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
             raise ValueError("Key already exists")
         uk = UserKey(
             key=key, user=user or "", banned=False,
             allow_embeddings=allow_embeddings, allow_rerank=allow_rerank,
-            allow_vision=allow_vision,
+            allow_vision=allow_vision, ip=ip, **limit_fields,
         )
         AUTH_KEYS.user_keys = AUTH_KEYS.user_keys + [uk]
         _persist_keys()
     return uk
+
+
+# Per-key abuse-limit fields (common/key_limits.py resolves effective values).
+_LIMIT_FIELDS = (
+    "max_tokens", "max_prompt_tokens", "token_budget_per_min",
+    "token_budget_per_hour", "rate_per_sec", "rate_per_min", "rate_per_hour",
+)
+
+
+def set_user_key_limits(key: str, limits: dict) -> bool:
+    """Set per-key abuse limits (None clears a field -> config default applies).
+    Never touches the key's ip/identity/permissions. Persists; hot-effective."""
+    if AUTH_KEYS is None:
+        return False
+    updates = {}
+    for f in _LIMIT_FIELDS:
+        if f in limits:
+            v = limits[f]
+            if v is None:
+                updates[f] = None
+            else:
+                v = int(v)
+                if v < 0:
+                    raise ValueError(f"{f} must be >= 0 (0 = unlimited)")
+                updates[f] = v
+    if not updates:
+        return False
+    with _key_lock:
+        found = False
+        new_list = []
+        for uk in AUTH_KEYS.user_keys:
+            if uk.key == key:
+                uk = uk.model_copy(update=updates)
+                found = True
+            new_list.append(uk)
+        if not found:
+            return False
+        AUTH_KEYS.user_keys = new_list
+        _persist_keys()
+    return True
 
 
 def remove_user_key(key: str) -> bool:

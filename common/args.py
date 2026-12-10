@@ -8,20 +8,21 @@ from common.config_models import TabbyConfigModel
 from common.utils import is_list_type, unwrap, unwrap_optional_type
 
 
-def add_field_to_group(group, field_name, field_type, field) -> None:
+def add_field_to_group(group, field_name, field_type, field, option=None) -> None:
     """
     Adds a Pydantic field to an argparse argument group.
     """
 
     kwargs = {
         "help": field.description if field.description else "No description available",
+        "dest": field_name,
     }
 
     # If the inner type contains a list, specify argparse as such
     if is_list_type(field_type):
         kwargs["nargs"] = "+"
 
-    group.add_argument(f"--{field_name}", **kwargs)
+    group.add_argument(unwrap(option, f"--{field_name}"), **kwargs)
 
 
 def init_argparser(
@@ -38,6 +39,7 @@ def init_argparser(
     add_subcommands(parser)
 
     # Loop through each top-level field in the config
+    seen_options = set()
     for field_name, field_info in TabbyConfigModel.model_fields.items():
         field_type = unwrap_optional_type(field_info.annotation)
         group = parser.add_argument_group(field_name, description=f"Arguments for {field_name}")
@@ -45,9 +47,17 @@ def init_argparser(
         # Check if the field_type is a Pydantic model
         if issubclass(field_type, BaseModel):
             for sub_field_name, sub_field_info in field_type.model_fields.items():
-                sub_field_name = sub_field_name.replace("_", "-")
+                dashed_name = sub_field_name.replace("_", "-")
                 sub_field_type = sub_field_info.annotation
-                add_field_to_group(group, sub_field_name, sub_field_type, sub_field_info)
+                # Sections can share field names (e.g. beavernet.enable and
+                # web.enable): the first keeps --<field>, later ones get a
+                # section-prefixed --<section>-<field>. dest stays the field
+                # name so convert_args_to_dict maps it to the right section.
+                option = f"--{dashed_name}"
+                if option in seen_options:
+                    option = f"--{field_name}-{dashed_name}"
+                seen_options.add(option)
+                add_field_to_group(group, sub_field_name, sub_field_type, sub_field_info, option)
         else:
             field_name = field_name.replace("_", "-")
             group.add_argument(f"--{field_name}", help=f"Argument for {field_name}")

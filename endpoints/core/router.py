@@ -10,7 +10,7 @@ from common import model, sampling
 from common.auth import (
     check_admin_key, check_api_key, get_key_permission,
     list_user_keys, add_user_key, remove_user_key, set_user_key_banned, reload_auth_keys,
-    set_user_key_embeddings, set_user_key_rerank, set_user_key_vision,
+    set_user_key_embeddings, set_user_key_rerank, set_user_key_vision, set_user_key_limits,
 )
 from common.downloader import hf_repo_download
 from common.model import check_embeddings_container, check_model_container
@@ -23,7 +23,7 @@ from endpoints.OAI.utils.chat_completion import format_messages_with_template
 from endpoints.core.types.auth import AuthPermissionResponse
 from endpoints.core.types.keys import (
     KeyAddRequest, KeyRemoveRequest, KeyBanRequest, KeyEmbeddingsRequest, KeyRerankRequest,
-    KeyVisionRequest, KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
+    KeyVisionRequest, KeyLimitsRequest, KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
 )
 from endpoints.core.types.download import DownloadRequest, DownloadResponse
 from endpoints.core.types.lora import LoraList, LoraLoadRequest, LoraLoadResponse
@@ -495,12 +495,9 @@ async def key_permission(request: Request) -> AuthPermissionResponse:
 
 @router.get("/v1/auth/keys", dependencies=[Depends(check_admin_key)])
 async def keys_list() -> KeyListResponse:
-    """List user API keys with their identifiers, ban state, embedding/rerank/vision access."""
-    return KeyListResponse(keys=[KeyInfo(key=uk.key, user=uk.user, banned=uk.banned,
-                                         allow_embeddings=uk.allow_embeddings,
-                                         allow_rerank=uk.allow_rerank,
-                                         allow_vision=uk.allow_vision)
-                                 for uk in list_user_keys()])
+    """List user API keys with their identifiers, ban state, embedding/rerank/vision
+    access, per-key abuse limits and the immutable registrant IP."""
+    return KeyListResponse(keys=[KeyInfo(**uk.model_dump()) for uk in list_user_keys()])
 
 
 @router.post("/v1/auth/keys/add", dependencies=[Depends(check_admin_key)])
@@ -550,6 +547,19 @@ async def keys_vision(data: KeyVisionRequest) -> KeyOpResponse:
     Effective immediately (no restart)."""
     ok = set_user_key_vision(data.key, data.allowed)
     return KeyOpResponse(success=ok, detail="" if ok else "key not found")
+
+
+@router.post("/v1/auth/keys/limits", dependencies=[Depends(check_admin_key)])
+async def keys_limits(data: KeyLimitsRequest) -> KeyOpResponse:
+    """Set per-key abuse limits (max_tokens, max_prompt_tokens, uncached-input
+    token budgets per min/hour, request rates per sec/min/hour). 0 = unlimited,
+    null = fall back to the config limits: default. Effective immediately.
+    The registrant IP on a key is immutable and never touched here."""
+    try:
+        ok = set_user_key_limits(data.key, data.limits)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return KeyOpResponse(success=ok, detail="" if ok else "key not found or no valid fields")
 
 
 @router.post("/v1/auth/reload", dependencies=[Depends(check_admin_key)])

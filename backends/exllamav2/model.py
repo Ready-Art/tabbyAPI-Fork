@@ -1984,6 +1984,12 @@ class ExllamaV2Container(BaseModelContainer):
                 f"of {self.config.max_seq_len} tokens"
             )
 
+        # Per-key prompt-context cap (early rejection before the stream commits
+        # HTTP 200; the generation path re-checks for non-streaming requests).
+        from common import key_limits
+
+        key_limits.check_prompt_size(context_len)
+
     def get_logprobs(self, token_ids: torch.Tensor, token_probs: torch.Tensor):
         top_tokens = [
             self.tokenizer.extended_id_to_piece.get(
@@ -2359,6 +2365,28 @@ class ExllamaV2Container(BaseModelContainer):
             "full_text": full_text,
         }
 
+        # Landing-page live statistics (combined prefill/gen T/s, queue wait,
+        # requests/min). Never breaks a generation on stats failure.
+        try:
+            from common import webstats
+
+            webstats.record_completion(finish_chunk)
+        except Exception:
+            pass
+
+        # Per-key input-token budget: charge UNCACHED prompt tokens only
+        # (cache hits are free). Runs in the request context, so the
+        # authenticated key is available.
+        try:
+            from common import key_limits
+            from common.auth import current_api_key
+
+            key_limits.charge_tokens(
+                current_api_key.get(), int(max(0, prompt_tokens - cached_tokens))
+            )
+        except Exception:
+            pass
+
         return finish_chunk
 
     async def generate_gen(
@@ -2562,6 +2590,14 @@ class ExllamaV2Container(BaseModelContainer):
                 f"{preamble} length {context_to_check} exceeds the available context size "
                 f"of {self.config.max_seq_len} tokens"
             )
+
+        # Per-key abuse limits (ReadyArt): prompt-context cap + generation-length
+        # cap. Explicit max_tokens above the key's cap is rejected; auto-filled
+        # lengths are clamped. Legacy owner keys are exempt.
+        from common import key_limits
+
+        key_limits.check_prompt_size(context_to_check)
+        max_tokens = key_limits.apply_max_tokens_cap(max_tokens, params.max_tokens)
 
         # Check total required pages for CFG request to avoid overallocation
         if negative_prompt and (
