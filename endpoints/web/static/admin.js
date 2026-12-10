@@ -94,22 +94,41 @@ function enterConsole() {
   refreshLimits();
 }
 
+/* ---------------------------------------------------------------- search */
+function matches(q, values) {
+  if (!q) return true;
+  return values.some((v) => String(v || "").toLowerCase().includes(q));
+}
+
 /* ---------------------------------------------------------------- registrations */
+let lastRegsData = null;
+
 async function refreshRegs() {
+  try {
+    lastRegsData = await api("/v1/web/admin/registrations");
+    renderRegs();
+  } catch (e) {
+    setMsg($("reg-msg"), e.message, false);
+  }
+}
+
+function renderRegs() {
   const tbody = $("reg-tbody");
   const msg = $("reg-msg");
-  try {
-    const data = await api("/v1/web/admin/registrations");
-    tbody.textContent = "";
-    const regs = (data.registrations || []).slice().sort((a, b) => b.created - a.created);
-    if (!regs.length) {
-      const tr = el("tr");
-      const td = el("td", "dim", "No registration requests.");
-      td.colSpan = 7;
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    }
-    for (const r of regs) {
+  if (!lastRegsData) return;
+  const q = $("reg-search").value.trim().toLowerCase();
+  const all = (lastRegsData.registrations || []).slice().sort((a, b) => b.created - a.created);
+  const regs = all.filter((r) => matches(q, [r.user, r.contact, r.ip, r.status, r.note]));
+  $("reg-count").textContent = q ? `${regs.length} of ${all.length}` : `${all.length} total`;
+  tbody.textContent = "";
+  if (!regs.length) {
+    const tr = el("tr");
+    const td = el("td", "dim", q ? "No matches." : "No registration requests.");
+    td.colSpan = 7;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+  for (const r of regs) {
       const tr = el("tr");
       tr.appendChild(el("td", null, r.user));
       tr.appendChild(el("td", null, r.contact || "–"));
@@ -148,31 +167,43 @@ async function refreshRegs() {
       }
       tr.appendChild(act);
       tbody.appendChild(tr);
-    }
-  } catch (e) {
-    setMsg(msg, e.message, false);
   }
 }
 
 /* ---------------------------------------------------------------- keys */
+let lastKeysData = null;
+
 async function refreshKeys() {
-  const tbody = $("keys-tbody");
-  const msg = $("keys-msg");
   try {
     const data = await api("/v1/web/admin/usage");
+    lastKeysData = data;
     defaultLimits = data.default_limits || {};
     $("expiry-note").textContent = data.unused_key_days > 0
       ? `Keys unused for ${data.unused_key_days} days are removed automatically (hourly sweep).`
       : "Automatic unused-key removal is disabled.";
-    tbody.textContent = "";
-    if (!data.keys.length) {
-      const tr = el("tr");
-      const td = el("td", "dim", "No user keys.");
-      td.colSpan = 9;
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    }
-    for (const k of data.keys) {
+    renderKeys();
+  } catch (e) {
+    setMsg($("keys-msg"), e.message, false);
+  }
+}
+
+function renderKeys() {
+  const tbody = $("keys-tbody");
+  const msg = $("keys-msg");
+  if (!lastKeysData) return;
+  const q = $("keys-search").value.trim().toLowerCase();
+  const all = lastKeysData.keys || [];
+  const keys = all.filter((k) => matches(q, [k.user, k.key, k.ip]));
+  $("keys-count").textContent = q ? `${keys.length} of ${all.length}` : `${all.length} total`;
+  tbody.textContent = "";
+  if (!keys.length) {
+    const tr = el("tr");
+    const td = el("td", "dim", q ? "No matches." : "No user keys.");
+    td.colSpan = 9;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+  for (const k of keys) {
       const tr = el("tr");
       tr.appendChild(el("td", null, k.user || "(unnamed)"));
       const ipTd = el("td", "mono small", k.ip || "–");
@@ -239,9 +270,6 @@ async function refreshKeys() {
       if (k.banned) tr.style.opacity = "0.55";
       tr.appendChild(act);
       tbody.appendChild(tr);
-    }
-  } catch (e) {
-    setMsg(msg, e.message, false);
   }
 }
 
@@ -348,6 +376,8 @@ $("tab-reg").addEventListener("click", () => showTab("reg"));
 $("tab-keys").addEventListener("click", () => showTab("keys"));
 $("reg-refresh").addEventListener("click", refreshRegs);
 $("keys-refresh").addEventListener("click", () => { refreshKeys(); refreshLimits(); });
+$("reg-search").addEventListener("input", renderRegs);
+$("keys-search").addEventListener("input", renderKeys);
 $("addkey-form").addEventListener("submit", doAddKey);
 $("limits-form").addEventListener("submit", doSaveLimits);
 $("limits-key").addEventListener("change", renderLimitFields);

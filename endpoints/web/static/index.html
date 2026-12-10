@@ -23,7 +23,7 @@
     <p class="hero-desc">Free community LLM inference. Grab an API key, point your favorite app at
     this server, and chat — OpenAI-compatible, no setup hassle.</p>
     <div class="hero-cta">
-      <a class="btn primary" href="#get-key">Get an API key</a>
+      <a class="btn primary" href="#reg-card">Get an API key</a>
       <a class="btn ghost" id="discord-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Join the Discord</a>
     </div>
     <div class="hero-model" id="hero-model"></div>
@@ -71,8 +71,10 @@
       <div class="step"><span class="step-num">3</span><span>Claim your key and start chatting.</span></div>
     </div>
     <div class="grid cols2" id="reg-section">
-      <div class="card" id="reg-card">
-        <h2>Request a key</h2>
+      <div class="card start-here" id="reg-card">
+        <h2>Request a key <span class="badge on">start here</span></h2>
+        <p class="small dim">New here? Pick a username and press the button — an admin approves
+        your request, then you collect your key with the form on the right.</p>
         <p class="small dim" id="discord-p">Prefer to ask a human? <a id="discord-link2" href="#" target="_blank" rel="noopener noreferrer">Join the Discord</a>.</p>
         <form id="reg-form" autocomplete="off">
           <label for="reg-user">Pick a username</label>
@@ -95,10 +97,10 @@
         </div>
       </div>
 
-      <div class="card">
-        <h2>Claim your key</h2>
-        <p class="small dim">Already requested one? Paste your request ID and claim token here.
-        If it's still pending, check back a bit later.</p>
+      <div class="card" id="claim-card">
+        <h2>Step 2 · Claim your key</h2>
+        <p class="small dim">Already requested one and got approved? Paste your request ID and
+        claim token here. If it's still pending, check back a bit later.</p>
         <form id="claim-form" autocomplete="off">
           <label for="claim-id">Request ID</label>
           <input id="claim-id" maxlength="32" required>

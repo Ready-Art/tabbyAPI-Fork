@@ -41,7 +41,11 @@
       <p class="small dim">Approving creates a <strong>text-only</strong> user key (embeddings,
       rerank and vision access stay off until granted on the Keys tab). The requester collects
       the key once with their claim token.</p>
-      <button type="button" class="secondary small" id="reg-refresh">Refresh</button>
+      <div class="search-row">
+        <input id="reg-search" type="search" placeholder="Search user, contact, IP, status…" autocomplete="off">
+        <span class="dim small" id="reg-count"></span>
+        <button type="button" class="secondary small" id="reg-refresh">Refresh</button>
+      </div>
       <div class="table-scroll" style="margin-top:10px">
         <table>
           <thead><tr>
@@ -56,7 +60,11 @@
     <div class="card" id="panel-keys" hidden>
       <h2>User API keys</h2>
       <p class="small dim" id="expiry-note"></p>
-      <button type="button" class="secondary small" id="keys-refresh">Refresh</button>
+      <div class="search-row">
+        <input id="keys-search" type="search" placeholder="Search user, key, IP…" autocomplete="off">
+        <span class="dim small" id="keys-count"></span>
+        <button type="button" class="secondary small" id="keys-refresh">Refresh</button>
+      </div>
       <div class="table-scroll" style="margin-top:10px">
         <table>
           <thead><tr>
