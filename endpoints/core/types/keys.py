@@ -15,6 +15,12 @@ class KeyAddRequest(BaseModel):
     allow_vision: bool = Field(
         default=False, description="Allow this key to send images on chat completions"
     )
+    allow_tts: bool = Field(
+        default=False, description="Allow this key to use the TTS proxy (/v1/audio/speech)"
+    )
+    allow_comfyui: bool = Field(
+        default=False, description="Allow this key to use the ComfyUI proxy (/v1/comfyui/*)"
+    )
 
 
 class KeyRemoveRequest(BaseModel):
@@ -41,6 +47,16 @@ class KeyVisionRequest(BaseModel):
     allowed: bool = True
 
 
+class KeyTtsRequest(BaseModel):
+    key: str
+    allowed: bool = True
+
+
+class KeyComfyuiRequest(BaseModel):
+    key: str
+    allowed: bool = True
+
+
 class KeyLimitsRequest(BaseModel):
     key: str
     limits: dict = Field(
@@ -61,6 +77,8 @@ class KeyInfo(BaseModel):
     allow_embeddings: bool = False
     allow_rerank: bool = False
     allow_vision: bool = False
+    allow_tts: bool = False
+    allow_comfyui: bool = False
     ip: Optional[str] = None
     max_tokens: Optional[int] = None
     max_prompt_tokens: Optional[int] = None

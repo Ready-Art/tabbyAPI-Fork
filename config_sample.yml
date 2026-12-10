@@ -1063,3 +1063,69 @@ limits:
 
   # Default request rate cap per hour for user keys (default: 0 = unlimited).
   default_rate_per_hour: 0
+
+# Authenticated proxies for internal generation services (TTS, ComfyUI).
+# End users always connect through tabbyAPI with their API key; the proxied
+# services stay internal. Per-key feature gates and rate limits apply.
+proxy:
+  # Authenticated proxy for an internal faster-qwen3-tts OpenAI-compatible
+  # TTS server (POST /v1/audio/speech). End users only ever talk to tabbyAPI;
+  # the upstream URL is internal and never exposed in responses or errors.
+  tts:
+    # Enable the TTS proxy (default: False). Exposes POST /v1/audio/speech
+    # and GET /v1/audio/voices, forwarded to the internal faster-qwen3-tts
+    # server at base_url. Requires an API key with TTS access (user keys:
+    # allow_tts, granted via POST /v1/auth/keys/tts; legacy api/admin keys
+    # always have access). Per-key request rate limits apply.
+    enable: false
+
+    # Internal base URL of the faster-qwen3-tts OpenAI-compatible server
+    # (default: http://127.0.0.1:8000). Never shown to end users: redirects
+    # are not followed and upstream errors are sanitized.
+    base_url: http://127.0.0.1:8000
+
+    # Voice used when a request omits 'voice' (default: sohee — warm Korean
+    # female voice, Qwen3-TTS CustomVoice). Any voice the upstream server
+    # knows can be requested explicitly; unknown voices fall back to the
+    # upstream's own default.
+    default_voice: sohee
+
+    # Model name sent upstream when a request omits 'model' (default: tts-1).
+    default_model: tts-1
+
+    # Voice IDs advertised by GET /v1/audio/voices (default: the nine
+    # Qwen3-TTS CustomVoice speakers). Informational for clients — requests
+    # are not restricted to this list; set it to the voices your upstream
+    # server actually has configured (e.g. voices.json clone names).
+    voices: ["sohee", "serena", "vivian", "uncle_fu", "dylan", "eric", "ryan", "aiden",
+      "ono_anna"]
+
+    # Upstream request timeout in seconds (default: 300).
+    timeout: 300
+
+    # Global cap on speech input text length in characters (default: 0 =
+    # unlimited). Longer inputs are rejected with 400 before reaching the
+    # upstream. Per-key request rate limits apply on top.
+    max_input_chars: 0
+
+  # Authenticated proxy for an internal ComfyUI server. Exposes the ComfyUI
+  # workflow API under /v1/comfyui/* with per-key ownership isolation: a user
+  # key only sees its own prompts, history entries, queue items and output
+  # files. Destructive/admin endpoints (/free, /interrupt, queue/history
+  # clears, userdata) are never proxied. The upstream URL is never exposed.
+  comfyui:
+    # Enable the ComfyUI proxy (default: False). Requires an API key with
+    # ComfyUI access (user keys: allow_comfyui, granted via
+    # POST /v1/auth/keys/comfyui; legacy api/admin keys always have access
+    # and see all prompts/outputs). Per-key request rate limits apply.
+    enable: false
+
+    # Internal base URL of the ComfyUI server (default: http://127.0.0.1:8188).
+    # Never shown to end users: redirects are not followed and upstream
+    # errors are sanitized.
+    base_url: http://127.0.0.1:8188
+
+    # Upstream request timeout in seconds (default: 600). Workflow queueing
+    # and image generation can take a while; /view and /history polling are
+    # fast regardless.
+    timeout: 600

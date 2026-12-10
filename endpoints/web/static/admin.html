@@ -39,8 +39,8 @@
     <div class="card" id="panel-reg">
       <h2>Key registration requests</h2>
       <p class="small dim">Approving creates a <strong>text-only</strong> user key (embeddings,
-      rerank and vision access stay off until granted on the Keys tab). The requester collects
-      the key once with their claim token.</p>
+      rerank, vision, TTS and ComfyUI access stay off until granted on the Keys tab). The requester
+      collects the key once with their claim token.</p>
       <div class="search-row">
         <input id="reg-search" type="search" placeholder="Search user, contact, IP, status…" autocomplete="off">
         <span class="dim small" id="reg-count"></span>
@@ -69,7 +69,7 @@
         <table>
           <thead><tr>
             <th>User</th><th>Registrant IP</th><th>Key</th><th>Requests</th><th>Last used</th>
-            <th>Embed</th><th>Rerank</th><th>Vision</th><th>Actions</th>
+            <th>Embed</th><th>Rerank</th><th>Vision</th><th>TTS</th><th>Comfy</th><th>Actions</th>
           </tr></thead>
           <tbody id="keys-tbody"></tbody>
         </table>
@@ -97,6 +97,6 @@
 
   <footer class="page"><span class="dim">Admin actions are logged server-side. Keys are secrets — share them only with their owner.</span></footer>
 </div>
-<script src="/web/static/admin.js?v=20261210c"></script>
+<script src="/web/static/admin.js?v=20261210d"></script>
 </body>
 </html>

@@ -11,6 +11,7 @@ from common.auth import (
     check_admin_key, check_api_key, get_key_permission,
     list_user_keys, add_user_key, remove_user_key, set_user_key_banned, reload_auth_keys,
     set_user_key_embeddings, set_user_key_rerank, set_user_key_vision, set_user_key_limits,
+    set_user_key_tts, set_user_key_comfyui,
 )
 from common.downloader import hf_repo_download
 from common.model import check_embeddings_container, check_model_container
@@ -23,7 +24,8 @@ from endpoints.OAI.utils.chat_completion import format_messages_with_template
 from endpoints.core.types.auth import AuthPermissionResponse
 from endpoints.core.types.keys import (
     KeyAddRequest, KeyRemoveRequest, KeyBanRequest, KeyEmbeddingsRequest, KeyRerankRequest,
-    KeyVisionRequest, KeyLimitsRequest, KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
+    KeyVisionRequest, KeyTtsRequest, KeyComfyuiRequest, KeyLimitsRequest,
+    KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
 )
 from endpoints.core.types.download import DownloadRequest, DownloadResponse
 from endpoints.core.types.lora import LoraList, LoraLoadRequest, LoraLoadResponse
@@ -495,8 +497,8 @@ async def key_permission(request: Request) -> AuthPermissionResponse:
 
 @router.get("/v1/auth/keys", dependencies=[Depends(check_admin_key)])
 async def keys_list() -> KeyListResponse:
-    """List user API keys with their identifiers, ban state, embedding/rerank/vision
-    access, per-key abuse limits and the immutable registrant IP."""
+    """List user API keys with their identifiers, ban state, embedding/rerank/
+    vision/TTS/ComfyUI access, per-key abuse limits and the immutable registrant IP."""
     return KeyListResponse(keys=[KeyInfo(**uk.model_dump()) for uk in list_user_keys()])
 
 
@@ -505,7 +507,7 @@ async def keys_add(data: KeyAddRequest) -> KeyAddResponse:
     """Add a user API key (generated if absent). Effective immediately."""
     try:
         uk = add_user_key(data.user, data.key, data.allow_embeddings, data.allow_rerank,
-                          data.allow_vision)
+                          data.allow_vision, data.allow_tts, data.allow_comfyui)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return KeyAddResponse(key=uk.key, user=uk.user)
@@ -546,6 +548,22 @@ async def keys_vision(data: KeyVisionRequest) -> KeyOpResponse:
     """Grant or revoke vision (image input on chat completions) for a user key.
     Effective immediately (no restart)."""
     ok = set_user_key_vision(data.key, data.allowed)
+    return KeyOpResponse(success=ok, detail="" if ok else "key not found")
+
+
+@router.post("/v1/auth/keys/tts", dependencies=[Depends(check_admin_key)])
+async def keys_tts(data: KeyTtsRequest) -> KeyOpResponse:
+    """Grant or revoke TTS-proxy access (/v1/audio/speech, /v1/audio/voices) for
+    a user key. Effective immediately (no restart)."""
+    ok = set_user_key_tts(data.key, data.allowed)
+    return KeyOpResponse(success=ok, detail="" if ok else "key not found")
+
+
+@router.post("/v1/auth/keys/comfyui", dependencies=[Depends(check_admin_key)])
+async def keys_comfyui(data: KeyComfyuiRequest) -> KeyOpResponse:
+    """Grant or revoke ComfyUI-proxy access (/v1/comfyui/*) for a user key.
+    Effective immediately (no restart)."""
+    ok = set_user_key_comfyui(data.key, data.allowed)
     return KeyOpResponse(success=ok, detail="" if ok else "key not found")
 
 

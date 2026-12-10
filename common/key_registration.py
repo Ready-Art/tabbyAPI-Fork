@@ -352,7 +352,8 @@ def approve(rid: str) -> dict:
             try:
                 uk = auth.add_user_key(
                     r["user"], allow_embeddings=False, allow_rerank=False,
-                    allow_vision=False, ip=r.get("ip"),
+                    allow_vision=False, allow_tts=False, allow_comfyui=False,
+                    ip=r.get("ip"),
                 )
             except ValueError as e:
                 raise RegistrationError(str(e)) from e

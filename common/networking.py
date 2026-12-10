@@ -5,7 +5,7 @@ import json
 import socket
 import time
 import traceback
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, WebSocket
 from loguru import logger
 from common.logger import xlogger
 from pydantic import BaseModel
@@ -198,15 +198,23 @@ def is_port_in_use(port: int) -> bool:
         return test_socket.connect_ex(("localhost", port)) == 0
 
 
-async def add_request_id(request: Request):
-    """FastAPI depends to add a UUID to a request's state."""
+async def add_request_id(request: Request = None, websocket: WebSocket = None):
+    """FastAPI depends to add a UUID to a request's state.
 
-    request.state.id = uuid4().hex
-    return request
+    App-level dependencies also run for WebSocket scopes (the ComfyUI proxy's
+    /v1/comfyui/ws route), so accept either connection type."""
+
+    conn = request if request is not None else websocket
+    conn.state.id = uuid4().hex
+    return conn
 
 
-async def log_request(request: Request):
-    """FastAPI depends to log a request to the user."""
+async def log_request(request: Request = None, websocket: WebSocket = None):
+    """FastAPI depends to log a request to the user. HTTP only — WebSocket
+    connections are skipped (no method/body to log)."""
+
+    if request is None:
+        return
 
     log_message = [f"Information for {request.method} request {request.state.id}:"]
 

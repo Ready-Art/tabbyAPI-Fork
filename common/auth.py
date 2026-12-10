@@ -65,9 +65,10 @@ class UserKey(BaseModel):
     Managed hot (add/remove/ban) via the admin endpoints without a restart.
 
     ``allow_embeddings`` gates the /v1/embeddings endpoint, ``allow_rerank``
-    gates /rerank + /v1/rerank, and ``allow_vision`` gates image input on chat
-    completions for this key (opt-in per key; the legacy api_key/admin_key always
-    have access).
+    gates /rerank + /v1/rerank, ``allow_vision`` gates image input on chat
+    completions, ``allow_tts`` gates the /v1/audio/speech TTS proxy and
+    ``allow_comfyui`` gates the /v1/comfyui/* ComfyUI proxy for this key
+    (opt-in per key; the legacy api_key/admin_key always have access).
 
     Per-key abuse limits (None = fall back to config ``limits:`` defaults;
     0 = unlimited): max_tokens, max_prompt_tokens, token_budget_per_min/hour
@@ -84,6 +85,8 @@ class UserKey(BaseModel):
     allow_embeddings: bool = False
     allow_rerank: bool = False
     allow_vision: bool = False
+    allow_tts: bool = False
+    allow_comfyui: bool = False
     max_tokens: Optional[int] = None
     max_prompt_tokens: Optional[int] = None
     token_budget_per_min: Optional[int] = None
@@ -320,6 +323,8 @@ def add_user_key(
     allow_embeddings: bool = False,
     allow_rerank: bool = False,
     allow_vision: bool = False,
+    allow_tts: bool = False,
+    allow_comfyui: bool = False,
     ip: Optional[str] = None,
     limits: Optional[dict] = None,
 ) -> UserKey:
@@ -341,7 +346,8 @@ def add_user_key(
         uk = UserKey(
             key=key, user=user or "", banned=False,
             allow_embeddings=allow_embeddings, allow_rerank=allow_rerank,
-            allow_vision=allow_vision, ip=ip, **limit_fields,
+            allow_vision=allow_vision, allow_tts=allow_tts,
+            allow_comfyui=allow_comfyui, ip=ip, **limit_fields,
         )
         AUTH_KEYS.user_keys = AUTH_KEYS.user_keys + [uk]
         _persist_keys()
@@ -563,4 +569,100 @@ def check_vision_permission_sync():
             403,
             "This API key is not allowed to use vision (image input). "
             "An admin can grant access via POST /v1/auth/keys/vision.",
+        )
+
+
+def set_user_key_tts(key: str, allowed: bool) -> bool:
+    """Grant/revoke TTS-proxy access (/v1/audio/speech) for a user key. Returns
+    False if not found. Persists; effective on the next request (no restart)."""
+    if AUTH_KEYS is None:
+        return False
+    with _key_lock:
+        found = False
+        new_list = []
+        for uk in AUTH_KEYS.user_keys:
+            if uk.key == key:
+                uk = uk.model_copy(update={"allow_tts": allowed})
+                found = True
+            new_list.append(uk)
+        if not found:
+            return False
+        AUTH_KEYS.user_keys = new_list
+        _persist_keys()
+    return True
+
+
+def tts_allowed_for_key(test_key: Optional[str]) -> bool:
+    """Whether a key may use the TTS proxy. Auth disabled -> everyone; the
+    legacy api_key/admin_key always may; user keys need allow_tts."""
+    if DISABLE_AUTH or AUTH_KEYS is None:
+        return True
+    if test_key is None:
+        return False
+    if test_key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
+        return True
+    for uk in AUTH_KEYS.user_keys:
+        if uk.key == test_key:
+            return uk.allow_tts and not uk.banned
+    return False
+
+
+async def check_tts_permission():
+    """FastAPI dependency gating the TTS proxy per API key. Runs AFTER
+    check_api_key (which records the request's key in current_api_key)."""
+    if DISABLE_AUTH:
+        return
+    if not tts_allowed_for_key(current_api_key.get()):
+        raise HTTPException(
+            403,
+            "This API key is not allowed to use text-to-speech. "
+            "An admin can grant access via POST /v1/auth/keys/tts.",
+        )
+
+
+def set_user_key_comfyui(key: str, allowed: bool) -> bool:
+    """Grant/revoke ComfyUI-proxy access (/v1/comfyui/*) for a user key. Returns
+    False if not found. Persists; effective on the next request (no restart)."""
+    if AUTH_KEYS is None:
+        return False
+    with _key_lock:
+        found = False
+        new_list = []
+        for uk in AUTH_KEYS.user_keys:
+            if uk.key == key:
+                uk = uk.model_copy(update={"allow_comfyui": allowed})
+                found = True
+            new_list.append(uk)
+        if not found:
+            return False
+        AUTH_KEYS.user_keys = new_list
+        _persist_keys()
+    return True
+
+
+def comfyui_allowed_for_key(test_key: Optional[str]) -> bool:
+    """Whether a key may use the ComfyUI proxy. Auth disabled -> everyone; the
+    legacy api_key/admin_key always may; user keys need allow_comfyui."""
+    if DISABLE_AUTH or AUTH_KEYS is None:
+        return True
+    if test_key is None:
+        return False
+    if test_key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
+        return True
+    for uk in AUTH_KEYS.user_keys:
+        if uk.key == test_key:
+            return uk.allow_comfyui and not uk.banned
+    return False
+
+
+async def check_comfyui_permission():
+    """FastAPI dependency gating the ComfyUI proxy per API key. Runs AFTER
+    check_api_key (which records the request's key in current_api_key)."""
+    if DISABLE_AUTH:
+        return
+    if not comfyui_allowed_for_key(current_api_key.get()):
+        raise HTTPException(
+            403,
+            "This API key is not allowed to use ComfyUI. "
+            "An admin can grant access via POST /v1/auth/keys/comfyui.",
         )

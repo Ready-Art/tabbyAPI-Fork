@@ -76,6 +76,23 @@ def setup_app(host: Optional[str] = None, port: Optional[int] = None):
     # Include core API request paths
     app.include_router(CoreRouter)
 
+    # Authenticated proxies for internal services (TTS / ComfyUI), opt-in via
+    # the proxy: config section. Per-key gates + rate limits apply; the
+    # upstream URLs are never exposed to clients.
+    if config.proxy.tts.enable or config.proxy.comfyui.enable:
+        from endpoints.proxy.router import setup as proxy_setup
+
+        app.include_router(proxy_setup())
+        enabled = [
+            name
+            for name, on in (
+                ("tts", config.proxy.tts.enable),
+                ("comfyui", config.proxy.comfyui.enable),
+            )
+            if on
+        ]
+        logger.info(f"Starting Proxy API ({', '.join(enabled)})")
+
     # Built-in landing page + stats + key registration (web.enable, default ON).
     # Pages/assets carry strict security headers; all URLs are relative so the
     # page works via domain name and direct IP alike.
@@ -179,6 +196,11 @@ async def start_api(host: str, port: int):
         # Persist the last key-usage / abuse-limit windows; stop the tasks.
         key_usage.flush(force=True)
         key_limits.flush(force=True)
+
+        # Close the service-proxy HTTP session (TTS / ComfyUI upstreams).
+        from endpoints.proxy.client import close_session
+
+        await close_session()
         for task in key_usage_tasks:
             task.cancel()
         if webstats_task is not None:

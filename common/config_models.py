@@ -1746,6 +1746,118 @@ class KeyLimitsConfig(BaseConfigModel):
     )
 
 
+class TtsProxyConfig(BaseConfigModel):
+    """Authenticated proxy for an internal faster-qwen3-tts OpenAI-compatible
+    TTS server (POST /v1/audio/speech). End users only ever talk to tabbyAPI;
+    the upstream URL is internal and never exposed in responses or errors."""
+
+    enable: Optional[bool] = Field(
+        False,
+        description=(
+            "Enable the TTS proxy (default: False). Exposes POST /v1/audio/speech\n"
+            "and GET /v1/audio/voices, forwarded to the internal faster-qwen3-tts\n"
+            "server at base_url. Requires an API key with TTS access (user keys:\n"
+            "allow_tts, granted via POST /v1/auth/keys/tts; legacy api/admin keys\n"
+            "always have access). Per-key request rate limits apply."
+        ),
+    )
+    base_url: Optional[str] = Field(
+        "http://127.0.0.1:8000",
+        description=(
+            "Internal base URL of the faster-qwen3-tts OpenAI-compatible server\n"
+            "(default: http://127.0.0.1:8000). Never shown to end users: redirects\n"
+            "are not followed and upstream errors are sanitized."
+        ),
+    )
+    default_voice: Optional[str] = Field(
+        "sohee",
+        description=(
+            "Voice used when a request omits 'voice' (default: sohee — warm Korean\n"
+            "female voice, Qwen3-TTS CustomVoice). Any voice the upstream server\n"
+            "knows can be requested explicitly; unknown voices fall back to the\n"
+            "upstream's own default."
+        ),
+    )
+    default_model: Optional[str] = Field(
+        "tts-1",
+        description="Model name sent upstream when a request omits 'model' (default: tts-1).",
+    )
+    voices: Optional[List[str]] = Field(
+        default=[
+            "sohee", "serena", "vivian", "uncle_fu", "dylan",
+            "eric", "ryan", "aiden", "ono_anna",
+        ],
+        description=(
+            "Voice IDs advertised by GET /v1/audio/voices (default: the nine\n"
+            "Qwen3-TTS CustomVoice speakers). Informational for clients — requests\n"
+            "are not restricted to this list; set it to the voices your upstream\n"
+            "server actually has configured (e.g. voices.json clone names)."
+        ),
+    )
+    timeout: Optional[int] = Field(
+        300,
+        ge=1,
+        description="Upstream request timeout in seconds (default: 300).",
+    )
+    max_input_chars: Optional[int] = Field(
+        0,
+        ge=0,
+        description=(
+            "Global cap on speech input text length in characters (default: 0 =\n"
+            "unlimited). Longer inputs are rejected with 400 before reaching the\n"
+            "upstream. Per-key request rate limits apply on top."
+        ),
+    )
+
+
+class ComfyuiProxyConfig(BaseConfigModel):
+    """Authenticated proxy for an internal ComfyUI server. Exposes the ComfyUI
+    workflow API under /v1/comfyui/* with per-key ownership isolation: a user
+    key only sees its own prompts, history entries, queue items and output
+    files. Destructive/admin endpoints (/free, /interrupt, queue/history
+    clears, userdata) are never proxied. The upstream URL is never exposed."""
+
+    enable: Optional[bool] = Field(
+        False,
+        description=(
+            "Enable the ComfyUI proxy (default: False). Requires an API key with\n"
+            "ComfyUI access (user keys: allow_comfyui, granted via\n"
+            "POST /v1/auth/keys/comfyui; legacy api/admin keys always have access\n"
+            "and see all prompts/outputs). Per-key request rate limits apply."
+        ),
+    )
+    base_url: Optional[str] = Field(
+        "http://127.0.0.1:8188",
+        description=(
+            "Internal base URL of the ComfyUI server (default: http://127.0.0.1:8188).\n"
+            "Never shown to end users: redirects are not followed and upstream\n"
+            "errors are sanitized."
+        ),
+    )
+    timeout: Optional[int] = Field(
+        600,
+        ge=1,
+        description=(
+            "Upstream request timeout in seconds (default: 600). Workflow queueing\n"
+            "and image generation can take a while; /view and /history polling are\n"
+            "fast regardless."
+        ),
+    )
+
+
+class ProxyConfig(BaseConfigModel):
+    """Authenticated proxies for internal generation services (TTS, ComfyUI).
+    End users always connect through tabbyAPI with their API key; the proxied
+    services stay internal. Per-key feature gates and rate limits apply."""
+
+    tts: Optional[TtsProxyConfig] = Field(
+        default_factory=TtsProxyConfig,
+    )
+    comfyui: Optional[ComfyuiProxyConfig] = Field(
+        default_factory=ComfyuiProxyConfig,
+    )
+
+
 class TabbyConfigModel(BaseModel):
     """Base model for a TabbyConfig."""
 
@@ -1793,6 +1905,9 @@ class TabbyConfigModel(BaseModel):
     )
     limits: Optional[KeyLimitsConfig] = Field(
         default_factory=KeyLimitsConfig.model_construct,
+    )
+    proxy: Optional[ProxyConfig] = Field(
+        default_factory=ProxyConfig.model_construct,
     )
 
     model_config = ConfigDict(validate_assignment=True, protected_namespaces=())
