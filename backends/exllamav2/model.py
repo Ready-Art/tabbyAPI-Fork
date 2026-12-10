@@ -745,6 +745,15 @@ class ExllamaV2Container(BaseModelContainer):
         self.prompt_cache_ram_limit_mb = unwrap(kwargs.get("prompt_cache_ram_limit_mb"), 8192)
         self.prompt_cache_disk_path = unwrap(kwargs.get("prompt_cache_disk_path"), "") or ""
         self.prompt_cache_disk_limit_mb = unwrap(kwargs.get("prompt_cache_disk_limit_mb"), 102400)
+        # Persistent disk tier (default ON): lineages survive restarts, flushed
+        # at shutdown; invalidated only by model/setting change. None = unset
+        # (keep any launch-time EXL2_PROMPT_DISK_PERSIST); explicit wins.
+        self.prompt_cache_disk_persist = kwargs.get("prompt_cache_disk_persist")
+        if self.prompt_cache_disk_persist is not None:
+            os.environ["EXL2_PROMPT_DISK_PERSIST"] = (
+                "1" if self.prompt_cache_disk_persist else "0")
+        else:
+            os.environ.setdefault("EXL2_PROMPT_DISK_PERSIST", "1")
         if self.prompt_cache_offload or self.prompt_cache_disk_path:
             _hc_off = getattr(self.config.arch.lm, "hc_residual", False)
             if not (self.tp_backend == "mp" and self.use_mtp and not self.use_dflash
@@ -767,7 +776,8 @@ class ExllamaV2Container(BaseModelContainer):
                 xlogger.info(
                     f"Fork MP+MTP: prompt-cache cold tier enabled "
                     f"({', '.join(_tiers)}; oldest/least-used lineages evicted first; "
-                    f"disk cache resets on restart/model change)."
+                    f"disk cache "
+                    f"{'PERSISTS across restarts, flushed at shutdown, invalidated on model/setting change' if os.environ.get('EXL2_PROMPT_DISK_PERSIST', '1') != '0' else 'resets on restart/model change'})."
                 )
         # Restored continuations attend DEQUANTIZED history (fp16 staging rebuilt
         # from the quantized primary). Sub-int8 V precision (q6/int4) adds enough
@@ -1879,6 +1889,22 @@ class ExllamaV2Container(BaseModelContainer):
 
             # Unload the entire model if not just unloading loras
             if not loras_only:
+                # Server SHUTDOWN: flush the entire live prompt cache to the
+                # persistent disk tier BEFORE the MP workers die (the flush
+                # packs VRAM rows through the worker pipes). Model change / API
+                # unload skips this -- the disk index restore drops invalidated
+                # lineages on the next load anyway.
+                if do_shutdown and self.generator is not None:
+                    _flush = getattr(self.generator, "flush_prompt_cache_to_disk", None)
+                    if _flush is not None:
+                        try:
+                            await _flush()
+                        except Exception as ex:
+                            xlogger.warning(
+                                f"Prompt-cache shutdown flush failed: "
+                                f"{type(ex).__name__}: {ex}"
+                            )
+
                 # Shut down MP worker processes before freeing the master shard
                 if self.tp_group is not None:
                     self.tp_group.close()

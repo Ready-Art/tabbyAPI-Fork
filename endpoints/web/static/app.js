@@ -552,7 +552,7 @@ function renderInfo(d) {
     ax.appendChild(card);
   }
 
-  if (!d.page.registration_enable) $("reg-card").hidden = true;
+  if (!d.page.registration_enabled) $("reg-card").hidden = true;
   if (!d.page.show_stats) {
     $("stats-section").hidden = true;
     $("health-strip").hidden = true;

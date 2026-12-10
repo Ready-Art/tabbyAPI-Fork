@@ -413,8 +413,10 @@ class ModelConfig(BaseConfigModel):
             "lineages. Each rank writes/reads its OWN shard files in parallel (KV\n"
             "never crosses the process pipes); prompts are identified from a tiny\n"
             "in-RAM index (token ids + metadata) without reading the multi-GB\n"
-            "payloads. Hard byte cap: prompt_cache_disk_limit_mb. The disk cache is\n"
-            "EPHEMERAL: reset on server restart and model change. Env overrides:\n"
+            "payloads. Hard byte cap: prompt_cache_disk_limit_mb. The disk cache\n"
+            "PERSISTS across restarts by default (prompt_cache_disk_persist): flushed\n"
+            "at shutdown, restored at startup, invalidated only on model/setting\n"
+            "change. Env overrides:\n"
             "EXL2_PROMPT_DISK_PATH / EXL2_PROMPT_DISK_LIMIT_MB; EXL2_PROMPT_DISK=0\n"
             "disables the disk tier. EXPERIMENTAL."
         ),
@@ -429,6 +431,19 @@ class ModelConfig(BaseConfigModel):
             "past this budget. EXPERIMENTAL."
         ),
         ge=256,
+    )
+    prompt_cache_disk_persist: Optional[bool] = Field(
+        None,
+        description=(
+            "Persist the DISK prompt-cache tier across server restarts (default:\n"
+            "true when unset). At shutdown the ENTIRE live prompt cache (VRAM rows +\n"
+            "RAM tier) is flushed to disk within the cap (coldest dropped when full);\n"
+            "at startup the disk index is restored instead of wiped. Lineages are\n"
+            "invalidated ONLY by a model change or a setting change that alters the\n"
+            "K/V meaning (precisions, geometry, rope, chunk size, TP layout, drafter).\n"
+            "False restores the old ephemeral behavior (wipe at init). Env override:\n"
+            "EXL2_PROMPT_DISK_PERSIST (explicit config wins over launch env)."
+        ),
     )
     warmup: Optional[bool] = Field(
         False,

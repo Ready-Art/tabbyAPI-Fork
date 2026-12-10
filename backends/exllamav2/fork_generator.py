@@ -450,6 +450,49 @@ def _mem_available_bytes():
     return None
 
 
+def _cache_fingerprint(pg, drafter):
+    """Identity of everything that changes the MEANING of stored K/V bytes.
+    A persistent disk lineage is restored only when this matches: model change
+    (model_key) or any invalidating setting change (precision, geometry, rope,
+    ring/chunk size, TP layout, drafter) drops it. Conservative: anything unsure
+    is included; a false mismatch only costs a re-prefill, never corruption."""
+    import hashlib
+    import json as _json
+    cfg = getattr(getattr(pg, "model", None), "config", None)
+    dcfg = getattr(drafter, "config", None)
+    d = {
+        "layers": getattr(cfg, "num_hidden_layers", 0),
+        "heads": getattr(cfg, "num_attention_heads", 0),
+        "kvh": getattr(cfg, "num_key_value_heads", 0),
+        "hd": getattr(cfg, "head_dim", 0),
+        "hidden": getattr(cfg, "hidden_size", 0),
+        "swa": getattr(cfg, "sliding_window", 0) or 0,
+        "theta": getattr(cfg, "rope_theta", 0),
+        "rope_scale": getattr(cfg, "rope_scale", 1.0),
+        "rope_alpha": getattr(cfg, "rope_alpha", 1.0),
+        "max_pos": getattr(cfg, "max_position_embeddings", 0),
+        "kv_k": os.environ.get("EXL2_KV_K", ""),
+        "kv_v": os.environ.get("EXL2_KV_V", ""),
+        "kv_swa": os.environ.get("EXL2_KV_SWA", ""),
+        "kv_legacy": os.environ.get("EXL2_KV", ""),
+        "kv_i8_group": os.environ.get("EXL2_KV_INT8_GROUP", ""),
+        "kv_q6_group": os.environ.get("EXL2_KV_Q6_GROUP", ""),
+        "mtp_weights": os.environ.get("EXL2_MTP_WEIGHTS", ""),
+        "mtp_kv": os.environ.get("EXL2_MTP_KV", ""),
+        "eagle_kv_group": os.environ.get("EXL2_EAGLE_KV_GROUP", ""),
+        "chunk": getattr(pg, "max_input_len", 0),
+        "row_depth": getattr(getattr(pg, "cache", None), "max_seq_len", 0),
+        "max_batch": getattr(pg, "max_batch", 1),
+        "world": len(getattr(pg, "workers", {}) or {}) + 1,
+        "split": list(getattr(pg, "gpu_split", []) or []),
+        "drafter_type": type(drafter).__name__ if drafter is not None else "",
+        "drafter_builtin": bool(getattr(drafter, "is_builtin", False)),
+        "drafter_name": str(getattr(dcfg, "name", "") or ""),
+        "drafter_layers": getattr(dcfg, "num_hidden_layers", 0),
+    }
+    return hashlib.sha256(_json.dumps(d, sort_keys=True).encode()).hexdigest()[:32]
+
+
 def _estimate_offload_bytes(pg, row, pos, wb):
     """Host bytes an offload of (row, pos, wb) will hold across ALL ranks: the
     KV pack (same walk as _pack_row_offload) plus the detached prompt-boundary
@@ -521,8 +564,12 @@ class _ColdPromptStore:
            OWN shard in parallel (the KV never crosses the process pipes), plus
            a tiny master-side index (.meta.json + .ids). Identification/matching
            reads ONLY the in-RAM index (token ids + metadata), never the
-           multi-GB payloads. The disk cache is EPHEMERAL: wiped at store init
-           (server restart / model change / generator recreation).
+           multi-GB payloads. The disk cache PERSISTS across restarts by default
+           (persist=True): the index is rebuilt from the previous session's files
+           at init and the generator flushes all live lineages to disk at
+           shutdown. A lineage is dropped only when its model_key or cache
+           fingerprint changes (model change / invalidating setting change).
+           persist=False restores the old ephemeral wipe-at-init behavior.
 
     Eviction behaves identically at both tiers: oldest last_used, then fewest
     hits. RAM-cap pressure tiers the coldest RAM entry to DISK when enabled
@@ -531,12 +578,15 @@ class _ColdPromptStore:
     that tier. Nothing here allocates VRAM, and every failure degrades to a
     full re-prefill -- never a failed job."""
 
-    def __init__(self, pg, cap_mb, disk_path=None, disk_cap_mb=0, model_key=""):
+    def __init__(self, pg, cap_mb, disk_path=None, disk_cap_mb=0, model_key="",
+                 persist=True, fingerprint=""):
         self.pg = pg
         self.cap = int(cap_mb) * 2**20
         self.disk_dir = disk_path if (disk_path and int(disk_cap_mb) > 0) else None
         self.disk_cap = int(disk_cap_mb) * 2**20 if self.disk_dir else 0
         self.model_key = model_key
+        self.persist = bool(persist)
+        self.fingerprint = fingerprint
         self.entries = {}
         self.total = 0        # RAM-tier bytes
         self.disk_total = 0   # DISK-tier bytes
@@ -547,7 +597,10 @@ class _ColdPromptStore:
         if self.disk_dir:
             try:
                 os.makedirs(self.disk_dir, exist_ok=True)
-                self._reset_disk()
+                if self.persist:
+                    self._load_disk_index()
+                else:
+                    self._reset_disk()
             except Exception as e:
                 xlogger.warning(
                     f"[prompt-disk] init failed ({type(e).__name__}: {e}); "
@@ -578,6 +631,87 @@ class _ColdPromptStore:
             f"cap {self.disk_cap / 2**20:.0f} MB at {d}"
         )
 
+    def _load_disk_index(self):
+        """PERSISTENT disk tier (default): rebuild the in-RAM index from a previous
+        session's files instead of wiping them. A lineage is kept only when its
+        model_key AND cache fingerprint match the current server (model change or
+        an invalidating setting change drops it); shard files must all be present
+        with the recorded sizes. Orphans (temps, shards without a valid meta) are
+        removed. The disk cap is enforced by evicting the coldest entries."""
+        import glob as _glob
+        import json as _json
+        import numpy as _np
+        d = self.disk_dir
+        self.entries.clear()
+        self.total = 0
+        self.disk_total = 0
+        kept = dropped = 0
+        for mp in sorted(_glob.glob(os.path.join(d, "*.meta.json"))):
+            eid = os.path.basename(mp)[: -len(".meta.json")]
+            try:
+                with open(mp) as f:
+                    meta = _json.load(f)
+            except Exception:
+                self.pg.disk_delete_files(eid, d)
+                dropped += 1
+                continue
+            if (meta.get("model_key") != self.model_key
+                    or meta.get("fp", "") != self.fingerprint):
+                self.pg.disk_delete_files(eid, d)
+                dropped += 1
+                continue
+            files = meta.get("files") or {}
+            idpath = os.path.join(d, f"{eid}.ids")
+            ok = bool(files) and os.path.isfile(idpath)
+            for name, sz in files.items():
+                p = os.path.join(d, name)
+                if not os.path.isfile(p) or os.path.getsize(p) != sz:
+                    ok = False
+                    break
+            if not ok:
+                self.pg.disk_delete_files(eid, d)
+                dropped += 1
+                continue
+            try:
+                ids = torch.from_numpy(
+                    _np.fromfile(idpath, dtype=_np.int64).reshape(1, -1))
+                rec = {
+                    "id": eid, "bundle": None, "ids": ids,
+                    "pos": int(meta["pos"]), "wb": int(meta["wb"]),
+                    "prompt_boundary": int(meta["prompt_boundary"]),
+                    "snap_wb": meta["snap_wb"],
+                    "lora_id": meta.get("lora_id", 0), "salt": meta.get("salt", ""),
+                    "last_used": float(meta.get("saved_at", time.time())),
+                    "hits": 0, "bytes": int(meta["bytes"]), "tier": "disk",
+                }
+                self.entries[eid] = rec
+                self.disk_total += rec["bytes"]
+                kept += 1
+            except Exception:
+                self.pg.disk_delete_files(eid, d)
+                dropped += 1
+        # Orphan cleanup: temps + shard/id files without a kept index entry.
+        for p in _glob.glob(os.path.join(d, "*.tmp")):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+        for p in _glob.glob(os.path.join(d, "*.pt")) + _glob.glob(os.path.join(d, "*.ids")):
+            eid = os.path.basename(p).split(".")[0]
+            if eid not in self.entries:
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+        while self.disk_total > self.disk_cap:
+            if not self._evict_coldest_disk("DISK cap (index restore)"):
+                break
+        xlogger.info(
+            f"[prompt-disk] persistent index restored: {kept} lineages "
+            f"({self.disk_total / 2**20:.0f}/{self.disk_cap / 2**20:.0f} MB), "
+            f"{dropped} dropped (model/setting change or corrupt); cap at {d}"
+        )
+
     def _disk_write_index(self, rec):
         """Write the tiny identification files (.ids raw int64 + .meta.json).
         The K/V shard files were already written by disk_save_bundle."""
@@ -589,7 +723,7 @@ class _ColdPromptStore:
             if name.startswith(eid + ".") and name.endswith(".pt"):
                 files[name] = os.path.getsize(os.path.join(d, name))
         meta = {
-            "version": 1, "model_key": self.model_key,
+            "version": 1, "model_key": self.model_key, "fp": self.fingerprint,
             "pos": rec["pos"], "wb": rec["wb"],
             "prompt_boundary": rec["prompt_boundary"], "snap_wb": rec["snap_wb"],
             "lora_id": rec.get("lora_id", 0), "salt": rec.get("salt", ""),
@@ -712,11 +846,12 @@ class _ColdPromptStore:
                 best = (rec, match, p)
         return best
 
-    def put(self, bundle, ids, pos, wb, prompt_boundary):
+    def put(self, bundle, ids, pos, wb, prompt_boundary, force_disk=False):
         """Store a successful offload bundle: RAM tier when it fits the RAM cap,
         else the DISK tier when enabled (VRAM+DISK mode, or an entry too big for
         RAM). Evicts the coldest entries to fit the caps. Returns the record, or
-        None when skipped (no tier can hold it / write failed)."""
+        None when skipped (no tier can hold it / write failed).
+        force_disk=True (shutdown flush) skips the RAM tier entirely."""
         size = bundle["bytes"]
         eid = bundle["entry_id"]
         # The boundary snapshot's ring origin (None when the lineage had no snapshot):
@@ -757,7 +892,7 @@ class _ColdPromptStore:
             "last_used": time.monotonic(), "hits": 0, "bytes": size,
             "tier": "ram",
         }
-        if self.cap > 0 and size <= self.cap:
+        if not force_disk and self.cap > 0 and size <= self.cap:
             while self.total + size > self.cap:
                 if not self._evict_coldest("RAM cap"):
                     break
@@ -900,6 +1035,59 @@ class _ColdPromptStore:
     def clear(self):
         for eid in list(self.entries):
             self.drop(eid)
+
+    def tier_all_to_disk(self):
+        """Shutdown flush: persist every RAM-resident lineage to disk, hottest
+        first, so if the disk cap runs out the COLDEST lineages are the ones
+        dropped. Entries too big for the disk cap, or left over after it fills,
+        are dropped (their bundles freed)."""
+        if not self.disk_dir:
+            return
+        ram = sorted(
+            (r for r in self.entries.values() if r["tier"] == "ram"),
+            key=lambda r: (r["last_used"], r["hits"]), reverse=True,
+        )
+        persisted = dropped = 0
+        for rec in ram:
+            size = rec["bytes"]
+            if size > self.disk_cap or self.disk_total + size > self.disk_cap:
+                # Disk full (or entry too big): drop this and the remaining
+                # colder lineages -- never evict what the flush just persisted.
+                self.drop(rec["id"], "shutdown flush: DISK full")
+                dropped += 1
+                continue
+            if self._persist_to_disk(rec):
+                self.total -= size
+                self.disk_total += size
+                persisted += 1
+            else:
+                self.drop(rec["id"], "shutdown flush: write failed")
+                dropped += 1
+        xlogger.info(
+            f"[prompt-disk] shutdown flush: {persisted} RAM lineages -> DISK, "
+            f"{dropped} dropped; DISK "
+            f"{self.disk_total / 2**20:.0f}/{self.disk_cap / 2**20:.0f} MB"
+        )
+
+    def release(self, keep_disk=True):
+        """Free in-memory state at generator close. keep_disk=True (persistent
+        tier) leaves disk-tier FILES on disk for the next session's index
+        restore; RAM bundles' worker storage is freed best-effort (workers may
+        already be gone)."""
+        for eid, rec in list(self.entries.items()):
+            if rec.get("bundle") is not None:
+                try:
+                    self.pg.drop_offload_bundle(rec["bundle"])
+                except Exception:
+                    pass
+            if rec["tier"] == "disk" and not keep_disk:
+                try:
+                    self.pg.disk_delete_files(eid, self.disk_dir)
+                except Exception:
+                    pass
+        self.entries.clear()
+        self.total = 0
+        self.disk_total = 0
 
 
 class _Slot:
@@ -1103,10 +1291,12 @@ class ExLlamaV2ForkGeneratorAsync:
         # Cold tiers: RAM (prompt_cache_offload) and/or DISK (user-configured
         # prompt_cache_disk_path). VRAM+DISK runs with prompt_cache_offload false
         # (or EXL2_PROMPT_RAM_LIMIT_MB=0); VRAM+RAM+DISK with both. The disk cache
-        # is EPHEMERAL -- wiped here at init (server restart / model change /
-        # generator recreation). Env overrides: EXL2_PROMPT_DISK_PATH,
-        # EXL2_PROMPT_DISK_LIMIT_MB, EXL2_PROMPT_RAM_LIMIT_MB; kill switches
-        # EXL2_PROMPT_DISK=0 (disk only) / EXL2_PROMPT_OFFLOAD=0 (both).
+        # PERSISTS across restarts by default (index restore at init + shutdown
+        # flush; invalidated only on model/setting change) -- see
+        # EXL2_PROMPT_DISK_PERSIST=0 for the old ephemeral wipe. Env overrides:
+        # EXL2_PROMPT_DISK_PATH, EXL2_PROMPT_DISK_LIMIT_MB,
+        # EXL2_PROMPT_RAM_LIMIT_MB; kill switches EXL2_PROMPT_DISK=0 (disk only) /
+        # EXL2_PROMPT_OFFLOAD=0 (both).
         ram_cap_mb = int(os.environ.get(
             "EXL2_PROMPT_RAM_LIMIT_MB", str(prompt_cache_ram_limit_mb)))
         disk_path = os.environ.get(
@@ -1127,12 +1317,18 @@ class ExLlamaV2ForkGeneratorAsync:
         if self.mp:
             _cfg = getattr(tp_group.model, "config", None)
             _model_key = str(getattr(_cfg, "name", "") or "")
+        # Persistent disk tier (default): lineages survive server restarts and
+        # are flushed to disk at shutdown; invalidated ONLY by a model change or
+        # a setting change captured in the cache fingerprint.
+        # EXL2_PROMPT_DISK_PERSIST=0 restores the old ephemeral wipe-at-init.
+        _persist = os.environ.get("EXL2_PROMPT_DISK_PERSIST", "1") != "0"
+        _fp = _cache_fingerprint(tp_group, mtp_drafter) if self.mp else ""
         self._cold_store = (
             _ColdPromptStore(
                 tp_group, ram_cap_mb if ram_on else 0,
                 disk_path if disk_on else None,
                 disk_cap_mb if disk_on else 0,
-                model_key=_model_key)
+                model_key=_model_key, persist=_persist, fingerprint=_fp)
             if self.offload_enabled else None
         )
         if self.offload_enabled:
@@ -1143,8 +1339,8 @@ class ExLlamaV2ForkGeneratorAsync:
                 _tiers.append(f"DISK cap {disk_cap_mb} MB at {disk_path}")
             xlogger.info(
                 f"MP MTP prompt-cache cold tier: enabled ({', '.join(_tiers)}, "
-                f"max_batch {self.max_batch}; disk cache resets on "
-                f"restart/model change)"
+                f"max_batch {self.max_batch}; disk cache "
+                f"{'PERSISTS across restarts (invalidated on model/setting change)' if _persist else 'resets on restart/model change'})"
             )
 
         # Shim for container access patterns (generator.generator.*)
@@ -1346,6 +1542,30 @@ class ExLlamaV2ForkGeneratorAsync:
         if self._closed:
             return
         self._closed = True
+        await self.stop_scheduler()
+
+        # Free the cold store's worker-local KV storage + detached ring snapshots.
+        # MUST run AFTER the scheduler task has joined: release() does drop-cold-bundle
+        # send/recv round-trips on the WORKER pipes, and the batch scheduler thread
+        # uses those same pipes for its rounds. Running it first (the old order)
+        # put two threads on one Connection concurrently during generator recreation
+        # -> the length-prefixed pickle stream desynced -> "invalid load key, '\x00'"
+        # crashed both the scheduler and close() (debug10.txt). With the worker joined
+        # this is the only thread touching the pipes. Best-effort: worker exit releases
+        # everything anyway. Persistent disk-tier FILES are kept for the next session.
+        if self._cold_store is not None:
+            try:
+                self._cold_store.release(keep_disk=True)
+            except Exception:
+                pass
+
+    async def stop_scheduler(self):
+        """Abort running jobs, drain the queue and join the scheduler task.
+        Idempotent; after it returns no other thread touches the worker pipes,
+        so offload/flush pipe round-trips are safe from a single caller."""
+        if getattr(self, "_scheduler_stopped", False):
+            return
+        self._scheduler_stopped = True
         self._admission_reservations.clear()
 
         # Abort the running job, cancel anything still queued
@@ -1376,20 +1596,72 @@ class ExLlamaV2ForkGeneratorAsync:
         except asyncio.CancelledError:
             pass
 
-        # Free the cold store's worker-local KV storage + detached ring snapshots.
-        # MUST run AFTER the scheduler task has joined: clear() does drop-cold-bundle
-        # send/recv round-trips on the WORKER pipes, and the batch scheduler thread
-        # uses those same pipes for its rounds. Running clear() first (the old order)
-        # put two threads on one Connection concurrently during generator recreation
-        # -> the length-prefixed pickle stream desynced -> "invalid load key, '\x00'"
-        # crashed both the scheduler and close() (debug10.txt). With the worker joined
-        # this is the only thread touching the pipes. Best-effort: worker exit releases
-        # everything anyway.
-        if self._cold_store is not None:
+    async def flush_prompt_cache_to_disk(self):
+        """SHUTDOWN flush (user order 2026-12-10): save the ENTIRE live prompt
+        cache to the disk tier so it survives the restart — every valid VRAM row
+        (batch slots or the scalar lineage) is packed straight to disk, then all
+        RAM-tier lineages are tiered down. The disk cap is respected: when it
+        fills, the remaining (coldest) lineages are dropped. Must run while the
+        MP workers are still alive and BEFORE tp_group.close(); the scheduler is
+        stopped first so this is the only thread on the worker pipes."""
+        cs = self._cold_store
+        if cs is None or not cs.disk_dir:
+            return
+        await self.stop_scheduler()
+        await asyncio.to_thread(self._flush_prompt_cache_sync)
+
+    def _flush_prompt_cache_sync(self):
+        cs = self._cold_store
+        pg = self.tp_group
+        min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
+        saved = 0
+
+        def _save_row(r, ids, pos, wb, prompt_boundary, salt):
+            nonlocal saved
             try:
-                self._cold_store.clear()
-            except Exception:
-                pass
+                if ids is None or pos < min_len:
+                    return
+                bundle = pg.offload_row(r, pos=pos, wb=wb,
+                                        prompt_boundary=prompt_boundary)
+                if bundle is None:
+                    return
+                bundle["salt"] = salt or ""
+                rec = cs.put(bundle, ids, pos, wb, prompt_boundary, force_disk=True)
+                if rec is not None:
+                    saved += 1
+            except Exception as e:
+                xlogger.warning(
+                    f"[prompt-disk] shutdown save row {r} failed "
+                    f"({type(e).__name__}: {e}); lineage dropped"
+                )
+
+        try:
+            if self.max_batch > 1:
+                for r, slot in enumerate(self._batch_slots):
+                    if not slot.cache_valid or slot.cached_ids is None:
+                        continue
+                    pos = int(pg.cache.seq_lens[r])
+                    if pos != slot.cached_pos:
+                        continue
+                    _save_row(r, slot.cached_ids, pos, int(pg.cache.window_begs[r]),
+                              slot.prompt_boundary, slot.cached_salt)
+            elif self._cache_valid and self._cached_ids is not None:
+                pos = int(pg.cache.current_seq_len)
+                if pos == self._cached_pos:
+                    _save_row(0, self._cached_ids, pos, int(pg.cache.window_beg),
+                              self._prompt_boundary, self._cached_salt)
+            cs.tier_all_to_disk()
+            xlogger.info(
+                f"[prompt-disk] shutdown flush complete: {saved} live VRAM "
+                f"lineages saved; DISK "
+                f"{cs.disk_total / 2**20:.0f}/{cs.disk_cap / 2**20:.0f} MB, "
+                f"{sum(1 for r in cs.entries.values() if r['tier'] == 'disk')} "
+                f"lineages persist for the next start"
+            )
+        except Exception as e:
+            xlogger.warning(
+                f"[prompt-disk] shutdown flush failed ({type(e).__name__}: {e})"
+            )
 
     def _vram_watch(self, tag):
         """Opt-in (EXL2_VRAM_WATCH=1) VRAM accounting: device-wide usage per GPU,
