@@ -489,6 +489,21 @@ class EmbeddingGemmaContainer:
             out[lt] = per_d
         return out
 
+    def _gpu_gate(self):
+        # Serialize GPU forwards against master-process CUDA-graph capture:
+        # global capture mode forbids other-thread allocations/launches while
+        # a capture is active (TP recapture / lazy drafter graphs). CPU-only
+        # forwards touch no CUDA and need no gate.
+        from contextlib import nullcontext
+
+        if not self._devices:
+            return nullcontext()
+        try:
+            from exllamav2.capture_gate import capture_gate
+        except ImportError:
+            return nullcontext()
+        return capture_gate()
+
     @torch.inference_mode()
     def _forward_sync(self, input_ids: torch.Tensor, attention_mask: torch.Tensor,
                       dimensions: Optional[int]) -> np.ndarray:
@@ -496,7 +511,8 @@ class EmbeddingGemmaContainer:
         if prev_threads != self._cpu_threads:
             torch.set_num_threads(self._cpu_threads)
         try:
-            return self._forward_impl(input_ids, attention_mask, dimensions)
+            with self._gpu_gate():
+                return self._forward_impl(input_ids, attention_mask, dimensions)
         finally:
             if torch.get_num_threads() != prev_threads:
                 torch.set_num_threads(prev_threads)
