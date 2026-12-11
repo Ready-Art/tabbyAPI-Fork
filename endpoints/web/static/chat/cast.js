@@ -52,6 +52,9 @@ export function defaultSceneCast() {
     exitGuidance: [],        // empty = built-in defaults
     arrivalGuidance: [],
     allowCutaway: false,
+    autoTrack: false,        // track new characters the narrator introduces
+    autoProfile: true,       // autoTrack: generate full profiles from scene context
+    sceneShift: false,       // autoTrack: scene-director dynamics (context-fit exits/intros)
   };
 }
 
@@ -160,12 +163,18 @@ export function initCast(chat, names, sc) {
   const { plan, feasible, reason } = buildPlan(names, sc, start);
   const states = {};
   for (const n of names) states[n] = plan[n].enter > 0 ? "absent" : "present";
+  const prev = chat.cast;
+  // Auto-tracked characters keep their lifecycle across a schedule reset.
+  const autoNames = new Set(Object.entries((prev && prev.plan) || {}).filter(([, p]) => p.auto).map(([n]) => n));
+  for (const n of names) if (autoNames.has(n)) plan[n].auto = true;
   chat.cast = {
     plan, states, start, feasible, reason,
     pending: [],          // issued-but-unlanded transitions {name, type, slot}
     deferrals: {},        // name -> count of slipped replies
     events: [],           // {slot, name, event}
     offset: hashStr(chat.id || "chat"),
+    guidance: (prev && prev.guidance) || {},  // per-character contextual transition guidance
+    scene: (prev && prev.scene) || "",        // rolling scene summary (scene director)
   };
   return chat.cast;
 }
@@ -249,8 +258,11 @@ export function castNote(chat, names, slot) {
   if (absent.length) lines.push(`NOT IN THE SCENE: ${absent.join(", ")}.`);
   lines.push("Do not give the absent characters dialogue, actions, thoughts or feelings. They are not here.");
   for (const t of trans) {
+    // Per-character contextual guidance (scene director / auto-track) wins
+    // over the generic guidance lists.
+    const own = c.guidance && c.guidance[t.name];
     if (t.type === "exit") {
-      const g = guidanceLine(sc.exitGuidance, DEFAULT_EXIT_GUIDANCE, slot, c.offset);
+      const g = (own && own.exit) || guidanceLine(sc.exitGuidance, DEFAULT_EXIT_GUIDANCE, slot, c.offset);
       lines.push(
         `${t.name} LEAVES the scene in this reply. Have ${t.name} exit naturally -- give them a concrete reason ` +
         `to go -- somewhere to be, someone waiting, a shift ending -- and let them actually leave the room. ` +
@@ -258,7 +270,7 @@ export function castNote(chat, names, slot) {
         `After this reply ${t.name} is gone: do not write ${t.name} again.`
       );
     } else {
-      const g = guidanceLine(sc.arrivalGuidance, DEFAULT_ARRIVAL_GUIDANCE, slot, c.offset);
+      const g = (own && own.arrival) || guidanceLine(sc.arrivalGuidance, DEFAULT_ARRIVAL_GUIDANCE, slot, c.offset);
       lines.push(
         `${t.name} ARRIVES in this reply. Bring ${t.name} into the scene with a natural entrance` +
         (g ? ` -- ${g}` : "") +
@@ -615,6 +627,193 @@ export function checkContinuity(text, blocked, allNames) {
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------- auto-track
+
+// Words that are never character names when capitalized at a sentence start
+// (pronouns, articles, conjunctions, time words, roles, emotion tags).
+const NAME_STOPWORDS = new Set((
+  "i we you he she they it me him her them us my our your his hers their its mine ours yours theirs " +
+  "the a an and but or so then now suddenly outside inside meanwhile later before after soon finally here there this that these those " +
+  "what when where who why how if because although though while as at in on by for from with without within through across behind beside between beyond near over under up down off out around above below against along amid among upon toward towards into onto past since until unless whether nor yet " +
+  "both each every some any no not never always often sometimes usually perhaps maybe surely indeed however therefore thus hence also besides instead otherwise rather almost nearly barely hardly even only just still already once twice again together alone away back forward ahead " +
+  "everywhere nowhere somewhere anywhere everyone someone nobody everybody somebody anyone everything something nothing anything all another other others such same different new old young little big small large great good bad first last next previous second third " +
+  "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +
+  "narrator narration system user persona character characters npc gm dm assistant model ai note warning summary scene action thought thoughts ooc " +
+  "neutral happy amused sad angry annoyed surprised fearful disgusted thinking confused embarrassed smug affectionate determined hopeful bored mischievous " +
+  "one two three four five six seven eight nine ten"
+).split(/\s+/));
+
+const NAME_PARTICLES = new Set(["van", "von", "de", "der", "den", "la", "del", "della", "di", "da", "al", "bin", "ibn", "dos", "das", "do", "ter", "ten"]);
+
+// Strong person-entering verbs for introduction detection. "appeared" is
+// deliberately excluded: abstract subjects ("Hope appeared on her face")
+// would false-positive as new characters.
+const INTRO_ARRIVAL_RE = new RegExp(
+  "\\b(?:" + [
+    "arrived", "arrive", "arrives", "arriving",
+    "entered", "enters", "entering",
+    "came in", "comes in", "coming in",
+    "walked in", "walks in", "walking in",
+    "stepped in", "steps in", "stepping in",
+    "showed up", "shows up", "showing up",
+    "burst in", "bursts in", "bursting in",
+    "came through the door", "comes through the door", "coming through the door",
+    "walked through the door", "walks through the door",
+    "let (?:himself|herself|themselves) in", "lets (?:himself|herself|themselves) in", "letting (?:himself|herself|themselves) in",
+    "joined (?:them|us|the conversation)", "joins (?:them|us|the conversation)", "joining (?:them|us|the conversation)",
+    "pushed the door open", "pushes the door open", "pushing the door open",
+    "came to join", "comes to join", "coming to join",
+  ].join("|") + ")\\b",
+  "gi"
+);
+
+// Capitalized proper-name runs in a sentence (up to 4 words, allowing lowercase
+// nobiliary particles: "Ines", "Captain Reynolds", "van der Berg"). Leading /
+// trailing stopwords are trimmed, so "The door" yields nothing.
+function properNameRuns(sentence) {
+  const tokens = [];
+  const re = /[\p{L}'’-]+/gu;
+  let m;
+  while ((m = re.exec(sentence))) tokens.push({ w: m[0], start: m.index, end: m.index + m[0].length });
+  const isCap = (w) => /^\p{Lu}/u.test(w);
+  const out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (!isCap(tokens[i].w)) continue;
+    const run = [tokens[i]];
+    let j = i;
+    while (j + 1 < tokens.length) {
+      const nxt = tokens[j + 1];
+      if (sentence.slice(tokens[j].end, nxt.start) !== " ") break;
+      if (isCap(nxt.w) || NAME_PARTICLES.has(nxt.w.toLowerCase())) { run.push(nxt); j++; continue; }
+      break;
+    }
+    // A name must end on a capitalized word (drop trailing particles), and
+    // leading/trailing stopwords are never part of a name.
+    while (run.length && !isCap(run[run.length - 1].w)) run.pop();
+    while (run.length && NAME_STOPWORDS.has(run[0].w.toLowerCase())) run.shift();
+    while (run.length && NAME_STOPWORDS.has(run[run.length - 1].w.toLowerCase())) run.pop();
+    if (run.length && run.length <= 4) {
+      out.push({ name: run.map((t) => t.w).join(" "), start: run[0].start, end: run[run.length - 1].end });
+    }
+    i = j;
+  }
+  return out;
+}
+
+// Detect characters the narrator introduced in a reply who are not yet in the
+// cast. Two signals, both mechanical (no LLM, any endpoint):
+//   1. Speaker tags — the narrator-mode format (**Name** [emotion]: "..." or
+//      Name: "..."): a character who speaks is present.
+//   2. Silent entrances — an unknown proper name attributed as the actor of a
+//      strong entering verb in narration (quotes blanked: a character merely
+//      DISCUSSED is not introduced; negated verbs never count).
+// Returns [{name, excerpt}] (max 3), excerpt = the reply's sentences about them.
+export function detectNewCharacters(text, knownNames, opts = {}) {
+  const known = (knownNames || []).map((n) => n.toLowerCase());
+  const persona = (opts.personaName || "").toLowerCase();
+  const dismissed = new Set((opts.dismissed || []).map((n) => n.toLowerCase()));
+  const okName = (n) => {
+    const l = n.toLowerCase();
+    return n.length >= 2 && n.length <= 40 && /\p{L}/u.test(n) &&
+      !known.includes(l) && l !== persona && !dismissed.has(l) && !NAME_STOPWORDS.has(l);
+  };
+  const found = new Map();
+  const add = (name) => {
+    const l = name.toLowerCase();
+    if (!okName(name) || found.has(l)) return;
+    found.set(l, { name, excerpt: "" });
+  };
+
+  const tagRe = /\*\*([^*\n]{1,40})\*\*\s*(?:\[[^\]\n]{1,24}\])?\s*(:|["“])/g;
+  let m;
+  while ((m = tagRe.exec(text))) add(m[1].trim());
+  const scriptRe = /(?:^|\n)\s*(\p{Lu}[\p{L}'’ -]{0,39})\s*:\s*["“]/gu;
+  while ((m = scriptRe.exec(text))) {
+    const cand = m[1].trim();
+    const runs = properNameRuns(cand);
+    if (runs.length === 1 && runs[0].name === cand) add(cand);
+  }
+
+  const narration = blankQuotes(text);
+  for (const sent of sentences(narration)) {
+    const runs = properNameRuns(sent).filter((r) => okName(r.name));
+    if (!runs.length) continue;
+    INTRO_ARRIVAL_RE.lastIndex = 0;
+    let v;
+    while ((v = INTRO_ARRIVAL_RE.exec(sent))) {
+      if (negatedBefore(sent, v.index)) continue;
+      // nearest name-like actor strictly before the verb (known names win ties
+      // by position — an entrance credited to a tracked character is not new)
+      let best = null, bestStart = -1;
+      for (const n of knownNames || []) {
+        for (const p of namePositions(sent, n)) {
+          if (p.end <= v.index && p.start > bestStart) { best = n; bestStart = p.start; }
+        }
+      }
+      for (const r of runs) {
+        if (r.end <= v.index && r.start > bestStart) { best = r.name; bestStart = r.start; }
+      }
+      if (best && !known.includes(best.toLowerCase())) add(best);
+    }
+  }
+
+  const out = [...found.values()].slice(0, 3);
+  for (const f of out) {
+    const sents = sentences(text).filter((s) => namePositions(s, f.name).length).slice(0, 3);
+    f.excerpt = sents.join(" ").replace(/\s+/g, " ").trim().slice(0, 700);
+  }
+  return out;
+}
+
+// Flag a cast member as auto-tracked (subject to the ongoing enter/exit lifecycle).
+export function markAuto(chat, name) {
+  const c = chat.cast;
+  if (c && c.plan[name]) c.plan[name].auto = true;
+}
+
+// Arm one transition beat for `name` at absolute `slot` with optional
+// contextual guidance. Returns false when the state does not allow the beat.
+export function scheduleBeat(chat, name, type, slot, guidance) {
+  const c = chat.cast;
+  if (!c || !c.plan[name]) return false;
+  if (type === "exit") {
+    if (c.states[name] !== "present") return false;
+    c.plan[name].exit = slot;
+  } else {
+    if (!["absent", "exited"].includes(c.states[name])) return false;
+    c.plan[name].enter = slot;
+  }
+  if (guidance) {
+    (c.guidance ||= {})[name] = { ...(c.guidance[name] || {}), [type === "exit" ? "exit" : "arrival"]: String(guidance).slice(0, 300) };
+  }
+  return true;
+}
+
+// Ongoing enter/exit lifecycle for auto-tracked characters when the scene
+// director is OFF: a present auto character gets a graceful exit beat (never
+// below min_present), an exited one gets a return beat; landed/cancelled beats
+// are re-armed. With the director ON it drives the dynamics instead.
+export function autoSchedule(chat, sc, nextSlot) {
+  const c = chat.cast;
+  if (!c || !sc.enabled || !sc.autoTrack || sc.sceneShift || sc.shape === "none") return;
+  const horizon = Math.max(4, Math.min(200, Math.round(sc.horizon || 8)));
+  const minPresent = Math.max(1, Math.round(sc.minPresent || 2));
+  const exitDelay = Math.max(2, Math.round(horizon / 2));
+  const returnDelay = Math.max(2, Math.round(horizon / 3));
+  const inScene = Object.values(c.states).filter((s) => ["present", "exiting", "arriving"].includes(s)).length;
+  let spare = inScene - minPresent;
+  for (const [name, p] of Object.entries(c.plan)) {
+    if (!p.auto) continue;
+    const st = c.states[name];
+    if (st === "present") {
+      if (p.exit !== null && p.exit < nextSlot) p.exit = null; // landed or cancelled beat
+      if (p.exit === null && spare > 0) { p.exit = nextSlot + exitDelay - 1; spare--; }
+    } else if (st === "exited" || st === "absent") {
+      if (p.enter === 0 || p.enter < nextSlot) p.enter = nextSlot + returnDelay - 1;
+    }
+  }
 }
 
 // ---------------------------------------------------------------- schedule text

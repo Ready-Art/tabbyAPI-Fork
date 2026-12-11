@@ -391,6 +391,7 @@ export function newChatRecord(ns, fields) {
     activated: [],
     emotions: {},
     cast: null, // Scene Cast runtime state (plan/states/events), cast.js
+    castDismissed: [], // names removed from the cast while auto-tracking is on (blocked from re-detection)
     backgroundAsset: null,
     calib: 0,
     lastCompactTs: 0,

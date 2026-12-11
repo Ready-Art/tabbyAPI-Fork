@@ -42,7 +42,7 @@ window.addEventListener("unhandledrejection", (e) => {
   const r = e.reason;
   console.error("[chat] unhandled rejection:", r, (r && r.stack) || "");
 });
-console.info("[chat] build v=20261211s");
+console.info("[chat] build v=20261211t");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -844,11 +844,18 @@ async function send() {
 
 async function generate() {
   const chat = S.chat;
-  const chars = cast(), pers = persona(), books = chatBooks();
-  const names = chars.map((c) => c.name);
   // Scene Cast: the client owns the schedule; the model only narrates it.
   // Works with any endpoint (fork or BeaverNet) — all logic is client-side.
   const sc = sceneCastSettings(chat);
+  // A scene-director decision that landed mid-stream applies before this
+  // request's cast note is built (never mutate cast state mid-generation).
+  if (pendingDirector && pendingDirector.chatId === chat.id) {
+    const pd = pendingDirector;
+    pendingDirector = null;
+    await applyDirectorDecision(chat, pd.decision, sc);
+  }
+  const chars = cast(), pers = persona(), books = chatBooks();
+  const names = chars.map((c) => c.name);
   const castOn = sc.enabled && names.length >= 2;
   if (castOn) C.syncCast(chat, names, sc);
   const slot = C.assistantReplyCount(chat) + 1;
@@ -958,6 +965,15 @@ async function generate() {
     break;
   }
 
+  // Auto-track: register characters the narrator introduced in this reply
+  // (full profiles from scene context), keep the auto lifecycle armed, and
+  // kick the background scene-director pass when enabled.
+  if (!errored && asst && asst.content && sc.enabled && sc.autoTrack && chat.narrationMode) {
+    await trackNewCharacters(chat, asst.content, slot, sc);
+    if (chat.cast) C.autoSchedule(chat, sc, slot + 1);
+    if (sc.sceneShift) void runSceneDirector(chat, sc);
+  }
+
   S.streaming = false;
   S.abort = null;
   updateSendButton();
@@ -987,6 +1003,207 @@ async function regenerate() {
   await saveChat();
   renderMessages();
   await generate();
+}
+
+// ---------------------------------------------------------------- auto-track / scene director
+
+const AUTO_COLORS = ["#e8a33d", "#9ecbff", "#7fd1a8", "#e08fb8", "#c9a7eb", "#f0d264", "#8fd6e8", "#e8927c", "#a8c97f", "#d4a5a5"];
+
+function autoColor() {
+  const used = new Set(cast().map((c) => (c.color || "").toLowerCase()));
+  return AUTO_COLORS.find((c) => !used.has(c)) || AUTO_COLORS[Math.floor(Math.random() * AUTO_COLORS.length)];
+}
+
+// Recent transcript for profile/director context (newest kept, capped).
+function sceneTranscript(chat, cap = 5000) {
+  const msgs = (chat.messages || []).filter((m) => m.kind !== "lore" && m.content).slice(-8);
+  let out = "";
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const line = `${msgs[i].role === "assistant" ? "Narrator" : "User"}: ${msgs[i].content}\n`;
+    if (out && out.length + line.length > cap) break;
+    out = line + out;
+  }
+  return out.slice(0, cap);
+}
+
+async function llmOnce(req) {
+  return bnetActive()
+    ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
+    : await api.chatOnce(req);
+}
+
+// Full character profile grounded in the scene context (the character generator
+// machinery, but faithful to the transcript instead of a random creative seed).
+async function generateTrackedProfile(name, chat, { excerpt = "", role = "" }) {
+  const pers = persona();
+  const chars = cast();
+  const ctx = {
+    universe: (chat.universe || "").slice(0, 1200),
+    scene: (chat.cast && chat.cast.scene) || "",
+    personaName: pers ? pers.name : "",
+    knownNames: chars.map((c) => c.name),
+    role,
+    transcript: sceneTranscript(chat),
+    excerpt,
+  };
+  const messages = CG.buildTrackMessages(name, ctx, chars.map((c) => CG.fingerprint(c)));
+  const req = { messages, max_tokens: 1200, temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt() };
+  const resp = await llmOnce(req);
+  const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+  if (!text || !text.trim()) throw new Error("Empty profile reply.");
+  return CG.parseTrackedCharacter(text, name);
+}
+
+// Create + register an auto-tracked character. They enter the cast as PRESENT
+// (syncCast); a director introduction is flipped to absent + an arrival beat by
+// the caller. Profile generation falls back to the transcript excerpt on any
+// endpoint failure (anonymous BeaverNet's 512-token cap can't fit the call).
+async function addAutoCharacter(chat, name, { excerpt = "", role = "", sc }) {
+  let profile = null;
+  if (sc.autoProfile && !(S.bnetOnly && !S.bnet.key)) {
+    try { profile = await generateTrackedProfile(name, chat, { excerpt, role }); }
+    catch { profile = null; }
+  }
+  const c = {
+    id: store.uid(), ns: S.ns, name,
+    description: profile ? profile.description
+      : (excerpt ? `Introduced in this scene: ${excerpt}` : role || "A character introduced by the narrator."),
+    personality: profile ? profile.personality : "",
+    innerPersonality: profile ? profile.innerPersonality : "",
+    personaBreakthrough: false,
+    appearance: profile ? profile.appearance : "",
+    scenario: profile ? profile.scenario : "",
+    firstMessage: "",
+    exampleDialogue: profile ? profile.exampleDialogue : "",
+    voice: "", voiceInstruct: "", color: autoColor(),
+    tags: [...new Set(["auto-tracked", ...((profile && profile.tags) || [])])].slice(0, 8),
+    avatar: null, lorebookId: null, autoTracked: true, createdAt: Date.now(),
+  };
+  await store.put("characters", c);
+  S.characters.push(c);
+  chat.characterIds.push(c.id);
+  // Persona breakthrough counts their OWN replies from this introduction.
+  (chat.charJoinReply ||= {})[c.id] = C.assistantReplyCount(chat);
+  C.syncCast(chat, cast().map((x) => x.name), sc);
+  C.markAuto(chat, name);
+  return c;
+}
+
+// Mechanical tracking of narrator-introduced characters (awaited in generate).
+async function trackNewCharacters(chat, replyText, slot, sc) {
+  const pers = persona();
+  const found = C.detectNewCharacters(replyText, cast().map((c) => c.name), {
+    personaName: pers ? pers.name : "",
+    dismissed: chat.castDismissed || [],
+  });
+  let added = 0;
+  for (const f of found.slice(0, 2)) {
+    await addAutoCharacter(chat, f.name, { excerpt: f.excerpt, sc });
+    if (chat.cast) chat.cast.events.push({ slot, name: f.name, event: "introduced" });
+    added++;
+    toast(`Scene cast: ${f.name} joined the cast (profile from scene context).`, "ok", 5000);
+  }
+  return added;
+}
+
+// Background scene-director pass: who still fits the scene after this reply.
+// Never blocks the conversation — decisions apply when idle (or at the start of
+// the next generation). One pass in flight; a reply landing mid-pass re-runs it.
+let directorBusy = false;
+let directorRerun = false;
+let pendingDirector = null; // {chatId, decision}
+
+async function runSceneDirector(chat, sc) {
+  if (directorBusy) { directorRerun = true; return; }
+  if (S.bnetOnly && !S.bnet.key) return; // anonymous cap can't fit the pass
+  directorBusy = true;
+  try {
+    const pers = persona();
+    const reply = [...chat.messages].reverse().find((m) => m.role === "assistant" && m.kind !== "summary" && m.content);
+    if (!reply) return;
+    const ctx = {
+      universe: (chat.universe || "").slice(0, 1000),
+      scene: (chat.cast && chat.cast.scene) || "",
+      personaName: pers ? pers.name : "",
+      minPresent: sc.minPresent,
+      cast: cast().map((c) => ({ name: c.name, state: (chat.cast && chat.cast.states[c.name]) || "present" })),
+      reply: reply.content.slice(0, 3500),
+    };
+    const req = { messages: CG.buildDirectorMessages(ctx), max_tokens: 500, temperature: 0.3 };
+    const resp = await llmOnce(req);
+    const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+    if (!text || !text.trim()) return;
+    const decision = CG.parseDirectorDecision(text);
+    if (S.streaming || S.chat !== chat) pendingDirector = { chatId: chat.id, decision };
+    else await applyDirectorDecision(chat, decision, sc);
+  } catch (e) {
+    console.warn("[chat] scene director pass failed:", e);
+  } finally {
+    directorBusy = false;
+    if (directorRerun) {
+      directorRerun = false;
+      if (S.chat === chat && !S.streaming) void runSceneDirector(chat, sc);
+    }
+  }
+}
+
+// Apply a director decision: register missing present characters, arm
+// context-fit exits (never below min_present), returns and introductions.
+async function applyDirectorDecision(chat, decision, sc) {
+  if (!chat.cast || !sc.enabled || !sc.autoTrack || !sc.sceneShift) return;
+  const c = chat.cast;
+  if (decision.scene) c.scene = decision.scene;
+  const slot = C.assistantReplyCount(chat) + 1; // next reply
+  const known = new Set(cast().map((x) => x.name.toLowerCase()));
+  const pers = persona();
+  const persLower = pers ? pers.name.toLowerCase() : "";
+  const dismissed = (chat.castDismissed || []).map((d) => d.toLowerCase());
+  const okName = (n) => n && n.length >= 2 && n.length <= 40 &&
+    !known.has(n.toLowerCase()) && n.toLowerCase() !== persLower && !dismissed.includes(n.toLowerCase());
+
+  // 1) Named characters the reply shows as present who are missing from the cast.
+  for (const np of decision.newPresent) {
+    if (!okName(np.name)) continue;
+    await addAutoCharacter(chat, np.name, { role: np.role, sc });
+    known.add(np.name.toLowerCase());
+    c.events.push({ slot, name: np.name, event: "introduced" });
+    toast(`Scene cast: ${np.name} joined the cast.`, "ok", 5000);
+  }
+
+  // 2) Contextual exits — characters who no longer fit the shifted scene.
+  const minPresent = Math.max(1, Math.round(sc.minPresent || 2));
+  let present = Object.values(c.states).filter((s) => ["present", "exiting", "arriving"].includes(s)).length;
+  for (const ex of decision.exits) {
+    if (!c.plan[ex.name] || c.states[ex.name] !== "present") continue;
+    if (present - 1 < minPresent) break;
+    if (C.scheduleBeat(chat, ex.name, "exit", slot, ex.reason)) {
+      present--;
+      c.events.push({ slot, name: ex.name, event: "exit_scheduled" });
+    }
+  }
+
+  // 3) Returns — absent/exited cast members who fit the current scene again.
+  for (const rt of decision.returns) {
+    if (!c.plan[rt.name] || !["absent", "exited"].includes(c.states[rt.name])) continue;
+    if (C.scheduleBeat(chat, rt.name, "join", slot, rt.reason)) {
+      c.events.push({ slot, name: rt.name, event: "return_scheduled" });
+    }
+  }
+
+  // 4) Introductions — new context-fit characters, arriving on the next reply
+  //    so the cast shifts together with the scene.
+  for (const intro of decision.introductions) {
+    if (!okName(intro.name)) continue;
+    await addAutoCharacter(chat, intro.name, { role: intro.role, sc });
+    known.add(intro.name.toLowerCase());
+    c.states[intro.name] = "absent";
+    C.scheduleBeat(chat, intro.name, "join", slot, intro.entrance || intro.role);
+    c.events.push({ slot, name: intro.name, event: "introduced" });
+    toast(`Scene cast: ${intro.name} will enter the scene.`, "ok", 5000);
+  }
+
+  await saveChat();
+  if (S.chat === chat) { renderPanel(); renderMessages(); updateCtxMeter(); }
 }
 
 async function editMessage(id) {
@@ -1370,6 +1587,7 @@ function panelCast() {
         <div class="cast-name" style="color:${validColor(c.color) || "inherit"}">${h(c.name)}
           <span class="emo-badge" data-name="${h(c.name)}"><span class="emo">${emo ? P.EMOTION_ICON[emo.emotion] || "😐" : "😐"}</span> ${emo ? h(emo.emotion) : "neutral"}</span>
           ${stateBadge}
+          ${c.autoTracked ? '<span class="cast-state st-auto" title="Auto-tracked: introduced by the narrator / scene director">auto</span>' : ""}
         </div>
         <div class="cast-voice dim small">voice: ${h(c.voice || "narrator default")}</div>
       </div>
@@ -1447,6 +1665,15 @@ function panelSceneCast(sc, castOn) {
     <label>Arrival guidance (one per line; empty = built-in defaults)</label>
     <textarea data-sc-list="arrivalGuidance" rows="3" placeholder="comes in from the street and does not apologise for it">${h((sc.arrivalGuidance || []).join("\n"))}</textarea>
     <label class="check"><input type="checkbox" data-sc="allowCutaway" ${sc.allowCutaway ? "checked" : ""}> Allow cut-away openings (usually leave off)</label>
+    <h4>Auto-tracking (narrator mode)</h4>
+    <label class="check"><input type="checkbox" data-sc="autoTrack" ${sc.autoTrack ? "checked" : ""}> Track new characters the narrator introduces</label>
+    <p class="dim small">New named characters in a reply are added to the cast automatically with a full profile generated from the scene context, then join and leave on the schedule like everyone else. Removing an auto-tracked character blocks re-adding them.</p>
+    ${sc.autoTrack ? `
+    <label class="check"><input type="checkbox" data-sc="autoProfile" ${sc.autoProfile ? "checked" : ""}> Generate full profiles from scene context (uses the chat endpoint; falls back to the transcript excerpt)</label>
+    <label class="check"><input type="checkbox" data-sc="sceneShift" ${sc.sceneShift ? "checked" : ""}> Scene-aware cast shifts (scene director)</label>
+    <p class="dim small">After each reply a background scene-director pass checks who still fits the scene. When the scene shifts (a battle ends, the party moves on), characters tied to the old scene exit gracefully and context-fit characters enter or return. One extra endpoint call per reply, applied in the background — it never blocks the conversation.</p>
+    ` : ""}
+    ${c && c.scene ? `<div class="kv"><div><span>Current scene</span><span class="small">${h(c.scene)}</span></div></div>` : ""}
     ${status}
     ${castOn && c ? `<h4>Cast events</h4>${events || '<span class="dim small">none yet</span>'}
     <button class="secondary small" id="sc-reset">Reset cast schedule</button>
@@ -1751,6 +1978,8 @@ function bindPanel(body) {
         renderPanel();
         return;
       }
+      // autoTrack gates the visibility of the autoProfile / sceneShift options.
+      if (key === "autoTrack") { await saveChat(); renderPanel(); return; }
       saveChatSoon();
     });
   });
@@ -1861,6 +2090,11 @@ function bindPanel(body) {
     S.chat.characterIds.push(id);
     // Persona breakthrough counts this character's OWN replies from now.
     (S.chat.charJoinReply ||= {})[id] = C.assistantReplyCount(S.chat);
+    // A manual (re-)add unblocks the name for auto-tracking.
+    const ch = S.characters.find((x) => x.id === id);
+    if (ch && S.chat.castDismissed) {
+      S.chat.castDismissed = S.chat.castDismissed.filter((n) => n.toLowerCase() !== ch.name.toLowerCase());
+    }
     if (castActive(S.chat)) C.syncCast(S.chat, cast().map((c) => c.name), sceneCastSettings(S.chat));
     await saveChat();
     renderAll();
@@ -1871,8 +2105,14 @@ function bindPanel(body) {
   }));
   body.querySelectorAll(".cast-remove").forEach((b) => b.addEventListener("click", async () => {
     const id = b.closest(".cast-row").dataset.id;
+    const ch = S.characters.find((x) => x.id === id);
     S.chat.characterIds = S.chat.characterIds.filter((x) => x !== id);
     if (S.chat.charJoinReply) delete S.chat.charJoinReply[id]; // re-adding restarts their count
+    // With auto-tracking on, a removed name is blocked from re-detection until
+    // the user adds it back manually — removal is an explicit "not in this story".
+    if (ch && sceneCastSettings(S.chat).autoTrack) {
+      (S.chat.castDismissed ||= []).push(ch.name);
+    }
     if (castActive(S.chat)) C.syncCast(S.chat, cast().map((c) => c.name), sceneCastSettings(S.chat));
     await saveChat();
     renderAll();

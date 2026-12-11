@@ -234,3 +234,137 @@ export function fingerprint(char) {
   const core = (char.description || char.personality || "").replace(/\s+/g, " ").slice(0, 90);
   return `${char.name} — ${core}`;
 }
+
+// ---------------------------------------------------------------- scene-context tracking
+
+// Profile a character the narrator just introduced (or the scene director wants
+// to bring in). Unlike drawSeed generation the name is FIXED and every detail
+// must be grounded in the scene context — faithful to the transcript, consistent
+// with the story, never contradicting what was already written.
+export function buildTrackMessages(name, ctx, avoid = []) {
+  const system =
+    "You are a character designer for an ONGOING interactive roleplay. A new character has just " +
+    "appeared in the scene (or is about to enter it). Build their full profile FROM THE SCENE CONTEXT: " +
+    "faithful to what the transcript shows, consistent with the story, the world and the other characters, " +
+    "never contradicting what was already written. Invent only details that fit naturally and stay " +
+    "plausible for this world. You output ONLY a single JSON object, no prose, no code fences.";
+  const parts = [`CHARACTER TO PROFILE: "${name}" — use this name exactly.`];
+  if (ctx.universe) parts.push(`WORLD / UNIVERSE:\n${ctx.universe}`);
+  if (ctx.scene) parts.push(`CURRENT SCENE: ${ctx.scene}`);
+  if (ctx.personaName) parts.push(`The user plays ${ctx.personaName}. Never write dialogue, thoughts or actions for ${ctx.personaName}.`);
+  if (ctx.knownNames && ctx.knownNames.length) {
+    parts.push(`Characters already in the story: ${ctx.knownNames.join(", ")}. Do not duplicate their roles, relationships or core concepts.`);
+  }
+  if (ctx.role) parts.push(`Their role in the scene (from the narrator/director): ${ctx.role}`);
+  if (ctx.transcript) parts.push(`RECENT SCENE (transcript):\n${ctx.transcript}`);
+  if (ctx.excerpt) parts.push(`What was just written about ${name}:\n${ctx.excerpt}`);
+  const avoidBlock = avoid.length
+    ? `\nAVOID — do NOT reuse these core concepts from existing characters:\n` + avoid.map((a) => `- ${a}`).join("\n") + "\n"
+    : "";
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these string fields:\n` +
+    `{\n` +
+    `  "name": "${name}",\n` +
+    `  "description": "2-4 sentences: who they are in THIS story — history, situation, and what brings them into the current scene; grounded in the transcript",\n` +
+    `  "personality": "outward behaviour — how they speak, act and treat others, as shown or implied by the scene",\n` +
+    `  "innerPersonality": "a plausible private self beneath the mask — hidden motives or contradictions consistent with the story",\n` +
+    `  "appearance": "physical description; use what the transcript describes, infer the rest modestly",\n` +
+    `  "scenario": "their current situation in the scene",\n` +
+    `  "firstMessage": "",\n` +
+    `  "exampleDialogue": "1-2 short lines in the voice they have shown (or a voice that fits their role)",\n` +
+    `  "tags": "3-6 comma-separated lowercase tags"\n` +
+    `}\n` +
+    `Keep every field specific and concrete; no clichés, no purple prose. firstMessage MUST be an empty string ` +
+    `(they are already in the scene). The innerPersonality must genuinely differ from the outward personality.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + avoidBlock + schema },
+  ];
+}
+
+// Parse a tracked-character profile; the detected name always wins (the model
+// may drift) and firstMessage is forced empty (no opening greeting mid-scene).
+export function parseTrackedCharacter(text, name) {
+  const c = parseGenCharacter(text);
+  const fixed = String(name || "").trim().slice(0, 80);
+  if (fixed) c.name = fixed;
+  c.firstMessage = "";
+  return c;
+}
+
+// ---------------------------------------------------------------- scene director
+
+// The scene-director pass: after a reply, decide who still fits the scene.
+// The client owns the schedule; the director only proposes context-fit moves.
+export function buildDirectorMessages(ctx) {
+  const system =
+    "You are the scene director for an ongoing interactive roleplay. You manage which characters " +
+    "are in the scene. The client owns the schedule; you only decide who fits the current scene. " +
+    "When the scene shifts (location, time, activity — e.g. a battle ends, the party moves to a new " +
+    "place), characters tied to the old scene should leave and characters who belong in the new scene " +
+    "should enter. Every move must fit the story: concrete, plausible, never arbitrary. " +
+    "You output ONLY a single JSON object, no prose, no code fences.";
+  const parts = [];
+  if (ctx.universe) parts.push(`WORLD / UNIVERSE:\n${ctx.universe}`);
+  parts.push(`CURRENT SCENE (your last summary): ${ctx.scene || "(not established yet)"}`);
+  if (ctx.personaName) parts.push(`The user plays ${ctx.personaName} — never propose moves for ${ctx.personaName}.`);
+  parts.push(
+    `CAST (name — state):\n` +
+    (ctx.cast && ctx.cast.length ? ctx.cast.map((c) => `- ${c.name} — ${c.state}`).join("\n") : "(empty)") +
+    `\nMinimum characters present: ${ctx.minPresent}.`
+  );
+  parts.push(`LATEST REPLY:\n${ctx.reply}`);
+  const schema =
+    `\nDecide, then return ONLY a JSON object with exactly these fields:\n` +
+    `{\n` +
+    `  "sceneChanged": true/false,\n` +
+    `  "scene": "one-line summary of the CURRENT scene after this reply (location, time, activity)",\n` +
+    `  "newPresent": [{"name": "...", "role": "who they are"}],\n` +
+    `  "exits": [{"name": "...", "reason": "concrete story reason they leave"}],\n` +
+    `  "introductions": [{"name": "...", "role": "who they are and why they fit the new scene", "entrance": "how they naturally enter"}],\n` +
+    `  "returns": [{"name": "...", "reason": "why they come back now"}]\n` +
+    `}\n` +
+    `Rules:\n` +
+    `- newPresent: named characters the reply shows as ALREADY present who are missing from the cast (max 3).\n` +
+    `- exits: only PRESENT characters who no longer fit the shifted scene (max 2). Never drop below the minimum present.\n` +
+    `- introductions: NEW named characters who plausibly belong in the current scene (max 2). Specific people, not duplicates of the cast, not the user's persona.\n` +
+    `- returns: only absent/exited cast members who fit the current scene again (max 2).\n` +
+    `- If the scene has not changed and everyone fits, return empty lists and sceneChanged false.\n` +
+    `- Do not propose moves for characters already arriving/exiting this reply.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + schema },
+  ];
+}
+
+// Tolerant parse of the director's JSON (fences/preamble ok). Lists are
+// normalized to [{name, reason/role/entrance}] with trimmed string fields.
+export function parseDirectorDecision(text) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  const end = s.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("No JSON object in the director reply.");
+  let obj;
+  try { obj = JSON.parse(s.slice(start, end + 1)); }
+  catch { throw new Error("The director reply was not valid JSON."); }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const list = (arr, max) => (Array.isArray(arr) ? arr : [])
+    .map((e) => (typeof e === "string" ? { name: e } : e && typeof e === "object" ? e : null))
+    .filter((e) => e && str(e.name, 80))
+    .slice(0, max)
+    .map((e) => ({
+      name: str(e.name, 80),
+      role: str(e.role, 300),
+      reason: str(e.reason, 300),
+      entrance: str(e.entrance, 300),
+    }));
+  return {
+    sceneChanged: !!obj.sceneChanged,
+    scene: str(obj.scene, 300),
+    newPresent: list(obj.newPresent, 3),
+    exits: list(obj.exits, 2),
+    introductions: list(obj.introductions, 2),
+    returns: list(obj.returns, 2),
+  };
+}

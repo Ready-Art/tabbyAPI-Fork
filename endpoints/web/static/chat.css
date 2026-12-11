@@ -258,11 +258,13 @@ ul.plain li { padding: 2px 0; }
 .cast-state.st-arriving { color: var(--accent); border-color: var(--accent); }
 .cast-state.st-exiting { color: var(--warn); border-color: var(--warn); }
 .cast-state.st-absent, .cast-state.st-exited { color: var(--fg-dim); opacity: .75; }
+.cast-state.st-auto { color: var(--accent); border-color: var(--accent); }
 .cast-warning { color: var(--warn); font-size: 12px; }
 .sc-events { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
 .sc-event { font-size: 11px; padding: 1px 7px; border-radius: 8px; border: 1px solid var(--border); color: var(--fg-dim); }
-.sc-event.ev-exited, .sc-event.ev-arrived { color: var(--ok); border-color: var(--ok); }
+.sc-event.ev-exited, .sc-event.ev-arrived, .sc-event.ev-introduced { color: var(--ok); border-color: var(--ok); }
 .sc-event.ev-exit_cancelled, .sc-event.ev-arrival_forced { color: var(--warn); border-color: var(--warn); }
+.sc-event.ev-exit_scheduled, .sc-event.ev-return_scheduled { color: var(--accent); border-color: var(--accent); }
 .sc-event.ev-continuity_violation { color: var(--bad); border-color: var(--bad); }
 .cast-violation { font-size: 11px; color: var(--bad); border: 1px solid var(--bad); border-radius: 8px; padding: 1px 7px; margin-left: 8px; cursor: help; }
 
