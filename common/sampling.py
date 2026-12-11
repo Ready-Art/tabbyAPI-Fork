@@ -96,6 +96,14 @@ class BaseSamplerRequest(BaseModel):
         "shared namespace.",
     )
 
+    seed: Optional[int] = Field(
+        default=None,
+        description="RNG seed for the fork's MTP sampling accept walk. None = unseeded "
+                    "(default, unchanged behaviour). A fresh random seed per request varies "
+                    "sampling; a fixed seed makes it reproducible.",
+        examples=[42],
+    )
+
     temperature: Optional[float] = Field(
         default_factory=lambda: get_default_sampler_value("temperature", 1.0),
         examples=[1.0],

@@ -2216,6 +2216,7 @@ class ExllamaV2Container(BaseModelContainer):
         skip_filters: bool = False,
     ):
         # Apply settings
+        gen_settings.seed = params.seed
         gen_settings.temperature = params.temperature
         gen_settings.temperature_last = params.temperature_last
         gen_settings.smoothing_factor = params.smoothing_factor
