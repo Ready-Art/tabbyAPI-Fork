@@ -133,10 +133,11 @@ export async function voices() {
   return resp.json(); // {default_voice, default_model, voices:[{id,description,language}]}
 }
 
-export async function speech(text, voice, speed, format = "wav") {
+export async function speech(text, voice, speed, format = "wav", instruct) {
   const body = { input: text, response_format: format };
   if (voice) body.voice = voice;
   if (speed && speed !== 1) body.speed = speed;
+  if (instruct) body.instruct = instruct;
   const resp = await request("/v1/audio/speech", { method: "POST", body: JSON.stringify(body) });
   return resp.blob();
 }

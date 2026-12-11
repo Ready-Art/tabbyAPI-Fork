@@ -872,6 +872,11 @@ function voiceFor(name) {
   return (S.chat && S.chat.settings.ttsNarratorVoice) || S.ttsDefaultVoice || "";
 }
 
+function instructFor(name) {
+  const c = name ? castByName(name) : null;
+  return (c && c.voiceInstruct) || "";
+}
+
 async function speakMessage(m) {
   if (!S.feat.tts) { toast("TTS is not available for your key.", "warn"); return; }
   if (S.speakingMsg === m.id) { M.ttsStop(); S.speakingMsg = null; return; }
@@ -884,9 +889,10 @@ async function speakMessage(m) {
       const text = P.stripForSpeech(seg.text);
       if (!text) continue;
       const voice = voiceFor(seg.name);
+      const instruct = instructFor(seg.name);
       for (const chunk of P.chunkText(text, 500)) {
         if (S.speakingMsg !== m.id) return;
-        const blob = await api.speech(chunk, voice, speed, "wav");
+        const blob = await api.speech(chunk, voice, speed, "wav", instruct);
         if (S.speakingMsg !== m.id) return;
         await new Promise((resolve) => M.ttsEnqueue(blob, resolve));
       }
@@ -1552,6 +1558,7 @@ function characterEditor(existing) {
         <label>Name</label><input id="ce-name" maxlength="80" value="${h(c.name)}">
         <label>Color</label><input id="ce-color" type="color" value="${validColor(c.color) || "#e8a33d"}">
         <label>Voice (TTS)</label><select id="ce-voice"><option value="">narrator default</option>${voiceOpts}</select>
+        <label>Voice tone / instruct (optional)</label><input id="ce-instruct" maxlength="200" value="${h(c.voiceInstruct || "")}" placeholder="e.g. calm and warm, slightly whispering">
         <label>Lorebook</label><select id="ce-book"><option value="">— none —</option>${bookOpts}</select>
       </div>
       <div class="ce-right">
@@ -1593,6 +1600,7 @@ function characterEditor(existing) {
       firstMessage: root.querySelector("#ce-first").value,
       exampleDialogue: root.querySelector("#ce-ex").value,
       voice: root.querySelector("#ce-voice").value,
+      voiceInstruct: root.querySelector("#ce-instruct").value.trim(),
       color: root.querySelector("#ce-color").value,
       lorebookId: root.querySelector("#ce-book").value || null,
       avatar,
