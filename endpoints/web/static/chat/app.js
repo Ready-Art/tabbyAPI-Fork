@@ -43,6 +43,7 @@ window.addEventListener("unhandledrejection", (e) => {
   const r = e.reason;
   console.error("[chat] unhandled rejection:", r, (r && r.stack) || "");
 });
+console.info("[chat] build v=20261211q");
 
 // Dismiss the BeaverNet-only banner. Delegated at document level and registered
 // at module load so it is bound regardless of wire()/panel render ordering, and
