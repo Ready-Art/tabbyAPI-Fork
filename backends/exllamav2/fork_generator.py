@@ -2768,23 +2768,38 @@ class ExLlamaV2ForkGeneratorAsync:
                 xlogger.info(f"MP MTP prompt cache miss: {why}; full re-prefill")
         partial_scalar = False
         if (not reuse and not restored and not cold_partial
-                and self.offload_enabled and cached is not None
-                and not self._hybrid):
-            # Own-lineage partial prefix (offload tier): the prompt diverges from the
-            # cached history but shares a long prefix inside the live ring. Rewind to
-            # the divergence point and prefill only the suffix.
+                and cached is not None and not self._hybrid):
+            # Own-lineage partial prefix: the prompt diverges from the cached history
+            # (edited/regenerated turn) but shares a long prefix. Rewind to the
+            # divergence point and prefill only the suffix.
             min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
             sw = getattr(self.tp_group.model.config, "sliding_window", 0) or 0
             m = min(cached.shape[-1], n_prompt)
             match = _prefix_match_len(ids_cpu, cached, m)
             p = min(match, self._cached_pos)
             start_p = p if n_prompt > p else p - 1
-            # Require the live ring to cover the SWA window at start_p
-            # ([start_p - sw, start_p]); truncating further back reads stale K/V
-            # ("several replies back") -> fall through to a full reset + re-prefill.
-            if (match >= min_len and p > 0 and max(0, start_p - sw) >= pg.cache.window_beg
+            # Require the ring to cover the SWA window at start_p ([start_p-sw,
+            # start_p]); truncating further back reads stale K/V ("several replies
+            # back"). When generation shifted the live ring past the divergence (a
+            # regenerate/edit to an earlier turn), the prompt-boundary ring snapshot
+            # still holds that region -- restore it first to make the prefix ring-safe
+            # (the same rewind the cold path does, without the disk H2D).
+            wb_eff = pg.cache.window_beg
+            snap_boundary = 0
+            if max(0, start_p - sw) < wb_eff and self._prompt_boundary >= p:
+                snap = pg.ring_snapshot_meta(None)
+                if (snap is not None and snap[0] == self._prompt_boundary
+                        and max(0, start_p - sw) >= snap[1]):
+                    wb_eff = snap[1]
+                    snap_boundary = self._prompt_boundary
+            if (match >= min_len and p > 0 and max(0, start_p - sw) >= wb_eff
                     and (start_p == 0 or start_p - 1 >= self._mtp_seed_floor(0))):
-                self._offload_scalar_lineage()
+                if snap_boundary:
+                    # Skip the cold offload (it would pop the snapshot we just used);
+                    # the row continues hot from the divergence point.
+                    pg.restore_prompt_ring(snap_boundary)
+                else:
+                    self._offload_scalar_lineage()
                 # Rewind to the ACTUAL prefill start: prefill appends at
                 # current_seq_len, so the exact-match last-token rewrite (start=p-1)
                 # must truncate to p-1, not p (crash.txt CRASH 1 off-by-one).
@@ -3732,6 +3747,7 @@ class ExLlamaV2ForkGeneratorAsync:
             # divergence point and prefill only the suffix -- a position truncation,
             # not copies or a re-prefill.
             p_own = 0
+            own_snap = 0   # boundary to ring-restore first (0 = live ring already covers)
             if slot.cache_valid and slot.cached_ids is not None and clone_on:
                 clen = slot.cached_ids.shape[-1]
                 m = min(clen, n_prompt)
@@ -3741,12 +3757,21 @@ class ExLlamaV2ForkGeneratorAsync:
                 # attends [max(0, p - sw), p] (window lower bound clamps at 0), so
                 # require max(0, p - sw) >= window_begs[r] (full window
                 # coverage). Truncating further back leaves the lower SWA window stale
-                # -> the model reads old K/V ("several replies back"). Fall back to
-                # clone/cold/reset instead.
-                if (match >= min_len and 0 < p and max(0, p - sw) >= pg.cache.window_begs[r]
-                        and (n_prompt > p or p - 1 >= pg.cache.window_begs[r])
-                        and not self._hybrid):
-                    p_own = p
+                # -> the model reads old K/V ("several replies back").
+                # A regenerate/edit diverges at an EARLIER turn that generation has
+                # shifted the live ring past: the prompt-boundary ring snapshot still
+                # holds that region, so restoring it first makes the prefix ring-safe
+                # (the same rewind the cold path does, without the disk H2D).
+                if match >= min_len and 0 < p and not self._hybrid:
+                    wb_eff = pg.cache.window_begs[r]
+                    if max(0, p - sw) < wb_eff and slot.prompt_boundary >= p:
+                        snap = pg.ring_snapshot_meta(r)
+                        if (snap is not None and snap[0] == slot.prompt_boundary
+                                and max(0, p - sw) >= snap[1]):
+                            wb_eff = snap[1]
+                            own_snap = slot.prompt_boundary
+                    if max(0, p - sw) >= wb_eff and (n_prompt > p or p - 1 >= wb_eff):
+                        p_own = p
             # Candidate 2 -- shared-prefix clone from another HOT slot: concurrent
             # requests commonly share a long system / few-shot / document prefix, and
             # a continuation whose own slot is busy would otherwise re-prefill the
@@ -3768,7 +3793,15 @@ class ExLlamaV2ForkGeneratorAsync:
                 # Verified precedence: own partial first, then cross-slot clone.
                 best_p = p_own if p_own > 0 else p_clone
             if best_p > 0 and best_p == p_own:
-                self._offload_slot(slot, r)
+                if own_snap:
+                    # Regenerate/edit diverging below the live ring origin: rewind the
+                    # SWA ring to the boundary snapshot so the shared prefix is
+                    # ring-safe, then truncate. Skip the cold offload here -- it would
+                    # pop the very snapshot we need; the row continues hot from the
+                    # divergence point (full-attn K/V prefix was never overwritten).
+                    pg.restore_prompt_ring_row(r, own_snap)
+                else:
+                    self._offload_slot(slot, r)
                 # Exact-match prompt (n_prompt == p): rewrite the last token instead
                 # of an empty prefill (idempotent KV rewrite; an empty suffix would
                 # leave logits None and abort the job). The rewind must land AT the
