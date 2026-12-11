@@ -33,6 +33,32 @@ const S = {
   speakingMsg: null,
 };
 
+// Surface uncaught errors / promise rejections with a full stack. Firefox
+// otherwise logs a bare "Object { message }" with no stack, which is impossible
+// to diagnose; this prints the actual error object + stack to the console.
+window.addEventListener("error", (e) => {
+  console.error("[chat] uncaught error:", e.error || e.message, (e.error && e.error.stack) || "");
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e.reason;
+  console.error("[chat] unhandled rejection:", r, (r && r.stack) || "");
+});
+
+// Dismiss the BeaverNet-only banner. Delegated at document level and registered
+// at module load so it is bound regardless of wire()/panel render ordering, and
+// it hides the banner immediately (independent of renderAll succeeding).
+document.addEventListener("change", (e) => {
+  if (!e.target || e.target.id !== "bnet-dismiss") return;
+  S.bnetBannerDismissed = e.target.checked;
+  try {
+    const k = "rpchat.bnetBannerDismissed." + (S.ns || "anon");
+    if (e.target.checked) localStorage.setItem(k, "1"); else localStorage.removeItem(k);
+  } catch { /* storage blocked — in-memory flag still hides it this session */ }
+  const b = document.getElementById("bnet-banner");
+  if (b) b.hidden = !(S.bnetOnly && !S.key) || S.bnetBannerDismissed;
+  try { renderAll(); } catch (err) { console.error("[chat] renderAll after dismiss failed:", err); }
+});
+
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
   ["Temperature", [["temperature", "Temperature", "float"], ["temperature_last", "Temperature last", "bool"], ["min_temp", "Min temp", "float"], ["max_temp", "Max temp", "float"], ["temp_exponent", "Temp exponent", "float"], ["smoothing_factor", "Smoothing factor", "float"]]],
@@ -2372,16 +2398,8 @@ function wire() {
   });
   $("side-gen").addEventListener("click", () => generateCharacterDialog());
   $("bnet-login").addEventListener("click", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
-  $("bnet-dismiss").addEventListener("change", (e) => {
-    S.bnetBannerDismissed = e.target.checked;
-    try {
-      const k = "rpchat.bnetBannerDismissed." + (S.ns || "anon");
-      if (e.target.checked) localStorage.setItem(k, "1"); else localStorage.removeItem(k);
-    } catch { /* storage unavailable — in-memory flag still hides it this session */ }
-    // Hide immediately, independent of renderAll succeeding.
-    $("bnet-banner").hidden = !(S.bnetOnly && !S.key) || S.bnetBannerDismissed;
-    renderAll();
-  });
+  // #bnet-dismiss is handled by a document-level delegated listener registered
+  // at module load (robust to wire ordering); no direct binding needed here.
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();
