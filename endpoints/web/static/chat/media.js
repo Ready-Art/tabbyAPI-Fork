@@ -1,0 +1,320 @@
+// Roleplay Chat — image generation (ComfyUI proxy), TTS playback queue,
+// vision attachment downscale, SillyTavern-compatible PNG character cards.
+
+import * as api from "./api.js";
+import { uid } from "./store.js";
+
+// ---------------------------------------------------------------- ComfyUI
+// Workflow template shipped with the fork (Qwen Image 2.1 turbo). The client
+// patches: 459:474 on_false (prompt; switch=false bypasses the rewriter),
+// 459:451 unet_name, 459:456 width/height (literal values), 459:458 steps/seed.
+
+export const COMFY_TEMPLATE = {
+  "13": { inputs: { aspect_ratio: "1:1 (Square)", megapixels: 1, multiple: 8 }, class_type: "ResolutionSelector", _meta: { title: "Resolution Selector" } },
+  "461": { inputs: { filename_prefix: "rpchat", format: "png", "format.bit_depth": "8-bit", "format.input_color_space": "sRGB", "format.channels": "auto", images: ["459:457", 0] }, class_type: "SaveImageAdvanced", _meta: { title: "Save Image (Advanced)" } },
+  "459:451": { inputs: { unet_name: "qwen_image_2.1_turbo_int8_convrot.safetensors", weight_dtype: "default" }, class_type: "UNETLoader", _meta: { title: "Load Diffusion Model" } },
+  "459:452": { inputs: { prompt: ["459:472", 0], negative_prompt: "", resolution: 1024, clip: ["459:453", 0] }, class_type: "TextEncodeQwenImage21", _meta: { title: "Text Encode Qwen Image 2.1" } },
+  "459:453": { inputs: { clip_name: "qwen3vl_8b_int8_convrot.safetensors", type: "qwen_image", device: "default" }, class_type: "CLIPLoader", _meta: { title: "Load CLIP" } },
+  "459:454": { inputs: { vae_name: "qwen_image_2.1_vae_bf16.safetensors" }, class_type: "VAELoader", _meta: { title: "Load VAE" } },
+  "459:456": { inputs: { width: 1024, height: 1024, batch_size: 1 }, class_type: "EmptyLatentImage", _meta: { title: "Empty Latent Image" } },
+  "459:457": { inputs: { samples: ["459:458", 0], vae: ["459:454", 0] }, class_type: "VAEDecode", _meta: { title: "VAE Decode" } },
+  "459:458": { inputs: { seed: 0, steps: 8, cfg: 1, sampler_name: "euler", scheduler: "simple", denoise: 1, model: ["459:480", 0], positive: ["459:452", 0], negative: ["459:452", 1], latent_image: ["459:456", 0] }, class_type: "KSampler", _meta: { title: "KSampler" } },
+  "459:472": { inputs: { source: ["459:474", 0] }, class_type: "PreviewAny", _meta: { title: "Preview as Text" } },
+  "459:474": { inputs: { switch: false, on_false: "", on_true: ["459:471", 0] }, class_type: "ComfySwitchNode", _meta: { title: "If/Else Switch" } },
+  "459:471": { inputs: { prompt: "", max_length: 4096, sampling_mode: "on", "sampling_mode.temperature": 1, "sampling_mode.top_k": 20, "sampling_mode.top_p": 0.95, "sampling_mode.min_p": 0, "sampling_mode.repetition_penalty": 1, "sampling_mode.presence_penalty": 1.5, "sampling_mode.seed": 0, thinking: false, use_default_template: true, mtp: "auto", clip: ["459:473", 0], system_prompt: ["459:475", 0] }, class_type: "TextGenerateV2", _meta: { title: "Generate Text" } },
+  "459:473": { inputs: { clip_name: "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors", type: "stable_diffusion", device: "default" }, class_type: "CLIPLoader", _meta: { title: "Load CLIP" } },
+  "459:475": { inputs: { value: "Image prompt rewriter (unused when the switch is false)." }, class_type: "PrimitiveStringMultiline", _meta: { title: "Text (System Prompt)" } },
+  "459:480": { inputs: { device: "auto", dtype: "default", model: ["459:451", 0] }, class_type: "QwenImage21Cache", _meta: { title: "Qwen Image 2.1 Cache" } },
+};
+
+export const IMAGE_PRESETS = {
+  portrait: { width: 832, height: 1216, label: "Portrait 2:3" },
+  scene: { width: 1216, height: 832, label: "Scene 3:2" },
+  background: { width: 1344, height: 768, label: "Background 16:9" },
+};
+
+export function buildWorkflow({ prompt, model, width, height, steps, seed }) {
+  const wf = JSON.parse(JSON.stringify(COMFY_TEMPLATE));
+  wf["459:474"].inputs.switch = false;
+  wf["459:474"].inputs.on_false = prompt;
+  if (model) wf["459:451"].inputs.unet_name = model;
+  wf["459:456"].inputs.width = width;
+  wf["459:456"].inputs.height = height;
+  wf["459:458"].inputs.steps = steps;
+  wf["459:458"].inputs.seed = seed;
+  return wf;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// One image at a time (server GPU is shared). Returns the image Blob.
+export async function generateImage(opts, onStatus, signal) {
+  const clientId = uid();
+  const wf = buildWorkflow(opts);
+  onStatus && onStatus("queued");
+  const sub = await api.comfySubmit(wf, clientId);
+  const promptId = sub.prompt_id;
+  if (!promptId) throw new Error("ComfyUI returned no prompt_id.");
+  onStatus && onStatus("generating");
+  const deadline = Date.now() + 10 * 60 * 1000;
+  for (;;) {
+    if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
+    if (Date.now() > deadline) throw new Error("Image generation timed out (10 min).");
+    await sleep(2000);
+    let hist;
+    try {
+      hist = await api.comfyHistory(promptId);
+    } catch (e) {
+      if (e.status === 404) continue; // not finished yet
+      throw e;
+    }
+    const entry = hist && hist[promptId];
+    if (!entry) continue;
+    if (entry.status && entry.status.status_str === "error") {
+      throw new Error("ComfyUI reported an error for this prompt.");
+    }
+    const outputs = entry.outputs || {};
+    for (const node of Object.values(outputs)) {
+      if (node.images && node.images.length) {
+        const img = node.images[0];
+        onStatus && onStatus("downloading");
+        return await api.comfyView(img.filename, img.subfolder, img.type);
+      }
+    }
+    if (entry.status && entry.status.completed) {
+      throw new Error("ComfyUI finished without an output image.");
+    }
+  }
+}
+
+// ---------------------------------------------------------------- TTS queue
+
+const ttsQueue = [];
+let ttsAudio = null;
+let ttsPlaying = false;
+let ttsOnEnd = null;
+
+export function ttsEnqueue(blob, onEnd) {
+  ttsQueue.push({ url: URL.createObjectURL(blob), onEnd });
+  if (!ttsPlaying) ttsNext();
+}
+
+function ttsNext() {
+  const item = ttsQueue.shift();
+  if (!item) {
+    ttsPlaying = false;
+    ttsOnEnd = null;
+    return;
+  }
+  ttsPlaying = true;
+  ttsOnEnd = item.onEnd || null;
+  ttsAudio = new Audio(item.url);
+  const done = () => {
+    URL.revokeObjectURL(item.url);
+    if (item.onEnd) item.onEnd();
+    ttsNext();
+  };
+  ttsAudio.onended = done;
+  ttsAudio.onerror = done;
+  ttsAudio.play().catch(done);
+}
+
+export function ttsStop() {
+  // Drain queued items' callbacks so awaiting callers never hang.
+  while (ttsQueue.length) {
+    const item = ttsQueue.shift();
+    URL.revokeObjectURL(item.url);
+    if (item.onEnd) item.onEnd();
+  }
+  if (ttsAudio) {
+    ttsAudio.pause();
+    ttsAudio = null;
+  }
+  ttsPlaying = false;
+  if (ttsOnEnd) ttsOnEnd();
+  ttsOnEnd = null;
+}
+
+export const ttsBusy = () => ttsPlaying || ttsQueue.length > 0;
+
+// ---------------------------------------------------------------- vision
+
+export async function downscaleImage(file, maxDim = 1024, quality = 0.85) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
+  bitmap.close && bitmap.close();
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
+// ---------------------------------------------------------------- PNG cards
+// SillyTavern spec: PNG with a tEXt chunk, keyword "chara", value =
+// base64(UTF-8 JSON of the character card). Import accepts chara and ccv3.
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function utf8ToB64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+function b64ToUtf8(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+export function pngInsertText(pngBytes, keyword, text) {
+  const payload = new TextEncoder().encode(keyword + "\0" + text);
+  const chunk = new Uint8Array(12 + payload.length);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, payload.length);
+  chunk.set([0x74, 0x45, 0x58, 0x74], 4); // tEXt
+  chunk.set(payload, 8);
+  dv.setUint32(8 + payload.length, crc32(chunk.subarray(4, 8 + payload.length)));
+  // Insert before IEND (last 12 bytes).
+  const out = new Uint8Array(pngBytes.length + chunk.length);
+  out.set(pngBytes.subarray(0, pngBytes.length - 12), 0);
+  out.set(chunk, pngBytes.length - 12);
+  out.set(pngBytes.subarray(pngBytes.length - 12), pngBytes.length - 12 + chunk.length);
+  return out;
+}
+
+export function pngExtractText(pngBytes) {
+  const dv = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+  let off = 8;
+  const found = {};
+  while (off + 8 <= pngBytes.length) {
+    const len = dv.getUint32(off);
+    const type = String.fromCharCode(pngBytes[off + 4], pngBytes[off + 5], pngBytes[off + 6], pngBytes[off + 7]);
+    if (type === "tEXt" || type === "iTXt") {
+      const data = pngBytes.subarray(off + 8, off + 8 + len);
+      const nul = data.indexOf(0);
+      if (nul > 0) {
+        const key = new TextDecoder().decode(data.subarray(0, nul));
+        if (key === "chara" || key === "ccv3") {
+          try {
+            let value;
+            if (type === "tEXt") value = new TextDecoder().decode(data.subarray(nul + 1));
+            else {
+              // iTXt: compression flag/method, language\0, translated\0, text
+              let p = nul + 3;
+              while (p < data.length && data[p] !== 0) p++;
+              p++;
+              while (p < data.length && data[p] !== 0) p++;
+              p++;
+              value = new TextDecoder().decode(data.subarray(p));
+            }
+            found[key] = JSON.parse(b64ToUtf8(value.trim()));
+          } catch { /* not a valid card */ }
+        }
+      }
+    }
+    if (type === "IEND") break;
+    off += 12 + len;
+  }
+  return found.ccv3 || found.chara || null;
+}
+
+export function characterToCardV2(c) {
+  return {
+    spec: "chara_card_v2",
+    spec_version: "2.0",
+    data: {
+      name: c.name || "",
+      description: c.description || "",
+      personality: c.personality || "",
+      scenario: c.scenario || "",
+      first_mes: c.firstMessage || "",
+      mes_example: c.exampleDialogue || "",
+      creator_notes: c.innerPersonality ? "Inner personality: " + c.innerPersonality : "",
+      system_prompt: "",
+      post_history_instructions: "",
+      alternate_greetings: [],
+      tags: c.tags || [],
+      creator: "Roleplay Chat (tabbyAPI-Fork)",
+      character_version: "1.0",
+      extensions: {
+        rpchat: {
+          innerPersonality: c.innerPersonality || "",
+          appearance: c.appearance || "",
+          voice: c.voice || "",
+          color: c.color || "",
+        },
+      },
+    },
+  };
+}
+
+export function cardToCharacter(card, ns) {
+  const d = card && card.data ? card.data : card || {};
+  const ext = (d.extensions && d.extensions.rpchat) || {};
+  return {
+    id: uid(),
+    ns,
+    name: String(d.name || "Imported").slice(0, 80),
+    description: String(d.description || "").slice(0, 20000),
+    personality: String(d.personality || "").slice(0, 10000),
+    innerPersonality: String(ext.innerPersonality || "").slice(0, 10000),
+    appearance: String(ext.appearance || "").slice(0, 10000),
+    scenario: String(d.scenario || "").slice(0, 10000),
+    firstMessage: String(d.first_mes || "").slice(0, 20000),
+    exampleDialogue: String(d.mes_example || "").slice(0, 20000),
+    voice: ext.voice || "",
+    color: ext.color || "",
+    tags: Array.isArray(d.tags) ? d.tags.slice(0, 20).map(String) : [],
+    avatar: null,
+    lorebookId: null,
+    createdAt: Date.now(),
+  };
+}
+
+export async function exportCardPng(c, avatarDataUrl) {
+  const json = JSON.stringify(characterToCardV2(c));
+  let pngBytes;
+  if (avatarDataUrl && avatarDataUrl.startsWith("data:image/png")) {
+    pngBytes = new Uint8Array(await (await fetch(avatarDataUrl)).arrayBuffer());
+  } else {
+    const canvas = document.createElement("canvas");
+    canvas.width = 400;
+    canvas.height = 600;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = c.color || "#1e2330";
+    ctx.fillRect(0, 0, 400, 600);
+    ctx.fillStyle = "#e6e9f0";
+    ctx.font = "bold 160px system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText((c.name || "?").charAt(0).toUpperCase(), 200, 280);
+    ctx.font = "24px system-ui";
+    ctx.fillText((c.name || "").slice(0, 24), 200, 480);
+    const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+    pngBytes = new Uint8Array(await blob.arrayBuffer());
+  }
+  const withText = pngInsertText(pngBytes, "chara", utf8ToB64(json));
+  return new Blob([withText], { type: "image/png" });
+}

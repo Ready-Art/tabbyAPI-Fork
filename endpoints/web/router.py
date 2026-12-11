@@ -32,8 +32,8 @@ _STATIC_DIR = pathlib.Path(__file__).parent / "static"
 
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
-    "base-uri 'self'; form-action 'self'"
+    "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 )
 _SECURITY_HEADERS = {
     "Content-Security-Policy": _CSP,
@@ -77,6 +77,12 @@ async def landing_page():
 async def admin_page():
     _web_enabled()
     return _page("admin.html")
+
+
+@router.get("/chat", include_in_schema=False)
+async def chat_page():
+    _web_enabled()
+    return _page("chat.html")
 
 
 # ---------------------------------------------------------------- public info

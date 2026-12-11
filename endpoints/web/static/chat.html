@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Roleplay Chat</title>
+<link rel="stylesheet" href="/web/static/chat.css?v=20261211a">
+</head>
+<body class="chat-body">
+
+<div id="app" class="hidden">
+  <header id="topbar">
+    <button id="btn-sidebar" class="icon-btn" title="Chats &amp; library" aria-label="Toggle sidebar">☰</button>
+    <span class="brand">Roleplay</span>
+    <span id="chat-title" class="chat-title"></span>
+    <div id="ctx-meter" title="Estimated context usage"><div id="ctx-bar"></div><span id="ctx-text"></span></div>
+    <span class="spacer"></span>
+    <button id="btn-gallery" class="icon-btn" title="Image gallery" aria-label="Image gallery">🖼</button>
+    <button id="btn-panel" class="icon-btn" title="Chat settings" aria-label="Chat settings">⚙</button>
+    <button id="btn-key" class="icon-btn" title="Account &amp; data" aria-label="Account">👤</button>
+  </header>
+
+  <div id="layout">
+    <aside id="sidebar">
+      <nav id="side-tabs">
+        <button data-tab="chats" class="active">Chats</button>
+        <button data-tab="characters">Characters</button>
+        <button data-tab="books">Books</button>
+        <button data-tab="personas">Personas</button>
+      </nav>
+      <div id="side-list"></div>
+      <div class="side-foot">
+        <button id="side-new" class="primary">+ New chat</button>
+        <button id="btn-import-card" class="secondary small">Import character card (JSON/PNG)</button>
+      </div>
+    </aside>
+
+    <main id="chatpane">
+      <div id="compact-banner" hidden></div>
+      <div id="messages"></div>
+      <div id="composer">
+        <div id="attach-row"></div>
+        <div class="composer-row">
+          <button id="btn-attach" class="icon-btn" title="Attach image (vision)" aria-label="Attach image">📎</button>
+          <textarea id="input" rows="1" placeholder="Write your action or dialogue…"></textarea>
+          <button id="btn-send" class="primary">Send</button>
+        </div>
+        <div class="composer-opts">
+          <select id="reply-as" title="Who replies next"></select>
+          <label class="check think"><input type="checkbox" id="think-cb"> <span id="think-label">Thinking: auto</span></label>
+          <span id="gen-stats" class="dim small"></span>
+        </div>
+      </div>
+    </main>
+
+    <aside id="panel">
+      <nav id="panel-tabs"></nav>
+      <div id="panel-body"></div>
+    </aside>
+  </div>
+</div>
+
+<div id="login-overlay" class="hidden"></div>
+<div id="modal-root"></div>
+<div id="toasts"></div>
+
+<script type="module" src="/web/static/chat/app.js?v=20261211a"></script>
+</body>
+</html>

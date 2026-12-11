@@ -1,0 +1,178 @@
+// Roleplay Chat — same-origin API client. No external services, ever.
+
+let KEY = null;
+
+export function setKey(key) {
+  KEY = key;
+}
+
+function headers(json = true) {
+  const h = {};
+  if (json) h["Content-Type"] = "application/json";
+  if (KEY) h["Authorization"] = "Bearer " + KEY;
+  return h;
+}
+
+export class ApiError extends Error {
+  constructor(status, message, retryAfter) {
+    super(message);
+    this.status = status;
+    this.retryAfter = retryAfter || 0;
+  }
+}
+
+async function parseError(resp) {
+  let detail = resp.statusText || "request failed";
+  try {
+    const body = await resp.json();
+    if (body && body.error && body.error.message) detail = body.error.message;
+    else if (body && body.detail) detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+  } catch { /* non-JSON error body */ }
+  const ra = parseFloat(resp.headers.get("Retry-After") || "0");
+  return new ApiError(resp.status, detail, isFinite(ra) ? ra : 0);
+}
+
+async function request(path, opts = {}) {
+  const resp = await fetch(path, { ...opts, headers: { ...headers(opts.body !== undefined), ...(opts.headers || {}) } });
+  if (!resp.ok) throw await parseError(resp);
+  return resp;
+}
+
+export async function getInfo() {
+  const resp = await fetch("/v1/web/info");
+  if (!resp.ok) throw await parseError(resp);
+  return resp.json();
+}
+
+export async function validateKey() {
+  // /v1/models requires the key when auth is enabled; with disable_auth any
+  // key passes. Returns the model list.
+  const resp = await request("/v1/models");
+  return resp.json();
+}
+
+// ---------------------------------------------------------------- chat SSE
+
+export async function chatStream(body, cb, signal) {
+  const resp = await fetch("/v1/chat/completions", {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
+    signal,
+  });
+  if (!resp.ok) throw await parseError(resp);
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let usage = null;
+  let finishReason = null;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (payload === "[DONE]") continue;
+      let chunk;
+      try {
+        chunk = JSON.parse(payload);
+      } catch {
+        continue;
+      }
+      if (chunk.usage) usage = chunk.usage;
+      const choice = chunk.choices && chunk.choices[0];
+      if (!choice) continue;
+      if (choice.finish_reason) finishReason = choice.finish_reason;
+      const d = choice.delta || {};
+      if (d.reasoning_content) cb.onReasoning && cb.onReasoning(d.reasoning_content);
+      if (d.content) cb.onContent && cb.onContent(d.content);
+      if (choice.logprobs && choice.logprobs.content && cb.onLogprobs) {
+        cb.onLogprobs(choice.logprobs.content);
+      }
+    }
+  }
+  cb.onDone && cb.onDone({ usage, finishReason });
+  return { usage, finishReason };
+}
+
+export async function chatOnce(body, signal) {
+  const resp = await request("/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ ...body, stream: false }),
+    signal,
+  });
+  return resp.json();
+}
+
+// ---------------------------------------------------------------- aux models
+
+export async function embeddings(texts) {
+  const resp = await request("/v1/embeddings", {
+    method: "POST",
+    body: JSON.stringify({ input: texts }),
+  });
+  const data = await resp.json();
+  return data.data.sort((a, b) => a.index - b.index).map((d) => d.embedding);
+}
+
+export async function rerank(query, documents, topN) {
+  const resp = await request("/v1/rerank", {
+    method: "POST",
+    body: JSON.stringify({ query, documents, top_n: topN }),
+  });
+  const data = await resp.json();
+  return data.results; // [{index, relevance_score}]
+}
+
+export async function voices() {
+  const resp = await request("/v1/audio/voices");
+  return resp.json(); // {default_voice, default_model, voices:[{id,description,language}]}
+}
+
+export async function speech(text, voice, speed, format = "wav") {
+  const body = { input: text, response_format: format };
+  if (voice) body.voice = voice;
+  if (speed && speed !== 1) body.speed = speed;
+  const resp = await request("/v1/audio/speech", { method: "POST", body: JSON.stringify(body) });
+  return resp.blob();
+}
+
+// ---------------------------------------------------------------- comfyui
+
+export async function comfySubmit(workflow, clientId) {
+  const resp = await request("/v1/comfyui/prompt", {
+    method: "POST",
+    body: JSON.stringify({ prompt: workflow, client_id: clientId }),
+  });
+  return resp.json(); // {prompt_id, ...}
+}
+
+export async function comfyHistory(promptId) {
+  const resp = await request("/v1/comfyui/history/" + encodeURIComponent(promptId));
+  return resp.json();
+}
+
+export async function comfyView(filename, subfolder, type) {
+  const q = new URLSearchParams({ filename, subfolder: subfolder || "", type: type || "output" });
+  const resp = await request("/v1/comfyui/view?" + q.toString());
+  return resp.blob();
+}
+
+export async function comfyModels(folder) {
+  const resp = await request("/v1/comfyui/models/" + encodeURIComponent(folder));
+  return resp.json();
+}
+
+export function featureNotice(err) {
+  if (err instanceof ApiError) {
+    if (err.status === 401) return "Invalid API key.";
+    if (err.status === 403) return "Your key does not have permission for this feature. Ask an admin to enable it.";
+    if (err.status === 429) return "Rate limited — retry in " + Math.ceil(err.retryAfter || 1) + "s.";
+    return err.message;
+  }
+  return String(err && err.message ? err.message : err);
+}

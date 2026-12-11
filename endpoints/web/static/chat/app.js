@@ -1,0 +1,1872 @@
+// Roleplay Chat — UI application. Vanilla ES modules, same-origin API only.
+// All state lives in the browser (IndexedDB, per-key namespace).
+
+import * as store from "./store.js";
+import * as api from "./api.js";
+import * as P from "./prompt.js";
+import * as M from "./media.js";
+
+const $ = (id) => document.getElementById(id);
+const h = P.esc;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const S = {
+  info: null,
+  ns: null, key: null, keyLabel: "",
+  chats: [], characters: [], books: [], personas: [],
+  chat: null,
+  sideTab: "chats",
+  panelTab: "scene",
+  streaming: false, abort: null,
+  attachments: [],
+  voices: [], ttsDefaultVoice: "",
+  samplerPresets: {},
+  imgQueue: Promise.resolve(),
+  speakingMsg: null,
+};
+
+const SAMPLER_GROUPS = [
+  ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
+  ["Temperature", [["temperature", "Temperature", "float"], ["temperature_last", "Temperature last", "bool"], ["min_temp", "Min temp", "float"], ["max_temp", "Max temp", "float"], ["temp_exponent", "Temp exponent", "float"], ["smoothing_factor", "Smoothing factor", "float"]]],
+  ["Top sampling", [["top_k", "Top K", "int"], ["top_p", "Top P", "float"], ["top_a", "Top A", "float"], ["min_p", "Min P", "float"]]],
+  ["Typical / TFS / Skew", [["typical", "Typical", "float"], ["tfs", "TFS", "float"], ["skew", "Skew", "float"]]],
+  ["XTC", [["xtc_probability", "XTC probability", "float"], ["xtc_threshold", "XTC threshold", "float"]]],
+  ["Penalties", [["repetition_penalty", "Repetition penalty", "float"], ["penalty_range", "Penalty range", "int"], ["repetition_decay", "Repetition decay", "int"], ["frequency_penalty", "Frequency penalty", "float"], ["presence_penalty", "Presence penalty", "float"]]],
+  ["DRY", [["dry_multiplier", "DRY multiplier", "float"], ["dry_base", "DRY base", "float"], ["dry_allowed_length", "DRY allowed length", "int"], ["dry_range", "DRY range", "int"], ["dry_sequence_breakers", "DRY breakers (JSON list)", "json"]]],
+  ["Mirostat", [["mirostat_mode", "Mirostat mode (0/1/2)", "int"], ["mirostat_tau", "Mirostat tau", "float"], ["mirostat_eta", "Mirostat eta", "float"]]],
+  ["Adaptive", [["adaptive_target", "Adaptive target", "float"], ["adaptive_decay", "Adaptive decay", "float"]]],
+  ["CFG", [["cfg_scale", "CFG scale", "float"], ["negative_prompt", "Negative prompt", "text"]]],
+  ["Toggles", [["token_healing", "Token healing", "bool"], ["ban_eos_token", "Ban EOS token", "bool"], ["speculative_ngram", "N-gram speculation", "bool"], ["loop_detect_window", "Loop detect window", "int"]]],
+  ["Logit bias / token bans", [["logit_bias", "Logit bias (JSON {id: bias})", "json"], ["banned_tokens", "Banned token IDs (JSON list)", "json"], ["allowed_tokens", "Allowed token IDs (JSON list)", "json"]]],
+];
+
+// ---------------------------------------------------------------- utilities
+
+function toast(msg, kind = "info", ms = 4200) {
+  const t = document.createElement("div");
+  t.className = "toast " + kind;
+  t.textContent = msg;
+  $("toasts").appendChild(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+function modal(html, { wide = false } = {}) {
+  const root = document.createElement("div");
+  root.className = "overlay";
+  root.innerHTML = `<div class="modal${wide ? " wide" : ""}" role="dialog">${html}</div>`;
+  $("modal-root").appendChild(root);
+  const close = () => root.remove();
+  root.addEventListener("click", (e) => {
+    if (e.target === root) close();
+  });
+  root.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
+  return { root, close };
+}
+
+function confirmDlg(title, body, okLabel = "Confirm") {
+  return new Promise((resolve) => {
+    const { root, close } = modal(
+      `<h3>${h(title)}</h3><div class="modal-body">${body}</div>
+       <div class="modal-actions"><button class="secondary" data-close>Cancel</button>
+       <button class="primary" id="cf-ok">${h(okLabel)}</button></div>`
+    );
+    root.querySelector("#cf-ok").addEventListener("click", () => { close(); resolve(true); });
+    const cancel = root.querySelector("[data-close]");
+    if (cancel) cancel.addEventListener("click", () => resolve(false));
+    root.addEventListener("click", (e) => { if (e.target === root) resolve(false); });
+  });
+}
+
+function download(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function pickFile(accept) {
+  return new Promise((resolve) => {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = accept;
+    inp.addEventListener("change", () => resolve(inp.files[0] || null));
+    inp.click();
+  });
+}
+
+const fmtTime = (ts) => new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const validColor = (c) => (typeof c === "string" && /^#[0-9a-fA-F]{3,8}$/.test(c) ? c : "");
+
+function cast() {
+  if (!S.chat) return [];
+  return S.chat.characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
+}
+function persona() {
+  return S.chat && S.chat.personaId ? S.personas.find((p) => p.id === S.chat.personaId) || null : null;
+}
+function chatBooks() {
+  return S.chat ? P.collectBooks(S.chat, S.books, cast()) : [];
+}
+function castByName(name) {
+  const n = (name || "").toLowerCase();
+  return cast().find((c) => c.name.toLowerCase() === n) || null;
+}
+
+async function saveChat() {
+  if (!S.chat) return;
+  S.chat.updatedAt = Date.now();
+  await store.put("chats", S.chat);
+}
+
+let saveTimer = null;
+function saveChatSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveChat, 600);
+}
+
+// ---------------------------------------------------------------- boot / login
+
+async function boot() {
+  try {
+    S.info = await api.getInfo();
+  } catch {
+    S.info = null;
+  }
+  if (S.info && S.info.page && S.info.page.accent_color) {
+    document.documentElement.style.setProperty("--accent", validColor(S.info.page.accent_color) || S.info.page.accent_color);
+  }
+  const sess = store.sessionKey();
+  const remembered = store.rememberedKeys();
+  if (sess && sess.key) return enter(sess.key, sess.label, false);
+  if (remembered.length === 1) return enter(remembered[0].key, remembered[0].label, false);
+  showLogin(remembered);
+}
+
+function showLogin(remembered, error) {
+  $("app").classList.add("hidden");
+  const ov = $("login-overlay");
+  ov.classList.remove("hidden");
+  const list = remembered
+    .map(
+      (k, i) =>
+        `<div class="key-row"><button class="secondary key-pick" data-i="${i}">${h(k.label)}</button>
+         <button class="icon-btn key-forget" data-i="${i}" title="Forget">✕</button></div>`
+    )
+    .join("");
+  ov.innerHTML = `
+    <div class="login-card">
+      <h1>Roleplay Chat</h1>
+      <p class="dim">Sign in with your API key. Chats, characters and lorebooks are stored
+      <strong>only in this browser</strong>, private to your key. Nothing is saved on the server.</p>
+      ${error ? `<div class="msg bad">${h(error)}</div>` : ""}
+      ${list ? `<div class="key-list">${list}</div>` : ""}
+      <form id="login-form" autocomplete="off">
+        <label for="login-label">Label (optional)</label>
+        <input id="login-label" maxlength="40" placeholder="e.g. my key">
+        <label for="login-key">API key</label>
+        <input id="login-key" type="password" required placeholder="paste your API key">
+        <label class="check"><input type="checkbox" id="login-remember"> Remember on this device</label>
+        <button class="primary" type="submit">Enter</button>
+      </form>
+      <p class="dim small">No key? <a href="/">Get one on the landing page</a>.
+      ${S.info && S.info.auth_enabled === false ? "Auth is disabled on this server — any key works." : ""}</p>
+    </div>`;
+  ov.querySelector("#login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const key = ov.querySelector("#login-key").value.trim();
+    const label = ov.querySelector("#login-label").value.trim() || "key";
+    const remember = ov.querySelector("#login-remember").checked;
+    if (!key) return;
+    await enter(key, label, remember);
+  });
+  ov.querySelectorAll(".key-pick").forEach((b) =>
+    b.addEventListener("click", () => {
+      const k = remembered[parseInt(b.dataset.i, 10)];
+      enter(k.key, k.label, false);
+    })
+  );
+  ov.querySelectorAll(".key-forget").forEach((b) =>
+    b.addEventListener("click", () => {
+      const k = remembered[parseInt(b.dataset.i, 10)];
+      store.forgetKey(k.ns);
+      showLogin(store.rememberedKeys());
+    })
+  );
+}
+
+async function enter(key, label, remember) {
+  api.setKey(key);
+  try {
+    await api.validateKey();
+  } catch (e) {
+    api.setKey(null);
+    showLogin(store.rememberedKeys(), api.featureNotice(e));
+    return;
+  }
+  S.key = key;
+  S.keyLabel = label || "key";
+  S.ns = (await store.sha256hex(key)).slice(0, 32);
+  store.setSessionKey(S.keyLabel, key, S.ns);
+  if (remember) store.rememberKey(S.keyLabel, key, S.ns);
+  $("login-overlay").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  await loadData();
+  await probeFeatures();
+  renderAll();
+}
+
+async function loadData() {
+  [S.chats, S.characters, S.books, S.personas] = await Promise.all([
+    store.allByNs("chats", S.ns),
+    store.allByNs("characters", S.ns),
+    store.allByNs("books", S.ns),
+    store.allByNs("personas", S.ns),
+  ]);
+  S.chats.sort((a, b) => b.updatedAt - a.updatedAt);
+  S.samplerPresets = (await store.getPref(S.ns, "samplerPresets", {})) || {};
+  const activeId = await store.getPref(S.ns, "activeChat", null);
+  S.chat = S.chats.find((c) => c.id === activeId) || S.chats[0] || null;
+}
+
+async function probeFeatures() {
+  const aux = (S.info && S.info.aux_models) || {};
+  S.feat = {
+    embeddings: !!(aux.embeddings && aux.embeddings.loaded),
+    rerank: !!(aux.rerank && aux.rerank.loaded),
+    vision: !!(aux.vision && aux.vision.loaded),
+    tts: !!(aux.tts && aux.tts.loaded),
+    comfyui: !!(aux.comfyui && aux.comfyui.loaded),
+  };
+  if (S.feat.tts) {
+    try {
+      const v = await api.voices();
+      S.voices = v.voices || [];
+      S.ttsDefaultVoice = v.default_voice || "";
+    } catch {
+      S.feat.tts = false; // key lacks TTS permission
+    }
+  }
+}
+
+function logout() {
+  store.clearSessionKey();
+  api.setKey(null);
+  S.key = null;
+  showLogin(store.rememberedKeys());
+}
+
+// ---------------------------------------------------------------- sidebar
+
+function renderSidebar() {
+  document.querySelectorAll("#side-tabs button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.tab === S.sideTab)
+  );
+  const list = $("side-list");
+  const newBtn = $("side-new");
+  if (S.sideTab === "chats") {
+    newBtn.textContent = "+ New chat";
+    list.innerHTML = S.chats.length
+      ? S.chats
+          .map(
+            (c) =>
+              `<div class="side-item${S.chat && c.id === S.chat.id ? " active" : ""}" data-id="${c.id}">
+                <div class="si-main"><div class="si-title">${h(c.title)}</div>
+                <div class="si-sub">${c.characterIds.length} character${c.characterIds.length === 1 ? "" : "s"} · ${fmtTime(c.updatedAt)}</div></div>
+                <button class="icon-btn si-del" data-id="${c.id}" title="Delete chat">🗑</button>
+              </div>`
+          )
+          .join("")
+      : `<div class="empty">No chats yet. Create one to start roleplaying.</div>`;
+    list.querySelectorAll(".side-item").forEach((el) =>
+      el.addEventListener("click", (e) => {
+        if (e.target.closest(".si-del")) return;
+        openChat(el.dataset.id);
+        closeDrawersOnMobile();
+      })
+    );
+    list.querySelectorAll(".si-del").forEach((b) =>
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const c = S.chats.find((x) => x.id === b.dataset.id);
+        if (!(await confirmDlg("Delete chat", `<p>Delete <strong>${h(c.title)}</strong> and its messages? This cannot be undone.</p>`, "Delete"))) return;
+        await store.del("chats", c.id);
+        S.chats = S.chats.filter((x) => x.id !== c.id);
+        if (S.chat && S.chat.id === c.id) S.chat = S.chats[0] || null;
+        renderAll();
+      })
+    );
+  } else if (S.sideTab === "characters") {
+    newBtn.textContent = "+ New character";
+    list.innerHTML = S.characters.length
+      ? S.characters
+          .map(
+            (c) =>
+              `<div class="side-item" data-id="${c.id}">
+                ${avatarHtml(c, 34)}
+                <div class="si-main"><div class="si-title">${h(c.name)}</div>
+                <div class="si-sub">${h((c.personality || c.description || "").slice(0, 60))}</div></div>
+                <button class="icon-btn si-del" data-id="${c.id}" title="Delete">🗑</button>
+              </div>`
+          )
+          .join("")
+      : `<div class="empty">No characters yet.</div>`;
+    list.querySelectorAll(".side-item").forEach((el) =>
+      el.addEventListener("click", (e) => {
+        if (e.target.closest(".si-del")) return;
+        characterEditor(S.characters.find((c) => c.id === el.dataset.id));
+      })
+    );
+    list.querySelectorAll(".si-del").forEach((b) =>
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const c = S.characters.find((x) => x.id === b.dataset.id);
+        if (!(await confirmDlg("Delete character", `<p>Delete <strong>${h(c.name)}</strong>? Existing chats keep their history but lose the card.</p>`, "Delete"))) return;
+        await store.del("characters", c.id);
+        S.characters = S.characters.filter((x) => x.id !== c.id);
+        renderAll();
+      })
+    );
+  } else if (S.sideTab === "books") {
+    newBtn.textContent = "+ New lorebook";
+    list.innerHTML = S.books.length
+      ? S.books
+          .map(
+            (b) =>
+              `<div class="side-item" data-id="${b.id}">
+                <div class="si-main"><div class="si-title">📖 ${h(b.name)}</div>
+                <div class="si-sub">${(b.entries || []).length} entries · ${h(b.scope || "world")}${b.characterId ? " · " + h((S.characters.find((c) => c.id === b.characterId) || {}).name || "?") : ""}</div></div>
+                <button class="icon-btn si-del" data-id="${b.id}" title="Delete">🗑</button>
+              </div>`
+          )
+          .join("")
+      : `<div class="empty">No lorebooks yet. Lorebooks inject world facts into the prompt when their keys appear in recent messages.</div>`;
+    list.querySelectorAll(".side-item").forEach((el) =>
+      el.addEventListener("click", (e) => {
+        if (e.target.closest(".si-del")) return;
+        bookEditor(S.books.find((b) => b.id === el.dataset.id));
+      })
+    );
+    list.querySelectorAll(".si-del").forEach((b) =>
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const bk = S.books.find((x) => x.id === b.dataset.id);
+        if (!(await confirmDlg("Delete lorebook", `<p>Delete <strong>${h(bk.name)}</strong>?</p>`, "Delete"))) return;
+        await store.del("books", bk.id);
+        S.books = S.books.filter((x) => x.id !== bk.id);
+        renderAll();
+      })
+    );
+  } else {
+    newBtn.textContent = "+ New persona";
+    list.innerHTML = S.personas.length
+      ? S.personas
+          .map(
+            (p) =>
+              `<div class="side-item" data-id="${p.id}">
+                ${avatarHtml(p, 34)}
+                <div class="si-main"><div class="si-title">${h(p.name)}</div>
+                <div class="si-sub">${h((p.description || "").slice(0, 60))}</div></div>
+                <button class="icon-btn si-del" data-id="${p.id}" title="Delete">🗑</button>
+              </div>`
+          )
+          .join("")
+      : `<div class="empty">No personas yet. A persona is who YOU play in the story.</div>`;
+    list.querySelectorAll(".side-item").forEach((el) =>
+      el.addEventListener("click", (e) => {
+        if (e.target.closest(".si-del")) return;
+        personaEditor(S.personas.find((p) => p.id === el.dataset.id));
+      })
+    );
+    list.querySelectorAll(".si-del").forEach((b) =>
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const p = S.personas.find((x) => x.id === b.dataset.id);
+        if (!(await confirmDlg("Delete persona", `<p>Delete <strong>${h(p.name)}</strong>?</p>`, "Delete"))) return;
+        await store.del("personas", p.id);
+        S.personas = S.personas.filter((x) => x.id !== p.id);
+        renderAll();
+      })
+    );
+  }
+}
+
+function avatarHtml(entity, size) {
+  if (entity && entity.avatar) {
+    return `<img class="avatar" style="width:${size}px;height:${size}px" src="${h(entity.avatar)}" alt="">`;
+  }
+  const color = validColor(entity && entity.color) || "var(--bg3)";
+  const letter = ((entity && entity.name) || "?").charAt(0).toUpperCase();
+  return `<span class="avatar letter" style="width:${size}px;height:${size}px;background:${color}">${h(letter)}</span>`;
+}
+
+// ---------------------------------------------------------------- chat view
+
+async function openChat(id) {
+  S.chat = S.chats.find((c) => c.id === id) || null;
+  await store.setPref(S.ns, "activeChat", id);
+  renderAll();
+}
+
+function renderAll() {
+  renderSidebar();
+  renderChatHeader();
+  renderMessages();
+  renderPanel();
+  renderComposerOpts();
+  updateCtxMeter();
+}
+
+function renderChatHeader() {
+  $("chat-title").textContent = S.chat ? S.chat.title : "No chat selected";
+}
+
+function renderComposerOpts() {
+  const sel = $("reply-as");
+  const chars = cast();
+  sel.innerHTML =
+    `<option value="auto">Reply: auto</option>` +
+    chars.map((c) => `<option value="${h(c.name)}">Reply as ${h(c.name)}</option>`).join("");
+  sel.value = S.chat && S.chat.settings.replyAs ? S.chat.settings.replyAs : "auto";
+  const thinkCb = $("think-cb");
+  const effort = S.chat ? S.chat.settings.reasoningEffort : "auto";
+  thinkCb.checked = effort !== "none" && effort !== "minimal" && effort !== "auto";
+  $("think-label").textContent = effort === "auto" ? "Thinking: auto" : "Thinking: " + effort;
+}
+
+function msgHtml(m, isLastAssistant) {
+  if (m.kind === "lore") {
+    return `<div class="lore-chip" title="${h(m.content)}">📖 ${h(m.title || m.name || "lore")} <span class="dim small">injected</span></div>`;
+  }
+  if (m.kind === "summary") {
+    return `<div class="summary-msg"><details><summary>📜 Story summary (compacted)</summary><div class="md">${P.md(m.content)}</div></details></div>`;
+  }
+  const who = m.role === "user" ? persona() : null;
+  const name = m.role === "user" ? (who ? who.name : "You") : (m.name || "Assistant");
+  let bodyHtml;
+  if (m.role === "assistant") {
+    bodyHtml = renderAssistantHtml(m.content || "");
+  } else {
+    bodyHtml = `<div class="md">${P.md(P.applyDisplayRules(m.content || "", S.chat ? S.chat.settings.displayRules : []))}</div>`;
+    if (m.images && m.images.length) {
+      bodyHtml += `<div class="msg-images">${m.images.map((u) => `<img src="${h(u)}" alt="attachment">`).join("")}</div>`;
+    }
+  }
+  const thinking = m.reasoning
+    ? `<details class="thought"><summary>💭 Thinking</summary><div class="md">${P.md(m.reasoning)}</div></details>`
+    : "";
+  const usage = m.usage
+    ? `<span class="dim small">${m.usage.completion_tokens || 0} tok${m.usage.completion_tokens_per_sec ? " · " + Number(m.usage.completion_tokens_per_sec).toFixed(1) + " t/s" : ""}</span>`
+    : "";
+  const actions =
+    m.role === "assistant"
+      ? `<div class="msg-actions">
+          ${S.feat && S.feat.tts ? `<button class="icon-btn act-tts" data-id="${m.id}" title="Read aloud">🔊</button>` : ""}
+          ${m.logprobs && m.logprobs.length ? `<button class="icon-btn act-lp" data-id="${m.id}" title="Token logprobs">📊</button>` : ""}
+          <button class="icon-btn act-copy" data-id="${m.id}" title="Copy">⧉</button>
+          <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
+          <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
+          ${isLastAssistant && !S.streaming ? `<button class="icon-btn act-regen" data-id="${m.id}" title="Regenerate">↻</button>` : ""}
+        </div>`
+      : `<div class="msg-actions">
+          <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
+          <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
+        </div>`;
+  return `<div class="msg ${m.role}" data-id="${m.id}">
+    <div class="msg-head">${m.role === "user" ? avatarHtml(who, 26) : ""}<span class="msg-name">${h(name)}</span>${usage}</div>
+    ${thinking}<div class="msg-body">${bodyHtml || '<span class="dim">…</span>'}</div>${actions}
+  </div>`;
+}
+
+function renderAssistantHtml(content) {
+  let html = P.md(P.applyDisplayRules(content, S.chat ? S.chat.settings.displayRules : []));
+  html = html.replace(/<strong>([^<]{1,40})<\/strong>(\s*\[([a-zA-Z ]{1,24})\])?/g, (match, name, _br, emo) => {
+    const c = castByName(name);
+    const color = c ? validColor(c.color) : "";
+    const icon = emo && P.EMOTION_ICON[emo.trim().toLowerCase()] ? ` <span class="emo" title="${h(emo.trim())}">${P.EMOTION_ICON[emo.trim().toLowerCase()]}</span>` : "";
+    return `<strong class="spk"${color ? ` style="color:${color}"` : ""}>${name}</strong>${icon}`;
+  });
+  return html;
+}
+
+function renderMessages() {
+  const box = $("messages");
+  if (!S.chat) {
+    box.innerHTML = `<div class="empty big">Create a chat from the sidebar to begin.<br><span class="dim small">Characters, lorebooks and personas are managed there too.</span></div>`;
+    return;
+  }
+  const msgs = S.chat.messages;
+  let lastAsstIdx = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].role === "assistant" && msgs[i].kind !== "summary") { lastAsstIdx = i; break; }
+  }
+  box.innerHTML = msgs.map((m, i) => msgHtml(m, i === lastAsstIdx)).join("");
+  bindMessageActions(box);
+  box.scrollTop = box.scrollHeight;
+  applyBackground();
+}
+
+function bindMessageActions(box) {
+  box.querySelectorAll(".act-tts").forEach((b) => b.addEventListener("click", () => {
+    const m = S.chat.messages.find((x) => x.id === b.dataset.id);
+    if (m) speakMessage(m);
+  }));
+  box.querySelectorAll(".act-lp").forEach((b) => b.addEventListener("click", () => {
+    const m = S.chat.messages.find((x) => x.id === b.dataset.id);
+    if (m) logprobInspector(m);
+  }));
+  box.querySelectorAll(".act-copy").forEach((b) => b.addEventListener("click", () => {
+    const m = S.chat.messages.find((x) => x.id === b.dataset.id);
+    if (m) navigator.clipboard.writeText(m.content || "").then(() => toast("Copied"));
+  }));
+  box.querySelectorAll(".act-edit").forEach((b) => b.addEventListener("click", () => editMessage(b.dataset.id)));
+  box.querySelectorAll(".act-del").forEach((b) => b.addEventListener("click", () => deleteMessage(b.dataset.id)));
+  box.querySelectorAll(".act-regen").forEach((b) => b.addEventListener("click", () => regenerate()));
+}
+
+function updateStreamingNode(m) {
+  const box = $("messages");
+  const node = box.querySelector(`.msg[data-id="${m.id}"] .msg-body`);
+  if (!node) { renderMessages(); return; }
+  node.innerHTML = renderAssistantHtml(m.content || "") || '<span class="dim">…</span>';
+  if (m.reasoning) {
+    let thought = box.querySelector(`.msg[data-id="${m.id}"] .thought`);
+    if (!thought) {
+      thought = document.createElement("details");
+      thought.className = "thought";
+      thought.open = true;
+      thought.innerHTML = "<summary>💭 Thinking</summary><div class='md'></div>";
+      node.parentNode.insertBefore(thought, node);
+    }
+    thought.querySelector(".md").innerHTML = P.md(m.reasoning);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+async function applyBackground() {
+  const pane = $("chatpane");
+  if (pane.dataset.bgUrl) {
+    URL.revokeObjectURL(pane.dataset.bgUrl);
+    delete pane.dataset.bgUrl;
+  }
+  if (!S.chat || !S.chat.backgroundAsset) {
+    pane.style.backgroundImage = "";
+    return;
+  }
+  const a = await store.get("assets", S.chat.backgroundAsset);
+  if (a && a.blob) {
+    const url = URL.createObjectURL(a.blob);
+    pane.style.backgroundImage = `linear-gradient(rgba(10,12,16,.82), rgba(10,12,16,.88)), url(${url})`;
+    pane.dataset.bgUrl = url;
+  }
+}
+
+// ---------------------------------------------------------------- context meter
+
+function ctxStats() {
+  if (!S.chat) return { used: 0, budget: 1 };
+  const used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks());
+  const budget = P.contextBudget(S.info, S.chat);
+  return { used, budget };
+}
+
+function updateCtxMeter() {
+  const { used, budget } = ctxStats();
+  const pct = Math.min(100, Math.round((used / budget) * 100));
+  $("ctx-bar").style.width = pct + "%";
+  $("ctx-bar").className = pct > 90 ? "bad" : pct > 75 ? "warn" : "";
+  $("ctx-text").textContent = S.chat ? `~${used.toLocaleString()} / ${budget.toLocaleString()} tok` : "";
+  const banner = $("compact-banner");
+  if (S.chat && used >= budget * (S.chat.settings.compactThreshold || 0.85)) {
+    banner.hidden = false;
+    banner.innerHTML = `Context is ${pct}% full. <button class="primary small" id="banner-compact">Compact chat</button>
+      <span class="dim small">Summarizes older messages (one re-prefill).</span>`;
+    banner.querySelector("#banner-compact").addEventListener("click", compactChat);
+  } else {
+    banner.hidden = true;
+  }
+}
+
+// ---------------------------------------------------------------- generation
+
+function buildRequest(chat, chars, pers, books) {
+  const s = chat.settings;
+  const body = {
+    messages: P.buildMessages(chat, chars, pers, books),
+    max_tokens: s.maxTokens || 800,
+  };
+  for (const [k, v] of Object.entries(s.samplers || {})) {
+    if (v !== null && v !== undefined && v !== "") body[k] = v;
+  }
+  const stop = [...(s.stop || [])];
+  if (pers && pers.name) stop.push(`\n${pers.name}:`);
+  if (stop.length) body.stop = stop;
+  if ((s.banRegex || []).length) body.ban_regex = s.banRegex;
+  if (s.reasoningEffort && s.reasoningEffort !== "auto") body.reasoning_effort = s.reasoningEffort;
+  if (s.reasoningBudget > 0) body.reasoning_budget_tokens = s.reasoningBudget;
+  if (s.logprobs) {
+    body.logprobs = Math.max(1, s.topLogprobs || 3);
+    body.top_logprobs = Math.max(1, s.topLogprobs || 3);
+  }
+  if (s.replyAs && s.replyAs !== "auto") {
+    body.response_prefix = s.emotions ? `**${s.replyAs}** [` : `**${s.replyAs}**: `;
+  }
+  return body;
+}
+
+async function runLore(chat, chars, pers, pendingText) {
+  const books = chatBooks();
+  if (!books.length) return;
+  const acts = P.keywordActivations(chat, books, pers, chars, pendingText);
+  const seen = new Set(acts.map((a) => a.uid));
+  if (chat.settings.loreSemantic && S.feat.embeddings) {
+    for (const a of await P.semanticActivations(chat, books, pers, chars, pendingText)) {
+      if (!seen.has(a.uid)) { acts.push(a); seen.add(a.uid); }
+    }
+  }
+  let loreTokens = chat.messages
+    .filter((m) => m.kind === "lore")
+    .reduce((s, m) => s + P.estimateTokens(m.content, chat.calib), 0);
+  const budget = chat.settings.loreBudget || 1500;
+  for (const a of acts) {
+    const msg = P.loreMessage(a, pers, chars);
+    const cost = P.estimateTokens(msg.content, chat.calib);
+    if (loreTokens + cost > budget) {
+      toast("Lore budget full — further entries skipped this chat.", "warn");
+      break;
+    }
+    loreTokens += cost;
+    chat.messages.push(msg);
+    chat.activated.push(a.uid);
+  }
+}
+
+async function send() {
+  if (S.streaming) return;
+  if (!S.chat) { toast("Create a chat first.", "warn"); return; }
+  const text = $("input").value.trim();
+  if (!text && !S.attachments.length) return;
+  if (S.attachments.length && !S.feat.vision) {
+    toast("No vision model is loaded on this server — remove the attachments.", "bad");
+    return;
+  }
+  const chat = S.chat;
+  const chars = cast(), pers = persona();
+  const { used, budget } = ctxStats();
+  if (used + P.estimateTokens(text, chat.calib) > budget * 0.98) {
+    toast("Context is full — compact the chat first (Scene tab).", "bad");
+    return;
+  }
+  await runLore(chat, chars, pers, text);
+  const msg = {
+    id: store.uid(), role: "user", kind: "normal",
+    content: text, images: S.attachments.splice(0), ts: Date.now(),
+  };
+  chat.messages.push(msg);
+  chat.turnsSinceCompact = (chat.turnsSinceCompact || 0) + 1;
+  $("input").value = "";
+  autoGrow();
+  renderAttachments();
+  await saveChat();
+  renderMessages();
+  await generate();
+}
+
+async function generate() {
+  const chat = S.chat;
+  const chars = cast(), pers = persona(), books = chatBooks();
+  // Build the request BEFORE pushing the streaming placeholder: an empty
+  // assistant turn in the prompt breaks the append-only prefix contract
+  // (the next request would carry its filled content at the same index).
+  const body = buildRequest(chat, chars, pers, books);
+  const asst = {
+    id: store.uid(), role: "assistant", kind: "normal",
+    content: "", reasoning: "", logprobs: [], ts: Date.now(),
+  };
+  chat.messages.push(asst);
+  S.streaming = true;
+  S.abort = new AbortController();
+  updateSendButton();
+  renderMessages();
+  const names = chars.map((c) => c.name);
+  let lastPaint = 0;
+  const paint = () => {
+    const now = performance.now();
+    if (now - lastPaint > 90) { lastPaint = now; updateStreamingNode(asst); }
+  };
+  let errored = false;
+  try {
+    await api.chatStream(body, {
+      onContent: (t) => {
+        asst.content += t;
+        if (P.extractEmotions(asst.content, chat, names)) renderCastEmotions();
+        paint();
+      },
+      onReasoning: (t) => { asst.reasoning += t; paint(); },
+      onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
+      onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
+    }, S.abort.signal);
+    if (asst.usage && asst.usage.prompt_tokens) {
+      let charsTotal = 0;
+      for (const m of body.messages) {
+        if (typeof m.content === "string") charsTotal += m.content.length;
+        else if (Array.isArray(m.content)) {
+          for (const part of m.content) if (part.type === "text") charsTotal += (part.text || "").length;
+        }
+      }
+      if (charsTotal > 0) chat.calib = asst.usage.prompt_tokens / charsTotal;
+    }
+  } catch (e) {
+    errored = true;
+    if (e.name === "AbortError") {
+      toast("Generation stopped.");
+    } else {
+      chat.messages.pop();
+      toast(api.featureNotice(e), "bad", 7000);
+    }
+  }
+  S.streaming = false;
+  S.abort = null;
+  updateSendButton();
+  if (errored && !asst.content && !asst.reasoning) {
+    const i = chat.messages.indexOf(asst);
+    if (i >= 0) chat.messages.splice(i, 1);
+  }
+  if (!asst.content && !asst.reasoning && !errored) {
+    asst.content = "(empty reply)";
+  }
+  await saveChat();
+  renderMessages();
+  renderPanel();
+  updateCtxMeter();
+  if (!errored && asst.content && chat.settings.ttsAuto && S.feat.tts) speakMessage(asst);
+  if (!errored) autoImages();
+}
+
+function updateSendButton() {
+  const b = $("btn-send");
+  b.textContent = S.streaming ? "Stop" : "Send";
+  b.classList.toggle("stop", S.streaming);
+}
+
+async function regenerate() {
+  if (S.streaming || !S.chat) return;
+  const msgs = S.chat.messages;
+  while (msgs.length && msgs[msgs.length - 1].role === "assistant") msgs.pop();
+  if (!msgs.length) { toast("Nothing to regenerate.", "warn"); return; }
+  await saveChat();
+  renderMessages();
+  await generate();
+}
+
+async function editMessage(id) {
+  const chat = S.chat;
+  const idx = chat.messages.findIndex((m) => m.id === id);
+  if (idx < 0) return;
+  const m = chat.messages[idx];
+  const { root, close } = modal(
+    `<h3>Edit message</h3>
+     <textarea id="edit-text" rows="10">${h(m.content || "")}</textarea>
+     <p class="dim small">Editing an older message reprocesses everything after it on the next generation.</p>
+     <div class="modal-actions"><button class="secondary" data-close>Cancel</button><button class="primary" id="edit-save">Save</button></div>`,
+    { wide: true }
+  );
+  root.querySelector("#edit-save").addEventListener("click", async () => {
+    m.content = root.querySelector("#edit-text").value;
+    close();
+    await saveChat();
+    renderMessages();
+    updateCtxMeter();
+  });
+}
+
+async function deleteMessage(id) {
+  const chat = S.chat;
+  const idx = chat.messages.findIndex((m) => m.id === id);
+  if (idx < 0) return;
+  const suffix = chat.messages.slice(idx + 1).reduce((s, m) => s + P.estimateTokens(m.content, chat.calib), 0);
+  const ok = await confirmDlg(
+    "Delete message",
+    `<p>Delete this ${h(chat.messages[idx].role)} message?</p>` +
+      (suffix > 50 ? `<p class="dim small">~${suffix.toLocaleString()} tokens after it will reprocess on the next generation.</p>` : ""),
+    "Delete"
+  );
+  if (!ok) return;
+  chat.messages.splice(idx, 1);
+  await saveChat();
+  renderMessages();
+  updateCtxMeter();
+}
+
+// ---------------------------------------------------------------- compaction
+
+async function compactChat() {
+  const chat = S.chat;
+  if (!chat || S.streaming) return;
+  const normal = chat.messages.filter((m) => m.kind !== "lore");
+  const keep = chat.settings.compactKeep || 8;
+  if (normal.length < 10) { toast("Need at least 10 messages to compact.", "warn"); return; }
+  const now = Date.now();
+  if (chat.lastCompactTs && now - chat.lastCompactTs < 10 * 60 * 1000) {
+    toast("Compaction cooldown — wait a few minutes (anti-abuse).", "warn");
+    return;
+  }
+  const newTokens = P.chatTokenEstimate(chat, cast(), persona(), chatBooks()) - (chat.lastCompactTokens || 0);
+  if (chat.lastCompactTs && newTokens < 2000) {
+    toast("Not enough new content since the last compaction (2000-token minimum).", "warn");
+    return;
+  }
+  const cut = chat.messages.length - keep;
+  const toCompact = chat.messages.slice(0, cut);
+  const compactTokens = toCompact.reduce((s, m) => s + P.estimateTokens(m.content, chat.calib), 0);
+  const ok = await confirmDlg(
+    "Compact chat",
+    `<p>Summarize the first <strong>${toCompact.length}</strong> messages (~${compactTokens.toLocaleString()} tokens) into a story summary, keeping the last <strong>${keep}</strong> messages verbatim.</p>
+     <p class="dim small">The next generation re-prefills the new prompt once (unavoidable when history is rewritten). Lore entries may re-activate afterwards.</p>`,
+    "Compact"
+  );
+  if (!ok) return;
+  const chars = cast(), pers = persona(), books = chatBooks();
+  const msgs = [
+    { role: "system", content: P.buildSystem(chat, chars, pers, books) },
+    ...toCompact.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content || "" })),
+    { role: "user", content: "Summarize the story so far into a dense continuity summary: key events, revelations, relationships, emotional states, locations, unresolved threads and important items. Third person, plain prose, no preamble. Keep every fact that matters for continuing the story." },
+  ];
+  toast("Compacting…");
+  try {
+    const resp = await api.chatOnce({ messages: msgs, max_tokens: 800, temperature: 0.3 });
+    const summary = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+    if (!summary || !summary.trim()) throw new Error("Empty summary returned.");
+    const kept = chat.messages.slice(cut);
+    chat.messages = [
+      { id: store.uid(), role: "user", kind: "summary", content: "[Story summary so far]\n" + summary.trim(), ts: Date.now() },
+      ...kept,
+    ];
+    chat.activated = [];
+    chat.lastCompactTs = Date.now();
+    chat.lastCompactTokens = P.chatTokenEstimate(chat, chars, pers, books);
+    chat.turnsSinceCompact = 0;
+    await saveChat();
+    renderMessages();
+    updateCtxMeter();
+    toast("Chat compacted. The next message re-prefills once.", "ok");
+  } catch (e) {
+    toast("Compaction failed: " + api.featureNotice(e), "bad", 7000);
+  }
+}
+
+// ---------------------------------------------------------------- TTS
+
+function voiceFor(name) {
+  const c = name ? castByName(name) : null;
+  if (c && c.voice) return c.voice;
+  return (S.chat && S.chat.settings.ttsNarratorVoice) || S.ttsDefaultVoice || "";
+}
+
+async function speakMessage(m) {
+  if (!S.feat.tts) { toast("TTS is not available for your key.", "warn"); return; }
+  if (S.speakingMsg === m.id) { M.ttsStop(); S.speakingMsg = null; return; }
+  M.ttsStop();
+  S.speakingMsg = m.id;
+  const segments = P.parseSegments(m.content || "", cast().map((c) => c.name));
+  const speed = (S.chat && S.chat.settings.ttsSpeed) || 1;
+  try {
+    for (const seg of segments) {
+      const text = P.stripForSpeech(seg.text);
+      if (!text) continue;
+      const voice = voiceFor(seg.name);
+      for (const chunk of P.chunkText(text, 500)) {
+        if (S.speakingMsg !== m.id) return;
+        const blob = await api.speech(chunk, voice, speed, "wav");
+        if (S.speakingMsg !== m.id) return;
+        await new Promise((resolve) => M.ttsEnqueue(blob, resolve));
+      }
+    }
+  } catch (e) {
+    toast("TTS: " + api.featureNotice(e), "bad");
+  }
+  S.speakingMsg = null;
+}
+
+// ---------------------------------------------------------------- images
+
+function sceneHint() {
+  if (!S.chat) return "";
+  const recent = S.chat.messages
+    .filter((m) => m.kind === "normal")
+    .slice(-4)
+    .map((m) => P.stripForSpeech(m.content || ""))
+    .join(" ");
+  return recent.slice(-600);
+}
+
+function portraitPrompt(c, emotion) {
+  const appearance = c.appearance || c.description || "";
+  const emo = emotion && emotion !== "neutral" ? `, ${emotion} expression` : ", expressive face";
+  return `Character portrait of ${c.name}. ${appearance.slice(0, 1200)}${emo}. ${S.chat && S.chat.universe ? "Setting: " + S.chat.universe.slice(0, 300) + "." : ""} High quality, detailed face and clothing, single character, looking at viewer.`;
+}
+
+function scenePrompt() {
+  const uni = S.chat && S.chat.universe ? S.chat.universe.slice(0, 400) : "";
+  return `Scene illustration. ${uni} Recent events: ${sceneHint().slice(0, 500)}. Cinematic composition, detailed environment, storybook quality.`;
+}
+
+function backgroundPrompt() {
+  const uni = S.chat && S.chat.universe ? S.chat.universe.slice(0, 600) : "";
+  return `Environment background art, no people, no characters. ${uni} ${sceneHint().slice(0, 200)}. Wide establishing shot, atmospheric, detailed.`;
+}
+
+async function imageDialog(kind, character, emotion) {
+  if (!S.feat.comfyui) { toast("ComfyUI is not available on this server / for your key.", "warn"); return; }
+  const preset = M.IMAGE_PRESETS[kind];
+  const defaultPrompt =
+    kind === "portrait" ? portraitPrompt(character, emotion) : kind === "scene" ? scenePrompt() : backgroundPrompt();
+  const s = S.chat ? S.chat.settings : {};
+  const { root, close } = modal(
+    `<h3>Generate ${h(kind)}${character ? " — " + h(character.name) : ""}${emotion ? " (" + h(emotion) + ")" : ""}</h3>
+     <label>Prompt</label><textarea id="img-prompt" rows="7">${h(defaultPrompt)}</textarea>
+     <div class="grid2">
+       <div><label>Model (unet)</label><input id="img-model" value="${h(s.imgModel || "")}" placeholder="default from workflow"></div>
+       <div><label>Steps</label><input id="img-steps" type="number" min="1" max="50" value="${s.imgSteps || 8}"></div>
+       <div><label>Width</label><input id="img-w" type="number" step="8" value="${preset.width}"></div>
+       <div><label>Height</label><input id="img-h" type="number" step="8" value="${preset.height}"></div>
+     </div>
+     <label class="check"><input type="checkbox" id="img-bg" ${kind === "background" ? "checked" : ""}> Set as chat background</label>
+     <div class="modal-actions"><button class="secondary" data-close>Cancel</button><button class="primary" id="img-go">Generate</button></div>
+     <div class="dim small" id="img-status"></div>`,
+    { wide: true }
+  );
+  root.querySelector("#img-go").addEventListener("click", async () => {
+    const opts = {
+      prompt: root.querySelector("#img-prompt").value.slice(0, 6000),
+      model: root.querySelector("#img-model").value.trim(),
+      steps: Math.max(1, Math.min(50, parseInt(root.querySelector("#img-steps").value, 10) || 8)),
+      width: parseInt(root.querySelector("#img-w").value, 10) || preset.width,
+      height: parseInt(root.querySelector("#img-h").value, 10) || preset.height,
+      seed: Math.floor(Math.random() * 2 ** 48),
+    };
+    const asBg = root.querySelector("#img-bg").checked;
+    const status = root.querySelector("#img-status");
+    const goBtn = root.querySelector("#img-go");
+    goBtn.disabled = true;
+    // Serialize generations (shared GPU).
+    S.imgQueue = S.imgQueue.then(async () => {
+      try {
+        const blob = await M.generateImage(opts, (st) => { status.textContent = "Status: " + st + "…"; });
+        const asset = {
+          id: store.uid(), ns: S.ns, kind,
+          chatId: S.chat ? S.chat.id : null,
+          characterId: character ? character.id : null,
+          emotion: emotion || null,
+          prompt: opts.prompt, blob, createdAt: Date.now(),
+        };
+        await store.putAsset(S.ns, asset);
+        if (asBg && S.chat) {
+          S.chat.backgroundAsset = asset.id;
+          await saveChat();
+          applyBackground();
+        }
+        status.textContent = "Done.";
+        toast(`${kind} generated.`, "ok");
+        renderPanel();
+        close();
+      } catch (e) {
+        status.textContent = "";
+        toast("Image: " + api.featureNotice(e), "bad", 7000);
+        goBtn.disabled = false;
+      }
+    });
+  });
+}
+
+function autoImages() {
+  const chat = S.chat;
+  if (!chat || !S.feat.comfyui) return;
+  const s = chat.settings;
+  if (s.imgAutoScene && chat.turnsSinceCompact > 0 && chat.turnsSinceCompact % (s.imgAutoSceneEvery || 10) === 0) {
+    queueAutoImage("scene", null, null, scenePrompt());
+  }
+}
+
+async function queueAutoImage(kind, character, emotion, prompt) {
+  const preset = M.IMAGE_PRESETS[kind];
+  const s = S.chat.settings;
+  S.imgQueue = S.imgQueue.then(async () => {
+    try {
+      const blob = await M.generateImage({
+        prompt: prompt.slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
+        width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
+      }, () => {});
+      await store.putAsset(S.ns, {
+        id: store.uid(), ns: S.ns, kind, chatId: S.chat.id,
+        characterId: character ? character.id : null, emotion: emotion || null,
+        prompt, blob, createdAt: Date.now(),
+      });
+      toast(`Auto ${kind} generated.`, "ok");
+      renderPanel();
+    } catch (e) {
+      toast("Auto image: " + api.featureNotice(e), "warn");
+    }
+  });
+}
+
+async function gallery() {
+  const assets = (await store.allByNs("assets", S.ns)).sort((a, b) => b.createdAt - a.createdAt);
+  const { root, close } = modal(
+    `<h3>Image gallery</h3>
+     <div class="gallery">${assets.length ? "" : '<div class="empty">No images yet.</div>'}</div>
+     <div class="modal-actions"><button class="secondary" data-close>Close</button></div>`,
+    { wide: true }
+  );
+  const g = root.querySelector(".gallery");
+  for (const a of assets) {
+    const url = a.blob ? URL.createObjectURL(a.blob) : "";
+    const item = document.createElement("div");
+    item.className = "gal-item";
+    item.innerHTML = `<img src="${url}" alt="">
+      <div class="gal-meta">${h(a.kind)}${a.emotion ? " · " + h(a.emotion) : ""} · ${fmtTime(a.createdAt)}</div>
+      <div class="gal-actions">
+        <button class="secondary small gal-bg">Set background</button>
+        <button class="secondary small gal-dl">Download</button>
+        <button class="secondary small gal-del">Delete</button>
+      </div>`;
+    item.querySelector(".gal-bg").addEventListener("click", async () => {
+      if (!S.chat) return toast("Open a chat first.", "warn");
+      S.chat.backgroundAsset = a.id;
+      await saveChat();
+      applyBackground();
+      toast("Background set.", "ok");
+    });
+    item.querySelector(".gal-dl").addEventListener("click", () => download(`${a.kind}-${a.id.slice(0, 8)}.png`, a.blob));
+    item.querySelector(".gal-del").addEventListener("click", async () => {
+      await store.del("assets", a.id);
+      if (S.chat && S.chat.backgroundAsset === a.id) { S.chat.backgroundAsset = null; await saveChat(); applyBackground(); }
+      item.remove();
+    });
+    g.appendChild(item);
+  }
+}
+
+// ---------------------------------------------------------------- logprobs
+
+function logprobInspector(m) {
+  const rows = (m.logprobs || []).slice(0, 2000).map((lp) => {
+    const prob = Math.exp(lp.logprob);
+    const alts = (lp.top_logprobs || [])
+      .map((t) => `<span class="lp-alt" title="logprob ${t.logprob.toFixed(3)}">${h(t.token)} <span class="dim">${(Math.exp(t.logprob) * 100).toFixed(1)}%</span></span>`)
+      .join("");
+    return `<div class="lp-row"><span class="lp-tok">${h(lp.token)}</span>
+      <span class="lp-bar"><span style="width:${Math.max(1, prob * 100).toFixed(1)}%"></span></span>
+      <span class="lp-pct">${(prob * 100).toFixed(1)}%</span><span class="lp-alts">${alts}</span></div>`;
+  }).join("");
+  modal(
+    `<h3>Token logprobs</h3><p class="dim small">${(m.logprobs || []).length} tokens. Server note: logprobs are returned on the single-job path only.</p>
+     <div class="lp-list">${rows || '<div class="empty">No logprobs stored.</div>'}</div>
+     <div class="modal-actions"><button class="secondary" data-close>Close</button></div>`,
+    { wide: true }
+  );
+}
+
+// ---------------------------------------------------------------- right panel
+
+const PANEL_TABS = [
+  ["scene", "Scene"], ["cast", "Cast"], ["samplers", "Samplers"], ["rules", "Rules"],
+  ["lore", "Lore"], ["images", "Images"], ["voice", "Voice"], ["advanced", "Advanced"],
+];
+
+function renderPanel() {
+  const nav = $("panel-tabs");
+  nav.innerHTML = PANEL_TABS.map(([id, label]) =>
+    `<button data-tab="${id}" class="${S.panelTab === id ? "active" : ""}">${label}</button>`
+  ).join("");
+  nav.querySelectorAll("button").forEach((b) =>
+    b.addEventListener("click", () => { S.panelTab = b.dataset.tab; renderPanel(); })
+  );
+  const body = $("panel-body");
+  if (!S.chat) {
+    body.innerHTML = `<div class="empty">Open or create a chat to configure it.</div>`;
+    return;
+  }
+  const renderers = { scene: panelScene, cast: panelCast, samplers: panelSamplers, rules: panelRules, lore: panelLore, images: panelImages, voice: panelVoice, advanced: panelAdvanced };
+  body.innerHTML = renderers[S.panelTab]();
+  bindPanel(body);
+}
+
+function panelScene() {
+  const s = S.chat.settings;
+  const persOptions = S.personas.map((p) => `<option value="${p.id}" ${S.chat.personaId === p.id ? "selected" : ""}>${h(p.name)}</option>`).join("");
+  return `
+    <h4>Universe</h4>
+    <textarea data-set="universe" rows="4" placeholder="The world the roleplay takes place in…">${h(S.chat.universe)}</textarea>
+    <h4>Persona (you)</h4>
+    <select data-set="personaId"><option value="">— none —</option>${persOptions}</select>
+    <h4>Narration</h4>
+    <label class="check"><input type="checkbox" data-set="narrationMode" ${S.chat.narrationMode ? "checked" : ""}> Narrator mode (NPC controller)</label>
+    <textarea data-set="narrationPrompt" rows="8" placeholder="Narrator system prompt ({{user}} is replaced)">${h(S.chat.narrationPrompt || P.DEFAULT_NARRATION)}</textarea>
+    <button class="secondary small" id="narration-reset">Reset to default narrator</button>
+    <h4>System prompt override</h4>
+    <textarea data-set="systemOverride" rows="4" placeholder="Leave empty to use the built system prompt (universe + narration + characters + lore).">${h(S.chat.systemOverride)}</textarea>
+    <p class="dim small">Editing anything above changes the stable prefix — the next generation re-prefills it once.</p>
+    <h4>Compaction</h4>
+    <div class="grid2">
+      <div><label>Trigger at % of context</label><input type="number" data-set="compactThreshold" data-num="1" min="50" max="95" value="${Math.round((s.compactThreshold || 0.85) * 100)}"></div>
+      <div><label>Keep last N messages</label><input type="number" data-set="compactKeep" data-num="1" min="2" max="50" value="${s.compactKeep || 8}"></div>
+    </div>
+    <button class="primary small" id="compact-now">Compact now</button>
+    <p class="dim small">Guards: ≥10 messages, ≥2000 new tokens since last compaction, 10-min cooldown, confirmation required.</p>`;
+}
+
+function panelCast() {
+  const chars = cast();
+  const available = S.characters.filter((c) => !S.chat.characterIds.includes(c.id));
+  const rows = chars.map((c) => {
+    const emo = S.chat.emotions[c.name];
+    return `<div class="cast-row" data-id="${c.id}">
+      ${avatarHtml(c, 40)}
+      <div class="cast-main">
+        <div class="cast-name" style="color:${validColor(c.color) || "inherit"}">${h(c.name)}
+          <span class="emo-badge" data-name="${h(c.name)}">${emo ? (P.EMOTION_ICON[emo.emotion] || "") + " " + h(emo.emotion) : "😐 neutral"}</span>
+        </div>
+        <div class="cast-voice dim small">voice: ${h(c.voice || "narrator default")}</div>
+      </div>
+      <div class="cast-btns">
+        <button class="icon-btn cast-edit" title="Edit character">✎</button>
+        <button class="icon-btn cast-portrait" title="Generate portrait">🎨</button>
+        <button class="icon-btn cast-remove" title="Remove from chat">✕</button>
+      </div>
+    </div>
+    <div class="cast-sprites" data-id="${c.id}"></div>`;
+  }).join("");
+  return `
+    <h4>Characters in this chat</h4>
+    ${rows || '<div class="empty">No characters. Add one below.</div>'}
+    <h4>Add character</h4>
+    <select id="cast-add-sel"><option value="">— pick —</option>${available.map((c) => `<option value="${c.id}">${h(c.name)}</option>`).join("")}</select>
+    <button class="secondary small" id="cast-add">Add to chat</button>
+    <button class="secondary small" id="cast-new">Create new character</button>
+    <label class="check"><input type="checkbox" data-set="emotions" ${S.chat.settings.emotions ? "checked" : ""}> Dynamic emotion tags</label>
+    <p class="dim small">Characters express emotions as **Name** [emotion]: "dialogue" — parsed live into badges and sprites. Inner-personality fields let characters mask their true feelings.</p>
+    <div id="cast-emotions"></div>`;
+}
+
+function renderCastEmotions() {
+  document.querySelectorAll(".emo-badge").forEach((b) => {
+    const emo = S.chat && S.chat.emotions[b.dataset.name];
+    b.textContent = emo ? (P.EMOTION_ICON[emo.emotion] || "") + " " + emo.emotion : "😐 neutral";
+  });
+}
+
+function panelSamplers() {
+  const s = S.chat.settings.samplers || {};
+  const groups = SAMPLER_GROUPS.map(([name, fields]) => {
+    if (name === "Generation") return ""; // max_tokens handled below
+    const rows = fields.map(([key, label, type]) => {
+      const val = s[key];
+      if (type === "bool") {
+        return `<label class="check"><input type="checkbox" data-sampler="${key}" ${val === true ? "checked" : ""}> ${label}</label>`;
+      }
+      if (type === "text") {
+        return `<label>${label}</label><textarea data-sampler="${key}" rows="2">${h(val || "")}</textarea>`;
+      }
+      if (type === "json") {
+        return `<label>${label}</label><input data-sampler="${key}" data-json="1" value="${h(val !== undefined && val !== null ? JSON.stringify(val) : "")}" placeholder="server default">`;
+      }
+      return `<label>${label}</label><input type="number" step="any" data-sampler="${key}" value="${val !== undefined && val !== null ? h(String(val)) : ""}" placeholder="server default">`;
+    }).join("");
+    return `<details class="sgroup"><summary>${name}</summary>${rows}</details>`;
+  }).join("");
+  const presets = Object.keys(S.samplerPresets);
+  return `
+    <div class="grid2">
+      <div><label>Max tokens</label><input type="number" data-set="maxTokens" data-num="1" min="1" max="32768" value="${S.chat.settings.maxTokens || 800}"></div>
+      <div><label>Preset</label><select id="preset-sel"><option value="">— load —</option>${presets.map((p) => `<option>${h(p)}</option>`).join("")}</select></div>
+    </div>
+    <div class="row"><input id="preset-name" placeholder="preset name" maxlength="40"><button class="secondary small" id="preset-save">Save preset</button></div>
+    ${groups}
+    <button class="secondary small" id="samplers-clear">Reset all to server defaults</button>
+    <p class="dim small">Empty fields use the server's defaults. Sampler changes apply to the next generation without re-prefill.</p>`;
+}
+
+function panelRules() {
+  const s = S.chat.settings;
+  const serverRules = (S.info && S.info.policies && S.info.policies.regex_rules) || [];
+  const banRows = (s.banRegex || []).map((p, i) =>
+    `<div class="rule-row"><input data-ban="${i}" value="${h(p)}"><button class="icon-btn ban-del" data-i="${i}">✕</button></div>`
+  ).join("");
+  const dispRows = (s.displayRules || []).map((r, i) =>
+    `<div class="rule-row disp"><input data-disp-find="${i}" placeholder="find (regex)" value="${h(r.find || "")}">
+     <input data-disp-repl="${i}" placeholder="replace" value="${h(r.replace || "")}">
+     <input data-disp-flags="${i}" placeholder="flags" value="${h(r.flags || "g")}" class="flags">
+     <button class="icon-btn disp-del" data-i="${i}">✕</button></div>`
+  ).join("");
+  const stopRows = (s.stop || []).map((p, i) =>
+    `<div class="rule-row"><input data-stop="${i}" value="${h(p)}"><button class="icon-btn stop-del" data-i="${i}">✕</button></div>`
+  ).join("");
+  return `
+    <h4>Server text-filter rules (read-only)</h4>
+    <ul class="plain small">${serverRules.map((r) => `<li>${h(r)}</li>`).join("") || "<li class='dim'>none configured</li>"}</ul>
+    <h4>Custom ban regex (this chat)</h4>
+    ${banRows}
+    <button class="secondary small" id="ban-add">+ Add pattern</button>
+    <p class="dim small">Sent as <span class="mono">ban_regex</span> per request. <strong>Custom patterns replace the server defaults for this chat</strong> (the fork's per-request override). Case-insensitive, enforced on a 512-char tail window.</p>
+    <h4>Stop strings</h4>
+    ${stopRows}
+    <button class="secondary small" id="stop-add">+ Add stop string</button>
+    <p class="dim small">The persona's name is always added as a stop string to prevent impersonation. Custom stops replace server defaults.</p>
+    <h4>Display rules (render-only)</h4>
+    ${dispRows}
+    <button class="secondary small" id="disp-add">+ Add display rule</button>
+    <p class="dim small">Regex find/replace applied when rendering messages in this browser only — never sent to the server.</p>`;
+}
+
+function panelLore() {
+  const s = S.chat.settings;
+  const attached = new Set(S.chat.bookIds || []);
+  const charBooks = cast().map((c) => c.lorebookId).filter(Boolean);
+  const rows = S.books.map((b) => {
+    const viaChar = charBooks.includes(b.id);
+    return `<label class="check"><input type="checkbox" data-book="${b.id}" ${attached.has(b.id) || viaChar ? "checked" : ""} ${viaChar ? "disabled" : ""}>
+      ${h(b.name)} <span class="dim small">(${(b.entries || []).length} entries${viaChar ? ", via character" : ""})</span></label>`;
+  }).join("");
+  const journal = S.chat.messages.filter((m) => m.kind === "lore");
+  return `
+    <h4>Attached lorebooks</h4>
+    ${rows || '<div class="empty">No lorebooks. Create one in the sidebar (Books tab).</div>'}
+    <h4>Activation</h4>
+    <div class="grid2">
+      <div><label>Scan depth (messages)</label><input type="number" data-set="loreScanDepth" data-num="1" min="1" max="20" value="${s.loreScanDepth || 4}"></div>
+      <div><label>Lore token budget</label><input type="number" data-set="loreBudget" data-num="1" min="100" max="20000" value="${s.loreBudget || 1500}"></div>
+    </div>
+    <label class="check"><input type="checkbox" data-set="loreSemantic" ${s.loreSemantic ? "checked" : ""} ${S.feat.embeddings ? "" : "disabled"}> Semantic activation (embeddings)${S.feat.embeddings ? "" : " — unavailable"}</label>
+    <label class="check"><input type="checkbox" data-set="loreRerank" ${s.loreRerank ? "checked" : ""} ${S.feat.rerank ? "" : "disabled"}> Refine with reranker${S.feat.rerank ? "" : " — unavailable"}</label>
+    <div class="grid2"><div><label>Cosine threshold</label><input type="number" step="0.05" min="0" max="1" data-set="loreThreshold" data-num="1" value="${s.loreThreshold || 0.6}"></div></div>
+    <p class="dim small">Activated entries are inserted <strong>once</strong> as permanent lore messages — the prompt stays append-only, so lore never causes re-prefill. Constant entries live in the system prompt.</p>
+    <h4>Activated this chat (${journal.length})</h4>
+    <div class="lore-journal">${journal.map((m) => `<div class="lore-chip" title="${h(m.content)}">📖 ${h(m.title || m.name)}</div>`).join("") || '<span class="dim small">none yet</span>'}</div>`;
+}
+
+function panelImages() {
+  const s = S.chat.settings;
+  const chars = cast();
+  return `
+    <h4>Generate</h4>
+    <div class="row wrap">
+      <button class="secondary small" id="img-scene">🌄 Scene image</button>
+      <button class="secondary small" id="img-bg">🏞 Background</button>
+    </div>
+    ${chars.map((c) => {
+      const emo = S.chat.emotions[c.name];
+      return `<div class="img-char-row"><span>${h(c.name)}</span>
+        <button class="secondary small img-portrait" data-id="${c.id}">Portrait</button>
+        <select class="img-emo" data-id="${c.id}">${P.EMOTIONS.map((e) => `<option ${emo && emo.emotion === e ? "selected" : ""}>${e}</option>`).join("")}</select>
+        <button class="secondary small img-emo-gen" data-id="${c.id}">Emotion sprite</button>
+      </div>`;
+    }).join("")}
+    <h4>Settings</h4>
+    <div class="grid2">
+      <div><label>Model (unet)</label><input data-set="imgModel" value="${h(s.imgModel || "")}" placeholder="workflow default"></div>
+      <div><label>Steps</label><input type="number" data-set="imgSteps" data-num="1" min="1" max="50" value="${s.imgSteps || 8}"></div>
+    </div>
+    <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""}> Auto scene image every N turns</label>
+    <div class="grid2"><div><label>N turns</label><input type="number" data-set="imgAutoSceneEvery" data-num="1" min="2" max="100" value="${s.imgAutoSceneEvery || 10}"></div></div>
+    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). Auto-generation is off by default to keep server load low. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
+    <button class="secondary small" id="img-gallery">Open gallery</button>`;
+}
+
+function panelVoice() {
+  const s = S.chat.settings;
+  const voiceOpts = (sel) =>
+    `<option value="">narrator default</option>` +
+    S.voices.map((v) => `<option value="${h(v.id)}" ${sel === v.id ? "selected" : ""}>${h(v.id)}${v.description ? " — " + h(v.description) : ""}</option>`).join("");
+  const charRows = cast().map((c) =>
+    `<label>${h(c.name)}</label><select data-charvoice="${c.id}">${voiceOpts(c.voice)}</select>`
+  ).join("");
+  if (!S.feat.tts) {
+    return `<div class="empty">TTS is not available on this server or for your key. An admin can enable it per key.</div>`;
+  }
+  return `
+    <label class="check"><input type="checkbox" data-set="ttsEnabled" ${s.ttsEnabled ? "checked" : ""}> Enable voice playback</label>
+    <label class="check"><input type="checkbox" data-set="ttsAuto" ${s.ttsAuto ? "checked" : ""}> Auto-read new replies</label>
+    <h4>Narrator voice</h4>
+    <select data-set="ttsNarratorVoice">${voiceOpts(s.ttsNarratorVoice)}</select>
+    <h4>Per-character voices</h4>
+    ${charRows || '<div class="dim small">No characters in chat.</div>'}
+    <div class="grid2"><div><label>Speed</label><input type="number" step="0.05" min="0.5" max="2" data-set="ttsSpeed" data-num="1" value="${s.ttsSpeed || 1}"></div></div>
+    <button class="secondary small" id="tts-stop">⏹ Stop playback</button>
+    <p class="dim small">Each character speaks with their own voice; narration uses the narrator voice. Long text is chunked at sentence boundaries.</p>`;
+}
+
+function panelAdvanced() {
+  const s = S.chat.settings;
+  const { used, budget } = ctxStats();
+  return `
+    <h4>Reasoning / thinking</h4>
+    <label>reasoning_effort</label>
+    <select data-set="reasoningEffort">
+      ${["auto", "none", "minimal", "low", "medium", "high", "xhigh"].map((e) => `<option ${s.reasoningEffort === e ? "selected" : ""}>${e}</option>`).join("")}
+    </select>
+    <div class="grid2"><div><label>Reasoning budget tokens (0 = server default)</label><input type="number" data-set="reasoningBudget" data-num="1" min="0" value="${s.reasoningBudget || 0}"></div></div>
+    <h4>Logprobs</h4>
+    <label class="check"><input type="checkbox" data-set="logprobs" ${s.logprobs ? "checked" : ""}> Collect token logprobs</label>
+    <div class="grid2"><div><label>Top alternatives</label><input type="number" data-set="topLogprobs" data-num="1" min="1" max="5" value="${s.topLogprobs || 3}"></div></div>
+    <p class="dim small">Server note: logprobs are returned on the single-job path only (concurrent batch streams return tokens only).</p>
+    <h4>Context</h4>
+    <div class="kv">
+      <div><span>Estimated prompt</span><span>~${used.toLocaleString()} tok</span></div>
+      <div><span>Budget (max_seq_len − reserve)</span><span>${budget.toLocaleString()} tok</span></div>
+      <div><span>Calibration (tok/char)</span><span>${S.chat.calib ? S.chat.calib.toFixed(4) : "uncalibrated"}</span></div>
+      <div><span>Server max_seq_len</span><span>${(S.info && S.info.model && S.info.model.max_seq_len) || "?"}</span></div>
+    </div>
+    <p class="dim small">Continuations are append-only → cached K/V is reused, no re-prefill. Edits to old messages or the system block reprocess their suffix.</p>
+    <h4>Data</h4>
+    <div class="row wrap">
+      <button class="secondary small" id="exp-chat">Export this chat</button>
+      <button class="secondary small" id="exp-all">Export everything</button>
+      <button class="secondary small" id="imp-all">Import bundle</button>
+    </div>
+    <label class="check"><input type="checkbox" id="exp-assets"> Include generated images in export</label>
+    <h4>Key</h4>
+    <div class="kv"><div><span>Signed in as</span><span>${h(S.keyLabel)}</span></div>
+    <div><span>Storage namespace</span><span class="mono small">${h(S.ns.slice(0, 12))}…</span></div></div>
+    <div class="row wrap">
+      <button class="secondary small" id="key-remember">Remember key on device</button>
+      <button class="secondary small" id="key-switch">Switch key</button>
+      <button class="secondary small" id="key-logout">Sign out</button>
+    </div>`;
+}
+
+function bindPanel(body) {
+  // Generic settings bindings
+  body.querySelectorAll("[data-set]").forEach((inp) => {
+    const key = inp.dataset.set;
+    const evt = inp.type === "checkbox" || inp.tagName === "SELECT" ? "change" : "input";
+    inp.addEventListener(evt, async () => {
+      let val;
+      if (inp.type === "checkbox") val = inp.checked;
+      else if (inp.dataset.num) val = parseFloat(inp.value) || 0;
+      else val = inp.value;
+      if (key === "personaId") S.chat.personaId = val || null;
+      else if (key === "universe" || key === "narrationPrompt" || key === "systemOverride" || key === "narrationMode") S.chat[key] = val;
+      else if (key === "compactThreshold") S.chat.settings.compactThreshold = Math.min(0.95, Math.max(0.5, val / 100));
+      else S.chat.settings[key] = val;
+      if (key === "reasoningEffort") renderComposerOpts();
+      saveChatSoon();
+      updateCtxMeter();
+    });
+  });
+  // Samplers
+  body.querySelectorAll("[data-sampler]").forEach((inp) => {
+    const key = inp.dataset.sampler;
+    const evt = inp.type === "checkbox" ? "change" : "input";
+    inp.addEventListener(evt, () => {
+      const s = S.chat.settings.samplers;
+      if (inp.type === "checkbox") {
+        if (inp.checked) s[key] = true; else delete s[key];
+      } else if (inp.value === "") {
+        delete s[key];
+      } else if (inp.dataset.json) {
+        try { s[key] = JSON.parse(inp.value); inp.classList.remove("bad"); }
+        catch { inp.classList.add("bad"); }
+      } else if (inp.type === "number") {
+        const n = parseFloat(inp.value);
+        if (!isNaN(n)) s[key] = n;
+      } else {
+        s[key] = inp.value;
+      }
+      saveChatSoon();
+    });
+  });
+  // Lorebook attach
+  body.querySelectorAll("[data-book]").forEach((inp) =>
+    inp.addEventListener("change", async () => {
+      const id = inp.dataset.book;
+      const set = new Set(S.chat.bookIds || []);
+      if (inp.checked) set.add(id); else set.delete(id);
+      S.chat.bookIds = [...set];
+      await saveChat();
+      updateCtxMeter();
+    })
+  );
+  // Per-character voice
+  body.querySelectorAll("[data-charvoice]").forEach((sel) =>
+    sel.addEventListener("change", async () => {
+      const c = S.characters.find((x) => x.id === sel.dataset.charvoice);
+      if (c) { c.voice = sel.value; await store.put("characters", c); }
+    })
+  );
+  // Buttons
+  const on = (id, fn) => { const el = body.querySelector("#" + id); if (el) el.addEventListener("click", fn); };
+  on("narration-reset", async () => { S.chat.narrationPrompt = ""; await saveChat(); renderPanel(); });
+  on("compact-now", compactChat);
+  on("cast-add", async () => {
+    const id = body.querySelector("#cast-add-sel").value;
+    if (!id) return;
+    S.chat.characterIds.push(id);
+    await saveChat();
+    renderAll();
+  });
+  on("cast-new", () => characterEditor(null));
+  body.querySelectorAll(".cast-edit").forEach((b) => b.addEventListener("click", () => {
+    characterEditor(S.characters.find((c) => c.id === b.closest(".cast-row").dataset.id));
+  }));
+  body.querySelectorAll(".cast-remove").forEach((b) => b.addEventListener("click", async () => {
+    const id = b.closest(".cast-row").dataset.id;
+    S.chat.characterIds = S.chat.characterIds.filter((x) => x !== id);
+    await saveChat();
+    renderAll();
+  }));
+  body.querySelectorAll(".cast-portrait").forEach((b) => b.addEventListener("click", () => {
+    const c = S.characters.find((x) => x.id === b.closest(".cast-row").dataset.id);
+    imageDialog("portrait", c, null);
+  }));
+  on("preset-save", async () => {
+    const name = body.querySelector("#preset-name").value.trim();
+    if (!name) return;
+    S.samplerPresets[name] = { ...S.chat.settings.samplers };
+    await store.setPref(S.ns, "samplerPresets", S.samplerPresets);
+    toast("Preset saved.", "ok");
+    renderPanel();
+  });
+  const presetSel = body.querySelector("#preset-sel");
+  if (presetSel) presetSel.addEventListener("change", async () => {
+    const p = S.samplerPresets[presetSel.value];
+    if (!p) return;
+    S.chat.settings.samplers = { ...p };
+    await saveChat();
+    renderPanel();
+  });
+  on("samplers-clear", async () => { S.chat.settings.samplers = {}; await saveChat(); renderPanel(); });
+  // Rules
+  const syncRule = (attr, arrKey, idx, val) => {
+    S.chat.settings[arrKey][idx] = val;
+    saveChatSoon();
+  };
+  body.querySelectorAll("[data-ban]").forEach((inp) => inp.addEventListener("input", () => syncRule("ban", "banRegex", parseInt(inp.dataset.ban, 10), inp.value)));
+  body.querySelectorAll("[data-stop]").forEach((inp) => inp.addEventListener("input", () => syncRule("stop", "stop", parseInt(inp.dataset.stop, 10), inp.value)));
+  body.querySelectorAll("[data-disp-find]").forEach((inp) => inp.addEventListener("input", () => {
+    const i = parseInt(inp.dataset.dispFind, 10);
+    S.chat.settings.displayRules[i].find = inp.value; saveChatSoon();
+  }));
+  body.querySelectorAll("[data-disp-repl]").forEach((inp) => inp.addEventListener("input", () => {
+    const i = parseInt(inp.dataset.dispRepl, 10);
+    S.chat.settings.displayRules[i].replace = inp.value; saveChatSoon();
+  }));
+  body.querySelectorAll("[data-disp-flags]").forEach((inp) => inp.addEventListener("input", () => {
+    const i = parseInt(inp.dataset.dispFlags, 10);
+    S.chat.settings.displayRules[i].flags = inp.value.slice(0, 6); saveChatSoon();
+  }));
+  on("ban-add", async () => { S.chat.settings.banRegex.push(""); await saveChat(); renderPanel(); });
+  on("stop-add", async () => { S.chat.settings.stop.push(""); await saveChat(); renderPanel(); });
+  on("disp-add", async () => { S.chat.settings.displayRules.push({ find: "", replace: "", flags: "g" }); await saveChat(); renderPanel(); });
+  body.querySelectorAll(".ban-del").forEach((b) => b.addEventListener("click", async () => {
+    S.chat.settings.banRegex.splice(parseInt(b.dataset.i, 10), 1); await saveChat(); renderPanel();
+  }));
+  body.querySelectorAll(".stop-del").forEach((b) => b.addEventListener("click", async () => {
+    S.chat.settings.stop.splice(parseInt(b.dataset.i, 10), 1); await saveChat(); renderPanel();
+  }));
+  body.querySelectorAll(".disp-del").forEach((b) => b.addEventListener("click", async () => {
+    S.chat.settings.displayRules.splice(parseInt(b.dataset.i, 10), 1); await saveChat(); renderPanel();
+  }));
+  // Images
+  on("img-scene", () => imageDialog("scene", null, null));
+  on("img-bg", () => imageDialog("background", null, null));
+  on("img-gallery", gallery);
+  body.querySelectorAll(".img-portrait").forEach((b) => b.addEventListener("click", () => {
+    imageDialog("portrait", S.characters.find((c) => c.id === b.dataset.id), null);
+  }));
+  body.querySelectorAll(".img-emo-gen").forEach((b) => b.addEventListener("click", () => {
+    const sel = body.querySelector(`.img-emo[data-id="${b.dataset.id}"]`);
+    imageDialog("portrait", S.characters.find((c) => c.id === b.dataset.id), sel ? sel.value : "neutral");
+  }));
+  // Voice
+  on("tts-stop", () => { M.ttsStop(); S.speakingMsg = null; });
+  // Advanced / data
+  on("exp-chat", async () => {
+    const bundle = await store.exportBundle(S.ns, { includeAssets: body.querySelector("#exp-assets").checked, chatId: S.chat.id });
+    download(`rpchat-${S.chat.title.replace(/[^\w-]+/g, "_").slice(0, 40)}.json`, new Blob([JSON.stringify(bundle)], { type: "application/json" }));
+  });
+  on("exp-all", async () => {
+    const bundle = await store.exportBundle(S.ns, { includeAssets: body.querySelector("#exp-assets").checked });
+    download("rpchat-export.json", new Blob([JSON.stringify(bundle)], { type: "application/json" }));
+  });
+  on("imp-all", async () => {
+    const f = await pickFile(".json,application/json");
+    if (!f) return;
+    try {
+      const counts = await store.importBundle(S.ns, await f.text());
+      toast(`Imported: ${counts.chats} chats, ${counts.characters} characters, ${counts.books} books, ${counts.personas} personas, ${counts.assets} images.`, "ok", 7000);
+      await loadData();
+      renderAll();
+    } catch (e) {
+      toast("Import failed: " + e.message, "bad", 7000);
+    }
+  });
+  on("key-remember", () => { store.rememberKey(S.keyLabel, S.key, S.ns); toast("Key remembered on this device.", "ok"); });
+  on("key-switch", () => { store.clearSessionKey(); showLogin(store.rememberedKeys()); });
+  on("key-logout", logout);
+  // Cast sprites (async fill)
+  fillCastSprites();
+}
+
+async function fillCastSprites() {
+  for (const c of cast()) {
+    const holder = document.querySelector(`.cast-sprites[data-id="${c.id}"]`);
+    if (!holder) continue;
+    const emo = S.chat.emotions[c.name];
+    let assets = [];
+    if (emo) assets = await store.assetsFor(S.ns, { kind: "portrait", characterId: c.id, emotion: emo.emotion });
+    if (!assets.length) assets = await store.assetsFor(S.ns, { kind: "portrait", characterId: c.id, emotion: null });
+    if (assets.length) {
+      const a = assets[assets.length - 1];
+      const url = URL.createObjectURL(a.blob);
+      holder.innerHTML = `<img class="sprite" src="${url}" alt="${h(c.name)}">`;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- editors
+
+function characterEditor(existing) {
+  const c = existing || {
+    id: store.uid(), ns: S.ns, name: "", description: "", personality: "", innerPersonality: "",
+    appearance: "", scenario: "", firstMessage: "", exampleDialogue: "", voice: "", color: "",
+    tags: [], avatar: null, lorebookId: null, createdAt: Date.now(),
+  };
+  const voiceOpts = S.voices.map((v) => `<option value="${h(v.id)}" ${c.voice === v.id ? "selected" : ""}>${h(v.id)}</option>`).join("");
+  const bookOpts = S.books.map((b) => `<option value="${b.id}" ${c.lorebookId === b.id ? "selected" : ""}>${h(b.name)}</option>`).join("");
+  const { root, close } = modal(
+    `<h3>${existing ? "Edit" : "New"} character</h3>
+     <div class="char-editor">
+      <div class="ce-left">
+        <div id="ce-avatar">${avatarHtml(c, 96)}</div>
+        <button class="secondary small" id="ce-avatar-btn">Upload avatar</button>
+        <label>Name</label><input id="ce-name" maxlength="80" value="${h(c.name)}">
+        <label>Color</label><input id="ce-color" type="color" value="${validColor(c.color) || "#e8a33d"}">
+        <label>Voice (TTS)</label><select id="ce-voice"><option value="">narrator default</option>${voiceOpts}</select>
+        <label>Lorebook</label><select id="ce-book"><option value="">— none —</option>${bookOpts}</select>
+      </div>
+      <div class="ce-right">
+        <label>Description</label><textarea id="ce-desc" rows="4">${h(c.description)}</textarea>
+        <label>Personality</label><textarea id="ce-pers" rows="3">${h(c.personality)}</textarea>
+        <label>Inner personality (hidden motives)</label><textarea id="ce-inner" rows="2">${h(c.innerPersonality)}</textarea>
+        <label>Appearance (for image generation)</label><textarea id="ce-appear" rows="2">${h(c.appearance)}</textarea>
+        <label>Scenario</label><textarea id="ce-scen" rows="2">${h(c.scenario)}</textarea>
+        <label>First message</label><textarea id="ce-first" rows="3">${h(c.firstMessage)}</textarea>
+        <label>Example dialogue</label><textarea id="ce-ex" rows="3">${h(c.exampleDialogue)}</textarea>
+      </div>
+     </div>
+     <div class="modal-actions">
+       <button class="secondary" id="ce-export-json">Export JSON</button>
+       <button class="secondary" id="ce-export-png">Export PNG card</button>
+       <span class="spacer"></span>
+       <button class="secondary" data-close>Cancel</button>
+       <button class="primary" id="ce-save">Save</button>
+     </div>`,
+    { wide: true }
+  );
+  let avatar = c.avatar;
+  root.querySelector("#ce-avatar-btn").addEventListener("click", async () => {
+    const f = await pickFile("image/*");
+    if (!f) return;
+    avatar = await M.downscaleImage(f, 512, 0.9);
+    root.querySelector("#ce-avatar").innerHTML = `<img class="avatar" style="width:96px;height:96px" src="${h(avatar)}">`;
+  });
+  root.querySelector("#ce-save").addEventListener("click", async () => {
+    const name = root.querySelector("#ce-name").value.trim();
+    if (!name) { toast("Name is required.", "warn"); return; }
+    Object.assign(c, {
+      name,
+      description: root.querySelector("#ce-desc").value,
+      personality: root.querySelector("#ce-pers").value,
+      innerPersonality: root.querySelector("#ce-inner").value,
+      appearance: root.querySelector("#ce-appear").value,
+      scenario: root.querySelector("#ce-scen").value,
+      firstMessage: root.querySelector("#ce-first").value,
+      exampleDialogue: root.querySelector("#ce-ex").value,
+      voice: root.querySelector("#ce-voice").value,
+      color: root.querySelector("#ce-color").value,
+      lorebookId: root.querySelector("#ce-book").value || null,
+      avatar,
+    });
+    await store.put("characters", c);
+    const i = S.characters.findIndex((x) => x.id === c.id);
+    if (i >= 0) S.characters[i] = c; else S.characters.push(c);
+    close();
+    renderAll();
+    toast("Character saved.", "ok");
+  });
+  root.querySelector("#ce-export-json").addEventListener("click", () => {
+    download(`${c.name || "character"}.json`, new Blob([JSON.stringify(M.characterToCardV2(c), null, 2)], { type: "application/json" }));
+  });
+  root.querySelector("#ce-export-png").addEventListener("click", async () => {
+    const blob = await M.exportCardPng(c, avatar);
+    download(`${c.name || "character"}.png`, blob);
+  });
+}
+
+function bookEditor(existing) {
+  const b = existing || { id: store.uid(), ns: S.ns, name: "", scope: "world", characterId: null, entries: [], createdAt: Date.now() };
+  const charOpts = S.characters.map((c) => `<option value="${c.id}" ${b.characterId === c.id ? "selected" : ""}>${h(c.name)}</option>`).join("");
+  const { root, close } = modal(
+    `<h3>${existing ? "Edit" : "New"} lorebook</h3>
+     <div class="grid2">
+       <div><label>Name</label><input id="be-name" maxlength="80" value="${h(b.name)}"></div>
+       <div><label>Scope</label><select id="be-scope">
+         <option value="world" ${b.scope === "world" ? "selected" : ""}>World (attach per chat)</option>
+         <option value="character" ${b.scope === "character" ? "selected" : ""}>Character-bound</option>
+       </select></div>
+     </div>
+     <div id="be-char-wrap" ${b.scope === "character" ? "" : "hidden"}>
+       <label>Bound character</label><select id="be-char"><option value="">— pick —</option>${charOpts}</select>
+     </div>
+     <h4>Entries</h4>
+     <div id="be-entries"></div>
+     <button class="secondary small" id="be-add">+ Add entry</button>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="be-save">Save</button></div>`,
+    { wide: true }
+  );
+  const entries = JSON.parse(JSON.stringify(b.entries || []));
+  const renderEntries = () => {
+    const box = root.querySelector("#be-entries");
+    box.innerHTML = entries.map((e, i) => `
+      <details class="entry" ${e._open ? "open" : ""}>
+        <summary>${h(e.comment || e.keys?.[0] || "entry " + (i + 1))} ${e.constant ? '<span class="badge">constant</span>' : ""} ${e.enabled === false ? '<span class="badge off">disabled</span>' : ""}</summary>
+        <label>Title / comment</label><input data-e="${i}" data-f="comment" value="${h(e.comment || "")}">
+        <label>Keys (comma-separated)</label><input data-e="${i}" data-f="keys" value="${h((e.keys || []).join(", "))}">
+        <label>Secondary keys (selective AND)</label><input data-e="${i}" data-f="secondaryKeys" value="${h((e.secondaryKeys || []).join(", "))}">
+        <label>Content</label><textarea data-e="${i}" data-f="content" rows="3">${h(e.content || "")}</textarea>
+        <div class="grid2">
+          <div><label>Order</label><input type="number" data-e="${i}" data-f="order" value="${e.order ?? 100}"></div>
+          <div><label>Probability (0-1)</label><input type="number" step="0.05" min="0" max="1" data-e="${i}" data-f="probability" value="${e.probability ?? 1}"></div>
+        </div>
+        <label class="check"><input type="checkbox" data-e="${i}" data-f="constant" ${e.constant ? "checked" : ""}> Constant (always in system prompt)</label>
+        <label class="check"><input type="checkbox" data-e="${i}" data-f="selective" ${e.selective ? "checked" : ""}> Selective (require secondary key)</label>
+        <label class="check"><input type="checkbox" data-e="${i}" data-f="enabled" ${e.enabled !== false ? "checked" : ""}> Enabled</label>
+        <button class="secondary small entry-del" data-i="${i}">Delete entry</button>
+      </details>`).join("");
+    box.querySelectorAll("[data-e]").forEach((inp) => {
+      const i = parseInt(inp.dataset.e, 10);
+      const f = inp.dataset.f;
+      const evt = inp.type === "checkbox" ? "change" : "input";
+      inp.addEventListener(evt, () => {
+        if (inp.type === "checkbox") entries[i][f] = inp.checked;
+        else if (f === "keys" || f === "secondaryKeys") entries[i][f] = inp.value.split(",").map((s) => s.trim()).filter(Boolean);
+        else if (f === "order" || f === "probability") entries[i][f] = parseFloat(inp.value) || 0;
+        else entries[i][f] = inp.value;
+      });
+    });
+    box.querySelectorAll(".entry-del").forEach((btn) => btn.addEventListener("click", () => {
+      entries.splice(parseInt(btn.dataset.i, 10), 1);
+      renderEntries();
+    }));
+  };
+  renderEntries();
+  root.querySelector("#be-scope").addEventListener("change", (e) => {
+    root.querySelector("#be-char-wrap").hidden = e.target.value !== "character";
+  });
+  root.querySelector("#be-add").addEventListener("click", () => {
+    entries.push({ id: store.uid(), keys: [], secondaryKeys: [], content: "", comment: "", constant: false, selective: false, probability: 1, order: 100, enabled: true, _open: true });
+    renderEntries();
+  });
+  root.querySelector("#be-save").addEventListener("click", async () => {
+    const name = root.querySelector("#be-name").value.trim();
+    if (!name) { toast("Name is required.", "warn"); return; }
+    b.name = name;
+    b.scope = root.querySelector("#be-scope").value;
+    b.characterId = b.scope === "character" ? root.querySelector("#be-char").value || null : null;
+    b.entries = entries.map((e) => { const { _open, ...rest } = e; return rest; });
+    await store.put("books", b);
+    const i = S.books.findIndex((x) => x.id === b.id);
+    if (i >= 0) S.books[i] = b; else S.books.push(b);
+    close();
+    renderAll();
+    toast("Lorebook saved.", "ok");
+  });
+}
+
+function personaEditor(existing) {
+  const p = existing || { id: store.uid(), ns: S.ns, name: "", description: "", avatar: null, createdAt: Date.now() };
+  const { root, close } = modal(
+    `<h3>${existing ? "Edit" : "New"} persona</h3>
+     <div id="pe-avatar">${avatarHtml(p, 72)}</div>
+     <button class="secondary small" id="pe-avatar-btn">Upload avatar</button>
+     <label>Name ({{user}})</label><input id="pe-name" maxlength="80" value="${h(p.name)}">
+     <label>Description</label><textarea id="pe-desc" rows="5">${h(p.description)}</textarea>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="pe-save">Save</button></div>`
+  );
+  let avatar = p.avatar;
+  root.querySelector("#pe-avatar-btn").addEventListener("click", async () => {
+    const f = await pickFile("image/*");
+    if (!f) return;
+    avatar = await M.downscaleImage(f, 256, 0.9);
+    root.querySelector("#pe-avatar").innerHTML = `<img class="avatar" style="width:72px;height:72px" src="${h(avatar)}">`;
+  });
+  root.querySelector("#pe-save").addEventListener("click", async () => {
+    const name = root.querySelector("#pe-name").value.trim();
+    if (!name) { toast("Name is required.", "warn"); return; }
+    p.name = name;
+    p.description = root.querySelector("#pe-desc").value;
+    p.avatar = avatar;
+    await store.put("personas", p);
+    const i = S.personas.findIndex((x) => x.id === p.id);
+    if (i >= 0) S.personas[i] = p; else S.personas.push(p);
+    close();
+    renderAll();
+  });
+}
+
+function newChatDialog() {
+  const charChecks = S.characters.map((c) =>
+    `<label class="check"><input type="checkbox" name="nc-char" value="${c.id}"> ${h(c.name)}</label>`
+  ).join("");
+  const persOpts = S.personas.map((p) => `<option value="${p.id}">${h(p.name)}</option>`).join("");
+  const { root, close } = modal(
+    `<h3>New chat</h3>
+     <label>Title</label><input id="nc-title" maxlength="100" placeholder="e.g. The Ashen Court">
+     <label>Characters</label>${charChecks || '<div class="dim small">No characters yet — create one first (sidebar).</div>'}
+     <label>Persona (you)</label><select id="nc-pers"><option value="">— none —</option>${persOpts}</select>
+     <label>Universe</label><textarea id="nc-uni" rows="4" placeholder="Describe the world the roleplay takes place in…"></textarea>
+     <label class="check"><input type="checkbox" id="nc-narr" checked> Narrator mode</label>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="nc-create">Create</button></div>`,
+    { wide: true }
+  );
+  root.querySelector("#nc-create").addEventListener("click", async () => {
+    const characterIds = [...root.querySelectorAll("[name=nc-char]:checked")].map((i) => i.value);
+    const chat = store.newChatRecord(S.ns, {
+      title: root.querySelector("#nc-title").value.trim() || "New chat",
+      characterIds,
+      personaId: root.querySelector("#nc-pers").value || null,
+      universe: root.querySelector("#nc-uni").value,
+      narrationMode: root.querySelector("#nc-narr").checked,
+    });
+    const chars = characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
+    const pers = S.personas.find((p) => p.id === chat.personaId) || null;
+    for (const c of chars) {
+      if (c.firstMessage && c.firstMessage.trim()) {
+        chat.messages.push({
+          id: store.uid(), role: "assistant", kind: "normal", name: c.name,
+          content: P.macros(c.firstMessage, { persona: pers, characters: chars }), ts: Date.now(),
+        });
+      }
+    }
+    await store.put("chats", chat);
+    S.chats.unshift(chat);
+    close();
+    await openChat(chat.id);
+  });
+}
+
+// ---------------------------------------------------------------- composer
+
+function autoGrow() {
+  const ta = $("input");
+  ta.style.height = "auto";
+  ta.style.height = Math.min(160, ta.scrollHeight) + "px";
+}
+
+function renderAttachments() {
+  const row = $("attach-row");
+  row.innerHTML = S.attachments.map((u, i) =>
+    `<div class="attach"><img src="${h(u)}"><button class="icon-btn attach-del" data-i="${i}">✕</button></div>`
+  ).join("");
+  row.querySelectorAll(".attach-del").forEach((b) => b.addEventListener("click", () => {
+    S.attachments.splice(parseInt(b.dataset.i, 10), 1);
+    renderAttachments();
+  }));
+}
+
+async function attachImage() {
+  if (!S.feat.vision) { toast("No vision model loaded on this server.", "warn"); return; }
+  const f = await pickFile("image/*");
+  if (!f) return;
+  try {
+    const url = await M.downscaleImage(f, 1024, 0.85);
+    S.attachments.push(url);
+    renderAttachments();
+  } catch (e) {
+    toast("Could not read image: " + e.message, "bad");
+  }
+}
+
+function closeDrawersOnMobile() {
+  if (window.matchMedia("(max-width: 900px)").matches) {
+    $("sidebar").classList.remove("open");
+    $("panel").classList.remove("open");
+  }
+}
+
+// ---------------------------------------------------------------- wiring
+
+function wire() {
+  document.querySelectorAll("#side-tabs button").forEach((b) =>
+    b.addEventListener("click", () => { S.sideTab = b.dataset.tab; renderSidebar(); })
+  );
+  $("side-new").addEventListener("click", () => {
+    if (S.sideTab === "chats") newChatDialog();
+    else if (S.sideTab === "characters") characterEditor(null);
+    else if (S.sideTab === "books") bookEditor(null);
+    else personaEditor(null);
+  });
+  $("btn-send").addEventListener("click", () => {
+    if (S.streaming) { if (S.abort) S.abort.abort(); }
+    else send();
+  });
+  $("input").addEventListener("input", autoGrow);
+  $("input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !window.matchMedia("(max-width: 900px)").matches) {
+      e.preventDefault();
+      if (!S.streaming) send();
+    }
+  });
+  $("btn-attach").addEventListener("click", attachImage);
+  $("reply-as").addEventListener("change", async (e) => {
+    if (!S.chat) return;
+    S.chat.settings.replyAs = e.target.value;
+    await saveChat();
+  });
+  $("think-cb").addEventListener("change", async (e) => {
+    if (!S.chat) return;
+    S.chat.settings.reasoningEffort = e.target.checked ? "medium" : "none";
+    await saveChat();
+    renderComposerOpts();
+    if (S.panelTab === "advanced") renderPanel();
+  });
+  $("btn-sidebar").addEventListener("click", () => $("sidebar").classList.toggle("open"));
+  $("btn-panel").addEventListener("click", () => $("panel").classList.toggle("open"));
+  $("btn-gallery").addEventListener("click", gallery);
+  $("btn-key").addEventListener("click", () => { S.panelTab = "advanced"; renderPanel(); $("panel").classList.add("open"); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      $("sidebar").classList.remove("open");
+      $("panel").classList.remove("open");
+    }
+  });
+  // Import character cards from the Characters tab via drag-drop / paste is
+  // intentionally not wired; explicit import lives below.
+  $("btn-import-card").addEventListener("click", async () => {
+    const f = await pickFile(".json,.png,application/json,image/png");
+    if (!f) return;
+    try {
+      let card;
+      if (f.name.toLowerCase().endsWith(".png") || f.type === "image/png") {
+        card = M.pngExtractText(new Uint8Array(await f.arrayBuffer()));
+        if (!card) throw new Error("No character card found in this PNG.");
+      } else {
+        card = JSON.parse(await f.text());
+      }
+      const c = M.cardToCharacter(card, S.ns);
+      await store.put("characters", c);
+      S.characters.push(c);
+      renderAll();
+      toast(`Imported character "${c.name}".`, "ok");
+    } catch (e) {
+      toast("Card import failed: " + e.message, "bad", 6000);
+    }
+  });
+}
+
+wire();
+boot();
