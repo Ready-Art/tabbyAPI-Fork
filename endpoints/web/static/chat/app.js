@@ -22,6 +22,8 @@ const S = {
   attachments: [],
   voices: [], ttsDefaultVoice: "",
   samplerPresets: {},
+  bnet: { enabled: false, key: "", model: "beaverlite", custom: "" },
+  bnetModels: [], bnetLoaded: false, bnetLoading: false, bnetStatus: "", bnetPrefer: "",
   imgQueue: Promise.resolve(),
   speakingMsg: null,
 };
@@ -121,6 +123,11 @@ function maxTokensDefault() {
   }
   return cap !== null && cap > 0 && cap < 4096 ? 0 : 4096;
 }
+// BeaverNet: optional external TEXT-ONLY chat endpoint. Config is per-user,
+// browser-only (kv pref); the bn- key never touches this server.
+function bnetActive() { return !!(S.bnet && S.bnet.enabled); }
+function bnetModel() { return ((S.bnet && (S.bnet.custom || S.bnet.model)) || "beaverlite").trim() || "beaverlite"; }
+async function saveBnet() { await store.setPref(S.ns, "bnet", S.bnet); }
 function persona() {
   return S.chat && S.chat.personaId ? S.personas.find((p) => p.id === S.chat.personaId) || null : null;
 }
@@ -250,6 +257,7 @@ async function loadData() {
   ]);
   S.chats.sort((a, b) => b.updatedAt - a.updatedAt);
   S.samplerPresets = (await store.getPref(S.ns, "samplerPresets", {})) || {};
+  S.bnet = { enabled: false, key: "", model: "beaverlite", custom: "", ...((await store.getPref(S.ns, "bnet", {})) || {}) };
   const activeId = await store.getPref(S.ns, "activeChat", null);
   S.chat = S.chats.find((c) => c.id === activeId) || S.chats[0] || null;
 }
@@ -481,8 +489,8 @@ function msgHtml(m, isLastAssistant) {
     ? `<details class="thought"><summary>💭 Thinking</summary><div class="md">${P.md(m.reasoning)}</div></details>`
     : "";
   const usage = m.usage
-    ? `<span class="dim small">${m.usage.completion_tokens || 0} tok${m.usage.completion_tokens_per_sec ? " · " + Number(m.usage.completion_tokens_per_sec).toFixed(1) + " t/s" : ""}</span>`
-    : "";
+    ? `<span class="dim small">${m.usage.completion_tokens || 0} tok${m.usage.completion_tokens_per_sec ? " · " + Number(m.usage.completion_tokens_per_sec).toFixed(1) + " t/s" : ""}${m.bnetModel ? " · via " + h(m.bnetModel) : ""}</span>`
+    : m.bnetModel ? `<span class="dim small">via ${h(m.bnetModel)}</span>` : "";
   const actions =
     m.role === "assistant"
       ? `<div class="msg-actions">
@@ -559,7 +567,7 @@ function updateStreamingNode(m) {
   const box = $("messages");
   const node = box.querySelector(`.msg[data-id="${m.id}"] .msg-body`);
   if (!node) { renderMessages(); return; }
-  node.innerHTML = renderAssistantHtml(m.content || "") || '<span class="dim">…</span>';
+  node.innerHTML = renderAssistantHtml(m.content || "") || `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
   if (m.reasoning) {
     let thought = box.querySelector(`.msg[data-id="${m.id}"] .thought`);
     if (!thought) {
@@ -725,18 +733,41 @@ async function generate() {
     const now = performance.now();
     if (now - lastPaint > 90) { lastPaint = now; updateStreamingNode(asst); }
   };
+  // Text-only external endpoint: any image in the prompt routes this reply
+  // to the local fork instead (vision stays a fork feature).
+  const hasImages = body.messages.some((m) => Array.isArray(m.content));
+  const viaBnet = bnetActive() && !hasImages;
+  if (bnetActive() && hasImages) toast("Images in context — this reply uses the local server (BeaverNet is text-only).");
+  const cb = {
+    onContent: (t) => {
+      asst.queue = null;
+      asst.content += t;
+      if (P.extractEmotions(asst.content, chat, names)) renderCastEmotions();
+      paint();
+    },
+    onReasoning: (t) => { asst.queue = null; asst.reasoning += t; paint(); },
+    onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
+    onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
+    onQueue: (info) => {
+      if (asst.content || asst.reasoning) return;
+      asst.queue = info.type === "queue" ? `Waiting in BeaverNet queue — position ${info.position}…`
+        : info.type === "processing" ? "BeaverNet is processing the prompt…" : null;
+      paint();
+    },
+  };
   let errored = false;
   try {
-    await api.chatStream(body, {
-      onContent: (t) => {
-        asst.content += t;
-        if (P.extractEmotions(asst.content, chat, names)) renderCastEmotions();
-        paint();
-      },
-      onReasoning: (t) => { asst.reasoning += t; paint(); },
-      onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
-      onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
-    }, S.abort.signal);
+    let res;
+    if (viaBnet) {
+      res = await api.bnetChatStream(api.bnetBody(body, bnetModel()), S.bnet.key, cb, S.abort.signal, S.bnetPrefer);
+      if (res && res.model) {
+        asst.bnetModel = res.model;
+        const asked = bnetModel();
+        if (asked === "beaverlite" || asked.startsWith("@")) S.bnetPrefer = res.model;
+      }
+    } else {
+      res = await api.chatStream(body, cb, S.abort.signal);
+    }
     if (asst.usage && asst.usage.prompt_tokens) {
       let charsTotal = 0;
       for (const m of body.messages) {
@@ -753,7 +784,7 @@ async function generate() {
       toast("Generation stopped.");
     } else {
       chat.messages.pop();
-      toast(api.featureNotice(e), "bad", 7000);
+      toast((viaBnet ? "BeaverNet: " : "") + api.featureNotice(e), "bad", 7000);
     }
   }
   S.streaming = false;
@@ -865,7 +896,10 @@ async function compactChat() {
   ];
   toast("Compacting…");
   try {
-    const resp = await api.chatOnce({ messages: msgs, max_tokens: 800, temperature: 0.3 });
+    const summaryReq = { messages: msgs, max_tokens: 800, temperature: 0.3 };
+    const resp = bnetActive()
+      ? await api.bnetChatOnce(api.bnetBody(summaryReq, bnetModel()), S.bnet.key)
+      : await api.chatOnce(summaryReq);
     const summary = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
     if (!summary || !summary.trim()) throw new Error("Empty summary returned.");
     const kept = chat.messages.slice(cut);
@@ -882,7 +916,7 @@ async function compactChat() {
     updateCtxMeter();
     toast("Chat compacted. The next message re-prefills once.", "ok");
   } catch (e) {
-    toast("Compaction failed: " + api.featureNotice(e), "bad", 7000);
+    toast("Compaction failed: " + (bnetActive() ? "BeaverNet: " : "") + api.featureNotice(e), "bad", 7000);
   }
 }
 
@@ -1108,7 +1142,7 @@ function logprobInspector(m) {
 
 const PANEL_TABS = [
   ["scene", "Scene"], ["cast", "Cast"], ["samplers", "Samplers"], ["rules", "Rules"],
-  ["lore", "Lore"], ["images", "Images"], ["voice", "Voice"], ["advanced", "Advanced"],
+  ["lore", "Lore"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
 function renderPanel() {
@@ -1124,7 +1158,7 @@ function renderPanel() {
     body.innerHTML = `<div class="empty">Open or create a chat to configure it.</div>`;
     return;
   }
-  const renderers = { scene: panelScene, cast: panelCast, samplers: panelSamplers, rules: panelRules, lore: panelLore, images: panelImages, voice: panelVoice, advanced: panelAdvanced };
+  const renderers = { scene: panelScene, cast: panelCast, samplers: panelSamplers, rules: panelRules, lore: panelLore, images: panelImages, voice: panelVoice, provider: panelProvider, advanced: panelAdvanced };
   body.innerHTML = renderers[S.panelTab]();
   bindPanel(body);
 }
@@ -1333,6 +1367,65 @@ function panelVoice() {
     <p class="dim small">Each character speaks with their own voice; narration uses the narrator voice. Long text is chunked at sentence boundaries.</p>`;
 }
 
+function panelProvider() {
+  const b = S.bnet || {};
+  const seen = new Set();
+  const opts = [];
+  for (const m of S.bnetModels || []) {
+    if (!m || !m.id || seen.has(m.id) || m.is_alias) continue;
+    seen.add(m.id);
+    opts.push(m);
+  }
+  opts.sort((a, z) =>
+    (a.is_pool ? 0 : 1) - (z.is_pool ? 0 : 1) ||
+    (a.unstable ? 1 : 0) - (z.unstable ? 1 : 0) ||
+    String(a.id).localeCompare(String(z.id))
+  );
+  const modelOpts = opts.map((m) => {
+    const lim = m.limits || {};
+    const info = [lim.context_length ? `ctx ${lim.context_length}` : "", lim.max_tokens ? `max ${lim.max_tokens}` : "", m.unstable ? "unstable" : ""].filter(Boolean).join(" · ");
+    return `<option value="${h(m.id)}" ${b.model === m.id ? "selected" : ""}>${h(m.id)}${m.is_pool ? " (my pool)" : ""}${info ? " — " + h(info) : ""}</option>`;
+  }).join("");
+  return `
+    <h4>BeaverNet — optional chat endpoint</h4>
+    <p class="dim small">Route chat replies through <strong>net.beaverai.org</strong> (OpenAI-compatible community providers). <strong>Text only</strong>: chat text goes straight from this browser to BeaverNet — this server never sees it. Embeddings, rerank, TTS and image generation always stay on this server. Your key is stored only in this browser.</p>
+    <label class="check"><input type="checkbox" id="bn-enable" ${b.enabled ? "checked" : ""}> Use BeaverNet for chat replies</label>
+    <label>API key (bn-…)</label>
+    <input id="bn-key" type="password" value="${h(b.key || "")}" placeholder="bn-… — empty = keyless (512-token cap)">
+    <div class="row"><button class="secondary small" id="bn-check">Check key</button><span class="dim small" id="bn-key-status"></span></div>
+    <label>Model / provider</label>
+    <select id="bn-model"><option value="beaverlite" ${!b.model || b.model === "beaverlite" ? "selected" : ""}>Automatic (beaverlite)</option>${modelOpts}</select>
+    <div class="row"><button class="secondary small" id="bn-refresh">Refresh models</button><span class="dim small" id="bn-status">${h(S.bnetStatus || "")}</span></div>
+    <label>Custom model or pool (optional)</label>
+    <input id="bn-custom" value="${h(b.custom || "")}" placeholder="provider/model or @pool — overrides the dropdown">
+    <p class="dim small">Changes apply to the next message. Replies with images in context use the local server. Get a key at net.beaverai.org/account.</p>`;
+}
+
+async function refreshBnetModels() {
+  if (S.bnetLoading) return;
+  S.bnetLoading = true;
+  S.bnetStatus = "Loading models…";
+  if (S.panelTab === "provider") renderPanel();
+  try {
+    const list = await api.bnetModels(S.bnet.key);
+    S.bnetModels = list;
+    S.bnetLoaded = true;
+    const ids = new Set(list.map((m) => m && m.id));
+    if (S.bnet.model && S.bnet.model !== "beaverlite" && !ids.has(S.bnet.model)) {
+      S.bnet.model = "beaverlite";
+      S.bnetPrefer = "";
+      await saveBnet();
+      S.bnetStatus = `${list.length} models — saved model unavailable, using Automatic`;
+    } else {
+      S.bnetStatus = `${list.length} models loaded`;
+    }
+  } catch (e) {
+    S.bnetStatus = "Model list failed: " + api.featureNotice(e);
+  }
+  S.bnetLoading = false;
+  if (S.panelTab === "provider") renderPanel();
+}
+
 function panelAdvanced() {
   const s = S.chat.settings;
   const { used, budget } = ctxStats();
@@ -1433,6 +1526,32 @@ function bindPanel(body) {
   );
   // Buttons
   const on = (id, fn) => { const el = body.querySelector("#" + id); if (el) el.addEventListener("click", fn); };
+  // BeaverNet provider (global per-user prefs, browser-only)
+  const bnEnable = body.querySelector("#bn-enable");
+  if (bnEnable) {
+    const keyInp = body.querySelector("#bn-key");
+    const modelSel = body.querySelector("#bn-model");
+    const customInp = body.querySelector("#bn-custom");
+    bnEnable.addEventListener("change", async () => { S.bnet.enabled = bnEnable.checked; S.bnetPrefer = ""; await saveBnet(); });
+    keyInp.addEventListener("change", async () => { S.bnet.key = keyInp.value.trim(); await saveBnet(); });
+    modelSel.addEventListener("change", async () => { S.bnet.model = modelSel.value; S.bnetPrefer = ""; await saveBnet(); });
+    customInp.addEventListener("change", async () => { S.bnet.custom = customInp.value.trim(); S.bnetPrefer = ""; await saveBnet(); });
+    on("bn-check", async () => {
+      const st = body.querySelector("#bn-key-status");
+      S.bnet.key = keyInp.value.trim();
+      await saveBnet();
+      if (!S.bnet.key) { st.textContent = "No key — keyless mode (512-token cap)."; return; }
+      st.textContent = "Checking…";
+      try {
+        const me = await api.bnetMe(S.bnet.key);
+        st.textContent = "✓ Key valid" + (me && me.name ? " — " + me.name : "");
+      } catch (e) {
+        st.textContent = e.status === 401 ? "Invalid key." : api.featureNotice(e);
+      }
+    });
+    on("bn-refresh", () => refreshBnetModels());
+    if (!S.bnetLoaded && !S.bnetLoading) refreshBnetModels();
+  }
   on("narration-reset", async () => { S.chat.narrationPrompt = ""; await saveChat(); renderPanel(); });
   on("compact-now", compactChat);
   on("cast-add", async () => {

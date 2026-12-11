@@ -60,19 +60,17 @@ export async function getLimits() {
 
 // ---------------------------------------------------------------- chat SSE
 
-export async function chatStream(body, cb, signal) {
-  const resp = await fetch("/v1/chat/completions", {
-    method: "POST",
-    headers: headers(),
-    body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
-    signal,
-  });
-  if (!resp.ok) throw await parseError(resp);
+// Shared SSE reader for OpenAI-style chat streams (fork + BeaverNet).
+// Tolerates usage-only chunks (empty choices), SSE comment lines (BeaverNet
+// queue/processing info), mid-stream error events, and both reasoning_content
+// and reasoning delta fields.
+async function readChatSse(resp, cb, onComment) {
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
   let usage = null;
   let finishReason = null;
+  let model = null;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -81,6 +79,15 @@ export async function chatStream(body, cb, signal) {
     while ((idx = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 1);
+      if (line.startsWith(":")) {
+        if (onComment) {
+          try {
+            const info = JSON.parse(line.slice(1).trim());
+            if (info && info.type) onComment(info);
+          } catch { /* not a JSON info line */ }
+        }
+        continue;
+      }
       if (!line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
       if (payload === "[DONE]") continue;
@@ -90,12 +97,17 @@ export async function chatStream(body, cb, signal) {
       } catch {
         continue;
       }
+      if (chunk.error) {
+        throw new ApiError(chunk.error.code || 502, chunk.error.message || "Stream error", chunk.error.retry_after || 0);
+      }
+      if (chunk.model) model = chunk.model;
       if (chunk.usage) usage = chunk.usage;
       const choice = chunk.choices && chunk.choices[0];
       if (!choice) continue;
       if (choice.finish_reason) finishReason = choice.finish_reason;
       const d = choice.delta || {};
-      if (d.reasoning_content) cb.onReasoning && cb.onReasoning(d.reasoning_content);
+      const reasoning = d.reasoning_content || d.reasoning;
+      if (reasoning) cb.onReasoning && cb.onReasoning(reasoning);
       if (d.content) cb.onContent && cb.onContent(d.content);
       if (choice.logprobs && choice.logprobs.content && cb.onLogprobs) {
         cb.onLogprobs(choice.logprobs.content);
@@ -103,7 +115,18 @@ export async function chatStream(body, cb, signal) {
     }
   }
   cb.onDone && cb.onDone({ usage, finishReason });
-  return { usage, finishReason };
+  return { usage, finishReason, model };
+}
+
+export async function chatStream(body, cb, signal) {
+  const resp = await fetch("/v1/chat/completions", {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
+    signal,
+  });
+  if (!resp.ok) throw await parseError(resp);
+  return readChatSse(resp, cb);
 }
 
 export async function chatOnce(body, signal) {
@@ -112,6 +135,71 @@ export async function chatOnce(body, signal) {
     body: JSON.stringify({ ...body, stream: false }),
     signal,
   });
+  return resp.json();
+}
+
+// ---------------------------------------------------------------- BeaverNet
+// Optional external chat endpoint (TEXT ONLY). The user's bn- key lives in
+// the browser and is sent ONLY to net.beaverai.org — never to this server.
+// All other features (embeddings, rerank, TTS, images) always use this server.
+
+export const BNET_BASE = "https://net.beaverai.org/v1";
+
+// Fork-specific fields that must not leak to the external endpoint.
+const BNET_DROP = new Set([
+  "ban_regex", "response_prefix", "reasoning_budget_tokens",
+  "min_tokens", "logprobs", "top_logprobs",
+]);
+
+export function bnetBody(body, model) {
+  const out = { model };
+  for (const [k, v] of Object.entries(body)) {
+    if (!BNET_DROP.has(k)) out[k] = v;
+  }
+  return out;
+}
+
+function bnetHeaders(key, extra = {}) {
+  const h = { "Content-Type": "application/json", ...extra };
+  if (key) h["Authorization"] = "Bearer " + key;
+  return h;
+}
+
+export async function bnetMe(key) {
+  const resp = await fetch(BNET_BASE + "/users/me", { headers: bnetHeaders(key) });
+  if (!resp.ok) throw await parseError(resp);
+  return resp.json();
+}
+
+export async function bnetModels(key) {
+  // Public; sending the key (when present) also lists the user's own pools.
+  const resp = await fetch(BNET_BASE + "/models", { headers: key ? bnetHeaders(key) : {} });
+  if (!resp.ok) throw await parseError(resp);
+  const data = await resp.json();
+  return data.data || [];
+}
+
+export async function bnetChatStream(body, key, cb, signal, prefer) {
+  const extra = { "X-BeaverNet-Stream-Info": "on" };
+  if (prefer) extra["X-BeaverNet-Prefer"] = prefer;
+  const resp = await fetch(BNET_BASE + "/chat/completions", {
+    method: "POST",
+    headers: bnetHeaders(key, extra),
+    body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
+    signal,
+  });
+  if (!resp.ok) throw await parseError(resp);
+  return readChatSse(resp, cb, cb.onQueue);
+}
+
+export async function bnetChatOnce(body, key, signal) {
+  const resp = await fetch(BNET_BASE + "/chat/completions", {
+    method: "POST",
+    headers: bnetHeaders(key),
+    body: JSON.stringify({ ...body, stream: false }),
+    signal,
+  });
+  if (!resp.ok) throw await parseError(resp);
   return resp.json();
 }
 

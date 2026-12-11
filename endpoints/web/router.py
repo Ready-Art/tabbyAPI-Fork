@@ -58,10 +58,13 @@ def _web_enabled():
         raise HTTPException(404, "The web page is disabled on this server.")
 
 
-def _page(filename: str):
-    return FileResponse(
-        _STATIC_DIR / filename, media_type="text/html", headers=_SECURITY_HEADERS
-    )
+def _page(filename: str, extra_connect_src: str = ""):
+    headers = dict(_SECURITY_HEADERS)
+    if extra_connect_src:
+        headers["Content-Security-Policy"] = _CSP.replace(
+            "connect-src 'self'", f"connect-src 'self' {extra_connect_src}"
+        )
+    return FileResponse(_STATIC_DIR / filename, media_type="text/html", headers=headers)
 
 
 # ---------------------------------------------------------------- pages
@@ -82,7 +85,9 @@ async def admin_page():
 @router.get("/chat", include_in_schema=False)
 async def chat_page():
     _web_enabled()
-    return _page("chat.html")
+    # BeaverNet is an optional external chat endpoint the browser calls
+    # directly (text only); allow just that origin, and only on /chat.
+    return _page("chat.html", extra_connect_src="https://net.beaverai.org")
 
 
 # ---------------------------------------------------------------- public info
