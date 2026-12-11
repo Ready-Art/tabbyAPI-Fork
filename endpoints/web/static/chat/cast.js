@@ -382,8 +382,12 @@ function negatedBefore(sentence, verbStart) {
 // - narration verb → the candidate name NEAREST before the verb (objects of
 //   perception verbs, "Cole watched Ines leave", credit the object);
 // - phrase inside dialogue → the speaker the quote is attributed to;
-// - pronoun → only when exactly one character is mid-transition and the
-//   sentence names no candidate at all.
+// - pronoun in a name-less sentence → resolved by the preceding narration
+//   subject ("Ines grabbed her coat. She headed for the door."), so a narrated
+//   transition still lands when SEVERAL beats are pending (soleCandidate false).
+//   A singular pronoun resolves to the last named subject; "they" resolves to a
+//   plural subject only when this name was one of the named subjects. Without a
+//   tracked subject, falls back to the sole mid-transition candidate.
 export function findTransitionEvidence(text, name, kind, soleCandidate, allNames) {
   const re = kind === "exit" ? DEPARTURE_RE : ARRIVAL_RE;
   const everyone = allNames && allNames.length ? allNames : [name];
@@ -391,6 +395,13 @@ export function findTransitionEvidence(text, name, kind, soleCandidate, allNames
   const saidBeforeRe = new RegExp("\\b" + esc + "\\b(?:\\s+\\w+){0,4}\\s+(?:" + SPEECH_VERBS + ")\\b[,:]?\\s*$", "i");
   const saidAfterRe = new RegExp("^[,:]?\\s*(?:" + esc + "\\s+(?:" + SPEECH_VERBS + ")\\b|(?:" + SPEECH_VERBS + ")\\s+" + esc + "\\b)", "i");
   const pronounSaidRe = new RegExp("^[,:]?\\s*(?:he|she|they)\\s+(?:" + SPEECH_VERBS + ")\\b", "i");
+  // Discourse subject carried across sentences (narration only, quotes blanked).
+  let subj = null, subjPlural = false;
+  const resolvesPronoun = (pronoun) => {
+    if (soleCandidate) return true;
+    if (pronoun === "they") return subjPlural;
+    return subj === name;
+  };
   for (const sent of sentences(text)) {
     const spans = quoteSpans(sent);
     const anyName = everyone.some((n) => namePositions(sent, n).length > 0);
@@ -403,7 +414,8 @@ export function findTransitionEvidence(text, name, kind, soleCandidate, allNames
         const before = sent.slice(0, inQuote.start);
         const after = sent.slice(inQuote.end);
         if (saidBeforeRe.test(before) || saidAfterRe.test(after)) return true;
-        if (soleCandidate && !anyName && pronounSaidRe.test(after)) return true;
+        const pm = after.match(/^\s*[,:]?\s*(he|she|they)\s+(?:said|says|asked|asks|replied|replies|whispered|whispers|muttered|mutters|answered|answers|added|adds|called|calls)\b/i);
+        if (!anyName && pm && resolvesPronoun(pm[1].toLowerCase())) return true;
         continue;
       }
       // nearest candidate-name occurrence strictly before the verb
@@ -417,7 +429,23 @@ export function findTransitionEvidence(text, name, kind, soleCandidate, allNames
         if (best === name) return true;
         continue; // the verb belongs to another character
       }
-      if (!anyName && soleCandidate && PRONOUN_RE.test(sent)) return true;
+      if (!anyName && PRONOUN_RE.test(sent)) {
+        const pm = sent.match(/\b(he|she|they)\b/i);
+        if (pm && resolvesPronoun(pm[1].toLowerCase())) return true;
+      }
+    }
+    // Update the discourse subject from this sentence's narration (a name-less
+    // pronoun sentence leaves the previous subject in force).
+    const narr = blankQuotes(sent);
+    const named = [];
+    for (const n of everyone) {
+      const ps = namePositions(narr, n);
+      if (ps.length) named.push({ n, start: ps[ps.length - 1].start });
+    }
+    if (named.length) {
+      named.sort((a, b) => a.start - b.start);
+      subj = named[named.length - 1].n;
+      subjPlural = named.length >= 2 && named.some((x) => x.n === name);
     }
   }
   return false;

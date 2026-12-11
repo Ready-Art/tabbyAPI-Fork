@@ -328,5 +328,39 @@ function reply(chat, names, text) {
   ok(note.includes("cannot speak, act"), "fix note directive");
 }
 
+// ---------------------------------------------------------------- pronoun subject resolution
+// Regression: a narrated exit/arrival using a pronoun in a name-less sentence
+// must land even when SEVERAL beats are pending (soleCandidate false). Before
+// the fix the pronoun fallback was gated on soleCandidate, so "Cole stood. He
+// walked out." failed to land with two exits pending -> deferred -> cancelled
+// (character stuck exiting, then flipped back to present).
+{
+  const ev = (text, name, sole) => C.findTransitionEvidence(text, name, "exit", sole, NAMES);
+  ok(ev("Cole stood. He walked out into the night.", "Cole", false), "multi: cross-sentence pronoun subject lands");
+  ok(ev("Ines grabbed her coat. She headed for the door.", "Ines", false), "multi: prior-sentence subject resolves pronoun");
+  ok(ev("Ines finished her drink. 'I should go,' she said.", "Ines", false), "multi: dialogue pronoun attributed to prior subject");
+  ok(ev("Cole and Ines stood. They walked out.", "Cole", false), "multi: plural they credits a named subject");
+  ok(ev("Cole and Ines stood. They walked out.", "Ines", false), "multi: plural they credits both named subjects");
+  ok(!ev("Melody and Cole stood. They walked out.", "Ines", false), "multi: they does not credit an unnamed character");
+  ok(!ev("Melody stood. She walked out.", "Cole", false), "multi: singular pronoun does not credit a different subject");
+  ok(!ev("Ines waited by the door. She did not leave.", "Ines", false), "multi: negated pronoun exit still blocked");
+  ok(ev("Cole stood. He walked out.", "Cole", true), "sole: cross-sentence pronoun still lands");
+}
+{
+  // Multi-turn: two contextual exits pending, pronoun narration -> both exit
+  // cleanly (no stuck-exiting / exit_cancelled flip back to present).
+  const chat = mkChat({ maxDeferrals: 1 });
+  C.initCast(chat, NAMES, chat.settings.sceneCast);
+  chat.cast.states = { Melody: "present", Cole: "present", Ines: "present" };
+  C.scheduleBeat(chat, "Cole", "exit", 1, "his shift ends");
+  C.scheduleBeat(chat, "Ines", "exit", 1, "she has somewhere to be");
+  const r1 = reply(chat, NAMES, "Cole stood. He walked out into the night. Ines grabbed her coat. She headed for the door.");
+  ok(r1.events.some((e) => e.name === "Cole" && e.event === "exited"), "two pending exits: Cole lands via pronoun");
+  ok(r1.events.some((e) => e.name === "Ines" && e.event === "exited"), "two pending exits: Ines lands via pronoun");
+  eq(chat.cast.states.Cole, "exited", "Cole exited (not stuck/cancelled)");
+  eq(chat.cast.states.Ines, "exited", "Ines exited (not stuck/cancelled)");
+  ok(!r1.events.some((e) => e.event === "exit_cancelled"), "no exit_cancelled on a narrated exit");
+}
+
 console.log(`\nScene Cast: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
