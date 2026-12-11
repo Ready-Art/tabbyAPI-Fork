@@ -8,6 +8,7 @@
 
 import { get, put } from "./store.js";
 import * as api from "./api.js";
+import { breakthroughActive } from "./persona.js";
 
 export const DEFAULT_NARRATION = `<entry title="constraints">
 - **Role:** Narrator and NPC Controller.
@@ -50,8 +51,13 @@ function characterBlock(c, persona, chars) {
   const m = (t) => macros(t, { persona, characters: chars });
   const parts = [`### ${c.name}`];
   if (c.description) parts.push(m(c.description));
-  if (c.personality) parts.push(`Personality: ${m(c.personality)}`);
-  if (c.innerPersonality)
+  // Persona breakthrough: the inner persona is WITHHELD from the static profile
+  // and re-injected at depth0 from the breakthrough turn (persona.js). The
+  // outward personality stays, labelled so the model keeps the mask on early
+  // turns. Without breakthrough the inner persona stays in the profile as before.
+  const bt = breakthroughActive(c);
+  if (c.personality) parts.push(`${bt ? "Personality (outward behavior)" : "Personality"}: ${m(c.personality)}`);
+  if (c.innerPersonality && !bt)
     parts.push(`Inner personality (hidden motives, may contradict outward behavior): ${m(c.innerPersonality)}`);
   if (c.appearance) parts.push(`Appearance: ${m(c.appearance)}`);
   if (c.scenario) parts.push(`Scenario: ${m(c.scenario)}`);

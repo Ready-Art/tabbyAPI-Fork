@@ -261,6 +261,7 @@ export function characterToCardV2(c) {
       extensions: {
         rpchat: {
           innerPersonality: c.innerPersonality || "",
+          personaBreakthrough: !!c.personaBreakthrough,
           appearance: c.appearance || "",
           voice: c.voice || "",
           voiceInstruct: c.voiceInstruct || "",
@@ -281,6 +282,7 @@ export function cardToCharacter(card, ns) {
     description: String(d.description || "").slice(0, 20000),
     personality: String(d.personality || "").slice(0, 10000),
     innerPersonality: String(ext.innerPersonality || "").slice(0, 10000),
+    personaBreakthrough: !!ext.personaBreakthrough,
     appearance: String(ext.appearance || "").slice(0, 10000),
     scenario: String(d.scenario || "").slice(0, 10000),
     firstMessage: String(d.first_mes || "").slice(0, 20000),

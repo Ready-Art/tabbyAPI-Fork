@@ -6,6 +6,7 @@ import * as api from "./api.js";
 import * as P from "./prompt.js";
 import * as M from "./media.js";
 import * as C from "./cast.js";
+import * as PB from "./persona.js";
 
 const $ = (id) => document.getElementById(id);
 const h = P.esc;
@@ -635,11 +636,14 @@ async function applyBackground() {
 function ctxStats() {
   if (!S.chat) return { used: 0, budget: 1 };
   let used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks());
+  const slot = C.assistantReplyCount(S.chat) + 1;
   if (castActive(S.chat) && S.chat.cast) {
     // Ephemeral request-time cast note (pure peek — no state mutation).
-    const note = C.castNote(S.chat, cast().map((c) => c.name), C.assistantReplyCount(S.chat) + 1);
+    const note = C.castNote(S.chat, cast().map((c) => c.name), slot);
     used += P.estimateTokens(note, S.chat.calib);
   }
+  // Ephemeral persona breakthrough block (depth0, pure).
+  used += P.estimateTokens(PB.breakthroughBlock(S.chat, cast(), slot), S.chat.calib);
   const budget = P.contextBudget(S.info, S.chat, activeContextLen());
   return { used, budget };
 }
@@ -663,16 +667,20 @@ function updateCtxMeter() {
 
 // ---------------------------------------------------------------- generation
 
-// castNote/castFix are EPHEMERAL request-time text (Scene Cast), ALWAYS
-// depth0: appended to the final user message, never persisted into history
-// and never in the system prompt. The raw history stays a valid cached
-// prefix — only the note's own tail tokens are ever recomputed.
+// castNote/castFix (Scene Cast) and the persona breakthrough block are
+// EPHEMERAL request-time text, ALWAYS depth0: appended to the final user
+// message, never persisted into history and never in the system prompt. The
+// raw history stays a valid cached prefix — only the note's own tail tokens
+// are ever recomputed.
 function buildRequest(chat, chars, pers, books, castNote = "", castFix = "") {
   const s = chat.settings;
   const body = {
     messages: P.buildMessages(chat, chars, pers, books),
   };
-  const extra = [castNote, castFix].filter(Boolean).join("\n\n");
+  const slot = C.assistantReplyCount(chat) + 1;
+  const personaNote = PB.breakthroughBlock(
+    chat, chars, slot, (t) => P.macros(t, { persona: pers, characters: chars }));
+  const extra = [personaNote, castNote, castFix].filter(Boolean).join("\n\n");
   if (extra) {
     const last = body.messages[body.messages.length - 1];
     if (last && last.role === "user" && typeof last.content === "string") {
@@ -1310,7 +1318,22 @@ function panelCast() {
     <label class="check"><input type="checkbox" data-set="emotions" ${S.chat.settings.emotions ? "checked" : ""}> Dynamic emotion tags</label>
     <p class="dim small">Characters express emotions as **Name** [emotion]: "dialogue" — parsed live into badges and sprites. Inner-personality fields let characters mask their true feelings.</p>
     <div id="cast-emotions"></div>
+    ${panelPersonaBreakthrough()}
     ${panelSceneCast(sc, castOn)}`;
+}
+
+function panelPersonaBreakthrough() {
+  const btChars = cast().filter((c) => PB.breakthroughActive(c));
+  const turn = S.chat.settings.personaBreakthroughTurn ?? 2;
+  return `
+    <h4>Inner persona breakthrough</h4>
+    <p class="dim small">A character's outward personality stays in the profile; their hidden inner persona is withheld until the scene "breaks through", then surfaces at depth0 (cache-safe). Enable per character in the character editor (✎).</p>
+    <div class="grid2">
+      <div><label>Breakthrough reply (1 = first)</label><input type="number" data-set="personaBreakthroughTurn" data-num="1" min="1" max="200" value="${turn}"></div>
+    </div>
+    ${btChars.length
+      ? `<p class="dim small">Surfacing from reply ${turn}: ${btChars.map((c) => h(c.name)).join(", ")}.</p>`
+      : `<p class="dim small">No character has persona breakthrough enabled.</p>`}`;
 }
 
 function panelSceneCast(sc, castOn) {
@@ -1865,6 +1888,7 @@ async function fillCastSprites() {
 function characterEditor(existing) {
   const c = existing || {
     id: store.uid(), ns: S.ns, name: "", description: "", personality: "", innerPersonality: "",
+    personaBreakthrough: false,
     appearance: "", scenario: "", firstMessage: "", exampleDialogue: "", voice: "", color: "",
     tags: [], avatar: null, lorebookId: null, createdAt: Date.now(),
   };
@@ -1886,6 +1910,7 @@ function characterEditor(existing) {
         <label>Description</label><textarea id="ce-desc" rows="4">${h(c.description)}</textarea>
         <label>Personality</label><textarea id="ce-pers" rows="3">${h(c.personality)}</textarea>
         <label>Inner personality (hidden motives)</label><textarea id="ce-inner" rows="2">${h(c.innerPersonality)}</textarea>
+        <label class="check"><input type="checkbox" id="ce-breakthrough" ${c.personaBreakthrough ? "checked" : ""}> Persona breakthrough — withhold the inner persona from the profile and let it surface from the breakthrough turn (Cast tab)</label>
         <label>Appearance (for image generation)</label><textarea id="ce-appear" rows="2">${h(c.appearance)}</textarea>
         <label>Scenario</label><textarea id="ce-scen" rows="2">${h(c.scenario)}</textarea>
         <label>First message</label><textarea id="ce-first" rows="3">${h(c.firstMessage)}</textarea>
@@ -1916,6 +1941,7 @@ function characterEditor(existing) {
       description: root.querySelector("#ce-desc").value,
       personality: root.querySelector("#ce-pers").value,
       innerPersonality: root.querySelector("#ce-inner").value,
+      personaBreakthrough: root.querySelector("#ce-breakthrough").checked,
       appearance: root.querySelector("#ce-appear").value,
       scenario: root.querySelector("#ce-scen").value,
       firstMessage: root.querySelector("#ce-first").value,

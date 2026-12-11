@@ -286,6 +286,7 @@ export function defaultChatSettings() {
     imgAutoScene: false,
     imgAutoSceneEvery: 10,
     sceneCast: null, // null = defaults (OFF); cast.js defaultSceneCast()
+    personaBreakthroughTurn: 2, // assistant reply the inner persona surfaces from (persona.js)
   };
 }
 
