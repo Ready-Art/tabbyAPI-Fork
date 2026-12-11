@@ -285,6 +285,7 @@ export function defaultChatSettings() {
     imgSteps: 8,
     imgAutoScene: false,
     imgAutoSceneEvery: 10,
+    sceneCast: null, // null = defaults (OFF); cast.js defaultSceneCast()
   };
 }
 
@@ -307,6 +308,7 @@ export function newChatRecord(ns, fields) {
     messages: [],
     activated: [],
     emotions: {},
+    cast: null, // Scene Cast runtime state (plan/states/events), cast.js
     backgroundAsset: null,
     calib: 0,
     lastCompactTs: 0,

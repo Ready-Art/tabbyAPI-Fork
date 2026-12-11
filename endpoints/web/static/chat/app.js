@@ -5,6 +5,7 @@ import * as store from "./store.js";
 import * as api from "./api.js";
 import * as P from "./prompt.js";
 import * as M from "./media.js";
+import * as C from "./cast.js";
 
 const $ = (id) => document.getElementById(id);
 const h = P.esc;
@@ -158,6 +159,12 @@ function chatBooks() {
 function castByName(name) {
   const n = (name || "").toLowerCase();
   return cast().find((c) => c.name.toLowerCase() === n) || null;
+}
+function sceneCastSettings(chat) {
+  return { ...C.defaultSceneCast(), ...((chat && chat.settings.sceneCast) || {}) };
+}
+function castActive(chat) {
+  return sceneCastSettings(chat).enabled && cast().length >= 2;
 }
 
 async function saveChat() {
@@ -512,6 +519,8 @@ function msgHtml(m, isLastAssistant) {
   const usage = m.usage
     ? `<span class="dim small">${m.usage.completion_tokens || 0} tok${m.usage.completion_tokens_per_sec ? " · " + Number(m.usage.completion_tokens_per_sec).toFixed(1) + " t/s" : ""}${m.bnetModel ? " · via " + h(m.bnetModel) : ""}</span>`
     : m.bnetModel ? `<span class="dim small">via ${h(m.bnetModel)}</span>` : "";
+  const castFlag = m.castViolation
+    ? `<span class="cast-violation" title="${h(m.castViolation)}">⚠ cast drift</span>` : "";
   const actions =
     m.role === "assistant"
       ? `<div class="msg-actions">
@@ -527,7 +536,7 @@ function msgHtml(m, isLastAssistant) {
           <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
         </div>`;
   return `<div class="msg ${m.role}" data-id="${m.id}">
-    <div class="msg-head">${m.role === "user" ? avatarHtml(who, 26) : ""}<span class="msg-name">${h(name)}</span>${usage}</div>
+    <div class="msg-head">${m.role === "user" ? avatarHtml(who, 26) : ""}<span class="msg-name">${h(name)}</span>${usage}${castFlag}</div>
     ${thinking}<div class="msg-body">${bodyHtml || '<span class="dim">…</span>'}</div>${actions}
   </div>`;
 }
@@ -625,7 +634,12 @@ async function applyBackground() {
 
 function ctxStats() {
   if (!S.chat) return { used: 0, budget: 1 };
-  const used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks());
+  let used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks());
+  if (castActive(S.chat) && S.chat.cast) {
+    // Ephemeral request-time cast note (pure peek — no state mutation).
+    const note = C.castNote(S.chat, cast().map((c) => c.name), C.assistantReplyCount(S.chat) + 1);
+    used += P.estimateTokens(note, S.chat.calib);
+  }
   const budget = P.contextBudget(S.info, S.chat, activeContextLen());
   return { used, budget };
 }
@@ -649,11 +663,26 @@ function updateCtxMeter() {
 
 // ---------------------------------------------------------------- generation
 
-function buildRequest(chat, chars, pers, books) {
+// castNote/castFix are EPHEMERAL request-time text (Scene Cast), ALWAYS
+// depth0: appended to the final user message, never persisted into history
+// and never in the system prompt. The raw history stays a valid cached
+// prefix — only the note's own tail tokens are ever recomputed.
+function buildRequest(chat, chars, pers, books, castNote = "", castFix = "") {
   const s = chat.settings;
   const body = {
     messages: P.buildMessages(chat, chars, pers, books),
   };
+  const extra = [castNote, castFix].filter(Boolean).join("\n\n");
+  if (extra) {
+    const last = body.messages[body.messages.length - 1];
+    if (last && last.role === "user" && typeof last.content === "string") {
+      last.content += (last.content ? "\n\n" : "") + extra;
+    } else if (last && last.role === "user" && Array.isArray(last.content)) {
+      last.content.push({ type: "text", text: extra });
+    } else {
+      body.messages.push({ role: "user", content: extra });
+    }
+  }
   if (s.maxTokens > 0) body.max_tokens = s.maxTokens;
   for (const [k, v] of Object.entries(s.samplers || {})) {
     if (v !== null && v !== undefined && v !== "") body[k] = v;
@@ -735,94 +764,131 @@ async function send() {
 async function generate() {
   const chat = S.chat;
   const chars = cast(), pers = persona(), books = chatBooks();
-  // Build the request BEFORE pushing the streaming placeholder: an empty
-  // assistant turn in the prompt breaks the append-only prefix contract
-  // (the next request would carry its filled content at the same index).
-  const body = buildRequest(chat, chars, pers, books);
-  const asst = {
-    id: store.uid(), role: "assistant", kind: "normal",
-    content: "", reasoning: "", logprobs: [], ts: Date.now(),
-  };
-  chat.messages.push(asst);
-  S.streaming = true;
-  S.abort = new AbortController();
-  updateSendButton();
-  renderMessages();
   const names = chars.map((c) => c.name);
-  let lastPaint = 0;
-  const paint = () => {
-    const now = performance.now();
-    if (now - lastPaint > 90) { lastPaint = now; updateStreamingNode(asst); }
-  };
-  // Text-only external endpoint: any image in the prompt routes this reply
-  // to the local fork instead (vision stays a fork feature).
-  const hasImages = body.messages.some((m) => Array.isArray(m.content));
-  const viaBnet = bnetActive() && !hasImages;
-  if (bnetActive() && hasImages) toast("Images in context — this reply uses the local server (BeaverNet is text-only).");
-  const cb = {
-    onContent: (t) => {
-      asst.queue = null;
-      asst.content += t;
-      if (P.extractEmotions(asst.content, chat, names)) renderCastEmotions();
-      paint();
-    },
-    onReasoning: (t) => { asst.queue = null; asst.reasoning += t; paint(); },
-    onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
-    onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
-    onQueue: (info) => {
-      if (asst.content || asst.reasoning) return;
-      asst.queue = info.type === "queue" ? `Waiting in BeaverNet queue — position ${info.position}…`
-        : info.type === "processing" ? "BeaverNet is processing the prompt…" : null;
-      paint();
-    },
-  };
+  // Scene Cast: the client owns the schedule; the model only narrates it.
+  // Works with any endpoint (fork or BeaverNet) — all logic is client-side.
+  const sc = sceneCastSettings(chat);
+  const castOn = sc.enabled && names.length >= 2;
+  if (castOn) C.syncCast(chat, names, sc);
+  const slot = C.assistantReplyCount(chat) + 1;
+  const maxRounds = Math.max(0, Math.round(sc.maxRounds ?? 2));
+  let fixNote = "";
+  let asst = null;
   let errored = false;
-  try {
-    let res;
-    if (viaBnet) {
-      res = await api.bnetChatStream(api.bnetBody(body, bnetModel()), S.bnet.key, cb, S.abort.signal, S.bnetPrefer);
-      if (res && res.model) {
-        asst.bnetModel = res.model;
-        const asked = bnetModel();
-        if (asked === "beaverlite" || asked.startsWith("@")) S.bnetPrefer = res.model;
-      }
-    } else {
-      res = await api.chatStream(body, cb, S.abort.signal);
-    }
-    if (asst.usage && asst.usage.prompt_tokens) {
-      let charsTotal = 0;
-      for (const m of body.messages) {
-        if (typeof m.content === "string") charsTotal += m.content.length;
-        else if (Array.isArray(m.content)) {
-          for (const part of m.content) if (part.type === "text") charsTotal += (part.text || "").length;
+  let viaBnet = false;
+
+  for (let attempt = 0; ; attempt++) {
+    // Build the request BEFORE pushing the streaming placeholder: an empty
+    // assistant turn in the prompt breaks the append-only prefix contract
+    // (the next request would carry its filled content at the same index).
+    const note = castOn ? C.castNote(chat, names, slot) : "";
+    if (castOn) C.transitionsForSlot(chat, slot); // issue directives (badge state)
+    const body = buildRequest(chat, chars, pers, books, note, fixNote);
+    asst = {
+      id: store.uid(), role: "assistant", kind: "normal",
+      content: "", reasoning: "", logprobs: [], ts: Date.now(),
+    };
+    chat.messages.push(asst);
+    S.streaming = true;
+    S.abort = new AbortController();
+    updateSendButton();
+    renderMessages();
+    let lastPaint = 0;
+    const paint = () => {
+      const now = performance.now();
+      if (now - lastPaint > 90) { lastPaint = now; updateStreamingNode(asst); }
+    };
+    // Text-only external endpoint: any image in the prompt routes this reply
+    // to the local fork instead (vision stays a fork feature).
+    const hasImages = body.messages.some((m) => Array.isArray(m.content));
+    viaBnet = bnetActive() && !hasImages;
+    if (bnetActive() && hasImages) toast("Images in context — this reply uses the local server (BeaverNet is text-only).");
+    const cb = {
+      onContent: (t) => {
+        asst.queue = null;
+        asst.content += t;
+        if (P.extractEmotions(asst.content, chat, names)) renderCastEmotions();
+        paint();
+      },
+      onReasoning: (t) => { asst.queue = null; asst.reasoning += t; paint(); },
+      onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
+      onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
+      onQueue: (info) => {
+        if (asst.content || asst.reasoning) return;
+        asst.queue = info.type === "queue" ? `Waiting in BeaverNet queue — position ${info.position}…`
+          : info.type === "processing" ? "BeaverNet is processing the prompt…" : null;
+        paint();
+      },
+    };
+    errored = false;
+    try {
+      let res;
+      if (viaBnet) {
+        res = await api.bnetChatStream(api.bnetBody(body, bnetModel()), S.bnet.key, cb, S.abort.signal, S.bnetPrefer);
+        if (res && res.model) {
+          asst.bnetModel = res.model;
+          const asked = bnetModel();
+          if (asked === "beaverlite" || asked.startsWith("@")) S.bnetPrefer = res.model;
         }
+      } else {
+        res = await api.chatStream(body, cb, S.abort.signal);
       }
-      if (charsTotal > 0) chat.calib = asst.usage.prompt_tokens / charsTotal;
+      if (asst.usage && asst.usage.prompt_tokens) {
+        let charsTotal = 0;
+        for (const m of body.messages) {
+          if (typeof m.content === "string") charsTotal += m.content.length;
+          else if (Array.isArray(m.content)) {
+            for (const part of m.content) if (part.type === "text") charsTotal += (part.text || "").length;
+          }
+        }
+        if (charsTotal > 0) chat.calib = asst.usage.prompt_tokens / charsTotal;
+      }
+    } catch (e) {
+      errored = true;
+      if (e.name === "AbortError") {
+        toast("Generation stopped.");
+      } else {
+        chat.messages.pop();
+        toast((viaBnet ? "BeaverNet: " : "") + api.featureNotice(e), "bad", 7000);
+      }
     }
-  } catch (e) {
-    errored = true;
-    if (e.name === "AbortError") {
-      toast("Generation stopped.");
-    } else {
-      chat.messages.pop();
-      toast((viaBnet ? "BeaverNet: " : "") + api.featureNotice(e), "bad", 7000);
+    if (errored) break;
+    if (!asst.content && !asst.reasoning) {
+      asst.content = "(empty reply)";
+      break;
     }
+    if (castOn && asst.content) {
+      const { violations } = C.advanceCast(chat, slot, asst.content, names);
+      if (violations.length && attempt < maxRounds) {
+        // Same-slot rewrite with a fix directive appended (ephemeral).
+        fixNote = C.continuityFixNote(violations);
+        chat.messages.pop();
+        toast(`Scene cast: ${[...new Set(violations.map((v) => v.name))].join(", ")} may not speak or act — rewriting (fix ${attempt + 1}/${maxRounds}).`, "warn", 6000);
+        continue;
+      }
+      if (violations.length) {
+        // Chat adaptation of the generator's drop policy: an interactive
+        // conversation cannot be dropped — keep the reply, flag it visibly.
+        asst.castViolation = violations.map((v) => `${v.name}: ${v.kind}`).join("; ");
+        if (chat.cast) chat.cast.events.push({ slot, name: violations[0].name, event: "continuity_violation" });
+        toast("Cast continuity still violated after fixes — reply kept and flagged.", "bad", 7000);
+      }
+    }
+    break;
   }
+
   S.streaming = false;
   S.abort = null;
   updateSendButton();
-  if (errored && !asst.content && !asst.reasoning) {
+  if (errored && asst && !asst.content && !asst.reasoning) {
     const i = chat.messages.indexOf(asst);
     if (i >= 0) chat.messages.splice(i, 1);
-  }
-  if (!asst.content && !asst.reasoning && !errored) {
-    asst.content = "(empty reply)";
   }
   await saveChat();
   renderMessages();
   renderPanel();
   updateCtxMeter();
-  if (!errored && asst.content && chat.settings.ttsAuto && S.feat.tts) speakMessage(asst);
+  if (!errored && asst && asst.content && chat.settings.ttsAuto && S.feat.tts) speakMessage(asst);
   if (!errored) autoImages();
 }
 
@@ -1211,13 +1277,18 @@ function panelScene() {
 function panelCast() {
   const chars = cast();
   const available = S.characters.filter((c) => !S.chat.characterIds.includes(c.id));
+  const sc = sceneCastSettings(S.chat);
+  const castOn = sc.enabled && chars.length >= 2;
   const rows = chars.map((c) => {
     const emo = S.chat.emotions[c.name];
+    const st = castOn && S.chat.cast ? S.chat.cast.states[c.name] : null;
+    const stateBadge = st ? `<span class="cast-state st-${st}">${st}</span>` : "";
     return `<div class="cast-row" data-id="${c.id}">
       ${avatarHtml(c, 40)}
       <div class="cast-main">
         <div class="cast-name" style="color:${validColor(c.color) || "inherit"}">${h(c.name)}
           <span class="emo-badge" data-name="${h(c.name)}"><span class="emo">${emo ? P.EMOTION_ICON[emo.emotion] || "😐" : "😐"}</span> ${emo ? h(emo.emotion) : "neutral"}</span>
+          ${stateBadge}
         </div>
         <div class="cast-voice dim small">voice: ${h(c.voice || "narrator default")}</div>
       </div>
@@ -1238,7 +1309,46 @@ function panelCast() {
     <button class="secondary small" id="cast-new">Create new character</button>
     <label class="check"><input type="checkbox" data-set="emotions" ${S.chat.settings.emotions ? "checked" : ""}> Dynamic emotion tags</label>
     <p class="dim small">Characters express emotions as **Name** [emotion]: "dialogue" — parsed live into badges and sprites. Inner-personality fields let characters mask their true feelings.</p>
-    <div id="cast-emotions"></div>`;
+    <div id="cast-emotions"></div>
+    ${panelSceneCast(sc, castOn)}`;
+}
+
+function panelSceneCast(sc, castOn) {
+  const c = S.chat.cast;
+  const names = cast().map((x) => x.name);
+  const status = !sc.enabled ? ""
+    : names.length < 2 ? `<p class="dim small">Add at least 2 characters to use Scene Cast.</p>`
+    : c && !c.feasible ? `<p class="cast-warning">Scene cast enabled but inactive: ${h(c.reason || "no join or leave is possible in this scene")}.</p>`
+    : c ? `<div class="kv"><div><span>Schedule</span><span class="mono small">${h(C.scheduleText(S.chat))}</span></div></div>` : "";
+  const events = c && c.events.length
+    ? `<div class="sc-events">${c.events.slice(-12).map((e) => `<span class="sc-event ev-${e.event}">${h(e.name)} ${h(e.event)} <span class="dim">r${e.slot}</span></span>`).join("")}</div>` : "";
+  const opt = (v, cur, label) => `<option value="${v}" ${cur === v ? "selected" : ""}>${label || v}</option>`;
+  return `
+    <h4>Scene Cast — characters join and leave</h4>
+    <label class="check"><input type="checkbox" data-sc="enabled" ${sc.enabled ? "checked" : ""}> Enable Scene Cast</label>
+    <p class="dim small">The client owns the cast schedule; the model only narrates it. Works with any endpoint (local server or BeaverNet). The cast note is appended at depth0 — it never reprocesses history.</p>
+    ${sc.enabled ? `
+    <div class="grid2">
+      <div><label>Shape</label><select data-sc="shape">${opt("minimal", sc.shape)}${opt("churn", sc.shape)}${opt("none", sc.shape)}</select></div>
+      <div><label>Min present</label><input type="number" data-sc="minPresent" data-num="1" min="1" max="12" value="${sc.minPresent}"></div>
+      <div><label>Max churn (churn shape)</label><input type="number" data-sc="maxChurn" data-num="1" min="1" max="10" value="${sc.maxChurn}"></div>
+      <div><label>Max deferrals</label><input type="number" data-sc="maxDeferrals" data-num="1" min="0" max="5" value="${sc.maxDeferrals}"></div>
+      <div><label>Exit detection</label><select data-sc="exitDetection">${opt("evidence", sc.exitDetection)}${opt("name", sc.exitDetection)}${opt("always", sc.exitDetection)}</select></div>
+      <div><label>Fix rounds (continuity)</label><input type="number" data-sc="maxRounds" data-num="1" min="0" max="4" value="${sc.maxRounds}"></div>
+      <div><label>Join reply (0 = auto)</label><input type="number" data-sc="joinSlot" data-num="1" min="0" max="200" value="${sc.joinSlot}"></div>
+      <div><label>Exit reply (0 = auto)</label><input type="number" data-sc="exitSlot" data-num="1" min="0" max="200" value="${sc.exitSlot}"></div>
+      <div><label>Scene length (replies)</label><input type="number" data-sc="horizon" data-num="1" min="4" max="200" value="${sc.horizon}"></div>
+    </div>
+    <label>Exit guidance (one per line; empty = built-in defaults)</label>
+    <textarea data-sc-list="exitGuidance" rows="4" placeholder="has somewhere to be and says so plainly before going">${h((sc.exitGuidance || []).join("\n"))}</textarea>
+    <label>Arrival guidance (one per line; empty = built-in defaults)</label>
+    <textarea data-sc-list="arrivalGuidance" rows="3" placeholder="comes in from the street and does not apologise for it">${h((sc.arrivalGuidance || []).join("\n"))}</textarea>
+    <label class="check"><input type="checkbox" data-sc="allowCutaway" ${sc.allowCutaway ? "checked" : ""}> Allow cut-away openings (usually leave off)</label>
+    ${status}
+    ${castOn && c ? `<h4>Cast events</h4>${events || '<span class="dim small">none yet</span>'}
+    <button class="secondary small" id="sc-reset">Reset cast schedule</button>
+    <p class="dim small">Forgotten exits are cancelled (the character stays); forgotten arrivals are forced present. A blocked character speaking/acting triggers up to ${sc.maxRounds} same-reply fixes, then the reply is kept and flagged. Regenerating does not rewind the schedule — use Reset.</p>` : ""}
+    ` : ""}`;
 }
 
 function renderCastEmotions() {
@@ -1506,6 +1616,52 @@ function bindPanel(body) {
       updateCtxMeter();
     });
   });
+  // Scene Cast
+  const SC_SCHEDULE_KEYS = new Set(["enabled", "shape", "minPresent", "maxChurn", "joinSlot", "exitSlot", "horizon"]);
+  body.querySelectorAll("[data-sc]").forEach((inp) => {
+    const key = inp.dataset.sc;
+    const evt = inp.type === "checkbox" || inp.tagName === "SELECT" ? "change" : "input";
+    inp.addEventListener(evt, async () => {
+      const sc = { ...C.defaultSceneCast(), ...(S.chat.settings.sceneCast || {}) };
+      sc[key] = inp.type === "checkbox" ? inp.checked : inp.dataset.num ? (parseFloat(inp.value) || 0) : inp.value;
+      S.chat.settings.sceneCast = sc;
+      if (SC_SCHEDULE_KEYS.has(key)) {
+        const names = cast().map((c) => c.name);
+        if (!sc.enabled) {
+          // keep runtime state; re-enabling resumes it
+        } else if (!S.chat.cast || !S.chat.cast.events.length) {
+          C.initCast(S.chat, names, sc);
+        } else if (key !== "enabled") {
+          toast("Schedule settings apply after “Reset cast schedule” (the scene is already running).", "info");
+        }
+        await saveChat();
+        renderPanel();
+        return;
+      }
+      saveChatSoon();
+    });
+  });
+  body.querySelectorAll("[data-sc-list]").forEach((ta) => {
+    ta.addEventListener("input", () => {
+      const sc = { ...C.defaultSceneCast(), ...(S.chat.settings.sceneCast || {}) };
+      sc[ta.dataset.scList] = ta.value.split("\n");
+      S.chat.settings.sceneCast = sc;
+      saveChatSoon();
+    });
+  });
+  const scReset = body.querySelector("#sc-reset");
+  if (scReset) scReset.addEventListener("click", async () => {
+    const ok = await confirmDlg(
+      "Reset cast schedule",
+      "<p>Rebuild the Scene Cast plan from the next reply: every current character starts present, events are cleared. The transcript is not changed.</p>",
+      "Reset"
+    );
+    if (!ok) return;
+    C.initCast(S.chat, cast().map((c) => c.name), sceneCastSettings(S.chat));
+    await saveChat();
+    renderPanel();
+    toast("Cast schedule reset.", "ok");
+  });
   // Samplers
   body.querySelectorAll("[data-sampler]").forEach((inp) => {
     const key = inp.dataset.sampler;
@@ -1580,6 +1736,7 @@ function bindPanel(body) {
     const id = body.querySelector("#cast-add-sel").value;
     if (!id) return;
     S.chat.characterIds.push(id);
+    if (castActive(S.chat)) C.syncCast(S.chat, cast().map((c) => c.name), sceneCastSettings(S.chat));
     await saveChat();
     renderAll();
   });
@@ -1590,6 +1747,7 @@ function bindPanel(body) {
   body.querySelectorAll(".cast-remove").forEach((b) => b.addEventListener("click", async () => {
     const id = b.closest(".cast-row").dataset.id;
     S.chat.characterIds = S.chat.characterIds.filter((x) => x !== id);
+    if (castActive(S.chat)) C.syncCast(S.chat, cast().map((c) => c.name), sceneCastSettings(S.chat));
     await saveChat();
     renderAll();
   }));
