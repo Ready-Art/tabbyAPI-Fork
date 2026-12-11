@@ -18,7 +18,6 @@ const S = {
   limits: null,
   ns: null, key: null, keyLabel: "",
   bnetOnly: false, // public BeaverNet-only mode: LLM chat only, no TabbyAPI login
-  bnetBannerDismissed: false, // in-memory so dismiss works even if localStorage is blocked
   chats: [], characters: [], books: [], personas: [],
   chat: null,
   sideTab: "chats",
@@ -43,22 +42,7 @@ window.addEventListener("unhandledrejection", (e) => {
   const r = e.reason;
   console.error("[chat] unhandled rejection:", r, (r && r.stack) || "");
 });
-console.info("[chat] build v=20261211q");
-
-// Dismiss the BeaverNet-only banner. Delegated at document level and registered
-// at module load so it is bound regardless of wire()/panel render ordering, and
-// it hides the banner immediately (independent of renderAll succeeding).
-document.addEventListener("change", (e) => {
-  if (!e.target || e.target.id !== "bnet-dismiss") return;
-  S.bnetBannerDismissed = e.target.checked;
-  try {
-    const k = "rpchat.bnetBannerDismissed." + (S.ns || "anon");
-    if (e.target.checked) localStorage.setItem(k, "1"); else localStorage.removeItem(k);
-  } catch { /* storage blocked — in-memory flag still hides it this session */ }
-  const b = document.getElementById("bnet-banner");
-  if (b) b.hidden = !(S.bnetOnly && !S.key) || S.bnetBannerDismissed;
-  try { renderAll(); } catch (err) { console.error("[chat] renderAll after dismiss failed:", err); }
-});
+console.info("[chat] build v=20261211s");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -241,7 +225,6 @@ async function enterBnetOnly(bnKey) {
   S.keyLabel = bnKey ? "BeaverNet key" : "BeaverNet (anonymous)";
   S.ns = (await store.sha256hex("bnet-only:" + (bnKey || "anonymous"))).slice(0, 32);
   store.setSessionBnet(bnKey, S.ns);
-  loadBnetBannerDismissed();
   S.limits = null;
   S.feat = { embeddings: false, rerank: false, vision: false, tts: false, comfyui: false };
   S.voices = [];
@@ -548,26 +531,23 @@ function renderAll() {
   renderComposerOpts();
   updateCtxMeter();
   $("btn-attach").hidden = S.bnetOnly;
-  // The banner is ONLY for public BeaverNet-only mode. It must disappear once the
-  // user is logged into TabbyAPI (a server key is present), and can be dismissed.
-  $("bnet-banner").hidden = !(S.bnetOnly && !S.key) || bnetBannerDismissed();
-  const dc = $("bnet-dismiss");
-  if (dc) dc.checked = bnetBannerDismissed();
-}
-
-// In-memory is the source of truth so dismiss works even when localStorage is
-// blocked (private mode / quota); the persisted flag is loaded on enter and
-// written best-effort so it survives reloads where storage is available.
-function bnetBannerDismissed() {
-  return !!S.bnetBannerDismissed;
-}
-function loadBnetBannerDismissed() {
-  try { S.bnetBannerDismissed = localStorage.getItem("rpchat.bnetBannerDismissed." + (S.ns || "anon")) === "1"; }
-  catch { S.bnetBannerDismissed = false; }
 }
 
 function renderChatHeader() {
   $("chat-title").textContent = S.chat ? S.chat.title : "No chat selected";
+  renderEndpointBadge();
+}
+
+// Top-of-page indicator of the active chat endpoint: Local (TabbyAPI) vs
+// BeaverNet. Updates whenever the endpoint/model changes.
+function renderEndpointBadge() {
+  const el = $("endpoint-badge");
+  if (!el) return;
+  const bnet = bnetActive();
+  el.textContent = bnet ? "BeaverNet" : "Local";
+  el.classList.toggle("bnet", bnet);
+  el.classList.toggle("local", !bnet);
+  el.title = bnet ? "Chat replies via BeaverNet (" + bnetModel() + ")" : "Chat replies via the local TabbyAPI server";
 }
 
 function renderComposerOpts() {
@@ -741,6 +721,7 @@ function ctxStats() {
 }
 
 function updateCtxMeter() {
+  renderEndpointBadge();
   const { used, budget } = ctxStats();
   const pct = Math.min(100, Math.round((used / budget) * 100));
   $("ctx-bar").style.width = pct + "%";
@@ -1640,6 +1621,10 @@ function panelProvider() {
     return `<option value="${h(m.id)}" ${b.model === m.id ? "selected" : ""}>${h(m.id)}${m.is_pool ? " (my pool)" : ""}${info ? " — " + h(info) : ""}</option>`;
   }).join("");
   return `
+    ${S.bnetOnly ? `<div class="provider-login">
+      <p class="dim small">You're in <strong>BeaverNet-only mode</strong> (LLM chat only). Log into the TabbyAPI server to unlock embeddings, rerank, vision, TTS and image generation.</p>
+      <button class="primary small" id="provider-login">Login to TabbyAPI server</button>
+    </div>` : ""}
     <h4>BeaverNet — optional chat endpoint</h4>
     <p class="dim small">Route chat replies through <strong>net.beaverai.org</strong> (OpenAI-compatible community providers). <strong>Text only</strong>: chat text goes straight from this browser to BeaverNet — this server never sees it. Embeddings, rerank, TTS and image generation always stay on this server. Your key is stored only in this browser.</p>
     <label class="check"><input type="checkbox" id="bn-enable" ${b.enabled ? "checked" : ""}> Use BeaverNet for chat replies</label>
@@ -1832,6 +1817,8 @@ function bindPanel(body) {
   );
   // Buttons
   const on = (id, fn) => { const el = body.querySelector("#" + id); if (el) el.addEventListener("click", fn); };
+  // Login to TabbyAPI from BeaverNet-only mode (replaces the removed banner).
+  on("provider-login", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
   // BeaverNet provider (global per-user prefs, browser-only)
   const bnEnable = body.querySelector("#bn-enable");
   if (bnEnable) {
@@ -2398,9 +2385,6 @@ function wire() {
     else personaEditor(null);
   });
   $("side-gen").addEventListener("click", () => generateCharacterDialog());
-  $("bnet-login").addEventListener("click", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
-  // #bnet-dismiss is handled by a document-level delegated listener registered
-  // at module load (robust to wire ordering); no direct binding needed here.
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();

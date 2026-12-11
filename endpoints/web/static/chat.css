@@ -275,6 +275,9 @@ ul.plain li { padding: 2px 0; }
 .emo-tag { font-size: 0.82em; font-style: italic; color: var(--fg-dim); font-weight: 400; }
 
 /* Public BeaverNet-only mode */
-#bnet-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; margin: 8px 12px 0; border: 1px solid var(--accent); border-radius: 8px; background: rgba(232,163,61,.08); font-size: 13px; }
 .login-bnet { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
-.bnet-dismiss { margin-left: auto; font-size: 12px; white-space: nowrap; }
+/* Active-endpoint indicator in the top bar (Local vs BeaverNet) */
+.endpoint-badge { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 10px; border: 1px solid var(--border); white-space: nowrap; }
+.endpoint-badge.local { color: var(--ok); border-color: var(--ok); }
+.endpoint-badge.bnet { color: var(--accent); border-color: var(--accent); }
+.provider-login { border: 1px solid var(--accent); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; background: rgba(232,163,61,.08); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
