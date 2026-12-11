@@ -11,6 +11,7 @@
   --bad: #e06c5f;
   --border: #262d3d;
   --radius: 12px;
+  --dialog: #9ecbff;
 }
 
 * { box-sizing: border-box; }
@@ -126,6 +127,7 @@ button:disabled { opacity: .5; cursor: default; }
 .md code { background: var(--bg); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
 .md blockquote { border-left: 3px solid var(--accent); margin: 6px 0; padding: 2px 10px; color: var(--fg-dim); }
 .spk { font-weight: 700; }
+.dlg { color: var(--dialog); }
 .emo { font-size: 13px; }
 .thought { margin-bottom: 6px; font-size: 13px; color: var(--fg-dim); }
 .thought summary { cursor: pointer; }

@@ -489,6 +489,12 @@ function renderAssistantHtml(content) {
     const icon = emo && P.EMOTION_ICON[emo.trim().toLowerCase()] ? ` <span class="emo" title="${h(emo.trim())}">${P.EMOTION_ICON[emo.trim().toLowerCase()]}</span>` : "";
     return `<strong class="spk"${color ? ` style="color:${color}"` : ""}>${name}</strong>${icon}`;
   });
+  // Quoted dialogue after a speaker tag gets its own color (distinct from
+  // narration prose) so speech is easy to pick out while reading.
+  html = html.replace(
+    /(<strong class="spk"(?:\s+style="[^"]*")?>[^<]*<\/strong>(?:\s*<span class="emo"[^>]*>[^<]*<\/span>)?)\s*:?\s*&quot;([\s\S]*?)&quot;/g,
+    (match, head, body) => `${head}: <span class="dlg">&quot;${body}&quot;</span>`
+  );
   return html;
 }
 
