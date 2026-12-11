@@ -224,6 +224,10 @@ export async function importBundle(ns, raw) {
       const copy = { ...rec, id: remap(rec.id), ns };
       if (store === "chats") {
         copy.characterIds = (copy.characterIds || []).map(remap);
+        if (copy.charJoinReply && typeof copy.charJoinReply === "object") {
+          copy.charJoinReply = Object.fromEntries(
+            Object.entries(copy.charJoinReply).map(([id, n]) => [remap(id), n]));
+        }
         copy.personaId = copy.personaId ? remap(copy.personaId) : null;
         copy.bookIds = (copy.bookIds || []).map(remap);
         for (const m of copy.messages || []) {
@@ -299,6 +303,11 @@ export function newChatRecord(ns, fields) {
     createdAt: now,
     updatedAt: now,
     characterIds: fields.characterIds || [],
+    // Assistant-reply count at the moment each character entered THIS chat
+    // (0 for the initial cast). Persona breakthrough counts a character's OWN
+    // replies (global reply − join reply), so a character added late starts
+    // outward-only until they reach the breakthrough turn themselves.
+    charJoinReply: Object.fromEntries((fields.characterIds || []).map((id) => [id, 0])),
     personaId: fields.personaId || null,
     bookIds: fields.bookIds || [],
     universe: fields.universe || "",

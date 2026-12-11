@@ -1325,14 +1325,21 @@ function panelCast() {
 function panelPersonaBreakthrough() {
   const btChars = cast().filter((c) => PB.breakthroughActive(c));
   const turn = S.chat.settings.personaBreakthroughTurn ?? 2;
+  const slot = C.assistantReplyCount(S.chat) + 1;
+  const progress = btChars.map((c) => {
+    const own = PB.characterReply(S.chat, c, slot);
+    return own >= turn
+      ? `${h(c.name)}: <span class="cast-state st-present">surfaced</span>`
+      : `${h(c.name)}: reply ${Math.max(0, own)}/${turn}`;
+  }).join(" · ");
   return `
     <h4>Inner persona breakthrough</h4>
-    <p class="dim small">A character's outward personality stays in the profile; their hidden inner persona is withheld until the scene "breaks through", then surfaces at depth0 (cache-safe). Enable per character in the character editor (✎).</p>
+    <p class="dim small">A character's outward personality stays in the profile; their hidden inner persona is withheld until THEY reach the breakthrough reply (counted per character from when they entered this chat), then surfaces at depth0 (cache-safe). Enable per character in the editor (✎).</p>
     <div class="grid2">
       <div><label>Breakthrough reply (1 = first)</label><input type="number" data-set="personaBreakthroughTurn" data-num="1" min="1" max="200" value="${turn}"></div>
     </div>
     ${btChars.length
-      ? `<p class="dim small">Surfacing from reply ${turn}: ${btChars.map((c) => h(c.name)).join(", ")}.</p>`
+      ? `<p class="dim small">${progress}</p>`
       : `<p class="dim small">No character has persona breakthrough enabled.</p>`}`;
 }
 
@@ -1759,6 +1766,8 @@ function bindPanel(body) {
     const id = body.querySelector("#cast-add-sel").value;
     if (!id) return;
     S.chat.characterIds.push(id);
+    // Persona breakthrough counts this character's OWN replies from now.
+    (S.chat.charJoinReply ||= {})[id] = C.assistantReplyCount(S.chat);
     if (castActive(S.chat)) C.syncCast(S.chat, cast().map((c) => c.name), sceneCastSettings(S.chat));
     await saveChat();
     renderAll();
@@ -1770,6 +1779,7 @@ function bindPanel(body) {
   body.querySelectorAll(".cast-remove").forEach((b) => b.addEventListener("click", async () => {
     const id = b.closest(".cast-row").dataset.id;
     S.chat.characterIds = S.chat.characterIds.filter((x) => x !== id);
+    if (S.chat.charJoinReply) delete S.chat.charJoinReply[id]; // re-adding restarts their count
     if (castActive(S.chat)) C.syncCast(S.chat, cast().map((c) => c.name), sceneCastSettings(S.chat));
     await saveChat();
     renderAll();

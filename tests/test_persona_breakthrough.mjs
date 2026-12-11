@@ -14,11 +14,11 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
 function eq(a, b, label) { ok(JSON.stringify(a) === JSON.stringify(b), `${label} (got ${JSON.stringify(a)}, want ${JSON.stringify(b)})`); }
 
 const mkChar = (over = {}) => ({
-  name: "Melody", personality: "Stoic and curt", innerPersonality: "A tender idealist under the sarcasm",
+  id: "c1", name: "Melody", personality: "Stoic and curt", innerPersonality: "A tender idealist under the sarcasm",
   personaBreakthrough: true, ...over,
 });
 const mkChat = (over = {}) => ({
-  messages: [], settings: { personaBreakthroughTurn: 2, ...over }, emotions: {},
+  messages: [], settings: { personaBreakthroughTurn: 2, ...over }, emotions: {}, charJoinReply: {},
 });
 
 // ---------------------------------------------------------------- activation
@@ -115,6 +115,56 @@ eq(PB.breakthroughTurn(mkChat({ personaBreakthroughTurn: 5 })), 5, "custom turn 
   const chat = mkChat();
   const sys = P.buildSystem(chat, [mkChar()], null, []);
   ok(!sys.includes("INNER PERSONA BREAKTHROUGH"), "breakthrough block never in system prompt");
+}
+
+// ---------------------------------------------------------------- per-character reply tracking
+
+{
+  // characterReply: own reply = global slot − join reply
+  const chat = mkChat();
+  chat.charJoinReply = { init: 0, late: 16 };
+  eq(PB.characterReply(chat, { id: "init" }, 17), 17, "initial char own reply = global slot");
+  eq(PB.characterReply(chat, { id: "late" }, 17), 1, "late char (joined @16) own reply 1 @slot17");
+  eq(PB.characterReply(chat, { id: "late" }, 18), 2, "late char own reply 2 @slot18");
+  eq(PB.characterReply(chat, { id: "unknown" }, 5), 5, "missing join info falls back to 0");
+  eq(PB.characterReply({}, { id: "x" }, 5), 5, "no charJoinReply map falls back to 0");
+}
+{
+  // The user's scenario: chat 16+ replies in, a character enters — their inner
+  // persona stays withheld until THEY reach the breakthrough turn.
+  const chat = mkChat(); // turn 2
+  const initial = mkChar({ id: "init", name: "Melody" });
+  const late = mkChar({ id: "late", name: "Ines", innerPersonality: "Restless beneath the calm" });
+  chat.charJoinReply = { init: 0, late: 16 };
+  // global slot 17: initial own 17 (surfaced), late own 1 (withheld)
+  const b17 = PB.breakthroughBlock(chat, [initial, late], 17);
+  ok(b17.includes("Melody's inner persona"), "initial char surfaced @slot17");
+  ok(!b17.includes("Ines"), "late char WITHHELD @slot17 (own reply 1 < 2)");
+  // global slot 18: late own 2 → surfaces
+  const b18 = PB.breakthroughBlock(chat, [initial, late], 18);
+  ok(b18.includes("Melody's inner persona") && b18.includes("Ines's inner persona"), "late char surfaces @slot18 (own reply 2)");
+}
+{
+  // late char alone, chat deep: no block until their own turn
+  const chat = mkChat();
+  const late = mkChar({ id: "late", name: "Ines" });
+  chat.charJoinReply = { late: 20 };
+  eq(PB.breakthroughBlock(chat, [late], 21), "", "late char own reply 1 → no block");
+  ok(PB.breakthroughBlock(chat, [late], 22).includes("Ines's inner persona"), "late char own reply 2 → block");
+}
+{
+  // turn 1: late char surfaces on their FIRST own reply
+  const chat = mkChat({ personaBreakthroughTurn: 1 });
+  const late = mkChar({ id: "late", name: "Ines" });
+  chat.charJoinReply = { late: 16 };
+  ok(PB.breakthroughBlock(chat, [late], 17).includes("Ines's inner persona"), "turn 1 late char surfaces on own first reply");
+}
+{
+  // legacy chat (no charJoinReply): global count behavior preserved
+  const chat = mkChat();
+  delete chat.charJoinReply;
+  ok(PB.breakthroughBlock(chat, [mkChar()], 2).includes("INNER PERSONA BREAKTHROUGH"), "legacy chat surfaces @global turn 2");
+  eq(PB.breakthroughBlock(chat, [mkChar()], 1), "", "legacy chat no block @global reply 1");
 }
 
 console.log(`\nPersona Breakthrough: ${pass} passed, ${fail} failed`);

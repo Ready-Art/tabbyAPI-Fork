@@ -30,12 +30,26 @@ export function breakthroughTurn(chat) {
   return Math.max(1, Math.min(200, t || DEFAULT_BREAKTHROUGH_TURN));
 }
 
+// A character's OWN reply number at the next global reply `slot`: how many
+// replies they have been in THIS chat. charJoinReply[c.id] is the global
+// assistant-reply count when they entered (0 for the initial cast), so a
+// character added at reply 16 is on their own reply 1 at global slot 17 — their
+// inner persona stays withheld until THEY reach the breakthrough turn, not the
+// chat-wide count. Missing join info (legacy chats) falls back to 0.
+export function characterReply(chat, c, slot) {
+  const join = (chat && chat.charJoinReply && chat.charJoinReply[c.id]) || 0;
+  return slot - join;
+}
+
 // The depth0 block for `slot` (the NEXT assistant reply number, 1-based).
-// Empty before the breakthrough turn or when no character participates.
-// `m` resolves macros ({{user}} etc.); defaults to identity.
+// Lists only characters whose OWN reply count has reached the breakthrough
+// turn; empty when none has. `m` resolves macros ({{user}} etc.); identity default.
 export function breakthroughBlock(chat, characters, slot, m = (t) => t) {
-  const active = (characters || []).filter(breakthroughActive);
-  if (!active.length || slot < breakthroughTurn(chat)) return "";
+  const turn = breakthroughTurn(chat);
+  const active = (characters || []).filter(
+    (c) => breakthroughActive(c) && characterReply(chat, c, slot) >= turn
+  );
+  if (!active.length) return "";
   const lines = active.map(
     (c) => `${c.name}'s inner persona (private self, surfacing now): ${m(String(c.innerPersonality).trim())}`
   );
