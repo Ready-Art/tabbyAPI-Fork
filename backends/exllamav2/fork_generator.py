@@ -1519,8 +1519,9 @@ class ExLlamaV2ForkGeneratorAsync:
         # Reprocess-abuse penalty: long prompts that repeatedly FULLY re-prefill (cache
         # miss every reply — e.g. a 20k document re-sent each turn) are deprioritized
         # behind well-behaved traffic and held briefly before admission. Tracked by
-        # prompt fingerprint (prefix hash + length bucket), so edited variants of the
-        # same document count together; genuinely new documents are not penalized.
+        # prompt fingerprint (256-token prefix hash ONLY — no length bucket), so a
+        # growing conversation and edited variants of the same document count together
+        # across turns; genuinely new documents (different prefix) are not penalized.
         self.reprocess_min_tokens = max(1024, int(reprocess_min_tokens))
         self.reprocess_strikes = max(1, int(reprocess_strikes))
         self.reprocess_window_s = max(1, int(reprocess_window_s))
@@ -3008,9 +3009,13 @@ class ExLlamaV2ForkGeneratorAsync:
     def _pq_tag(self, j):
         """Arrival time + prompt length + reprocess-abuse flag (set once).
 
-        Fingerprint = hash of the prompt's first 256 tokens + length bucket: identifies
-        the same long document re-sent reply after reply (edited variants share the
-        prefix). The strike HISTORY is updated at admission when a full re-prefill is
+        Fingerprint = hash of the prompt's first 256 tokens ONLY. A growing
+        conversation keeps its prefix while its length changes every turn, so a
+        length bucket would mint a fresh fingerprint each reply and reset the
+        strike history — the 300s penalty then never fired on real re-prefill
+        abuse (2026-12-10 log: strikes landed only when two turns happened to
+        share a 1024-token bucket, and the next turn always sailed through).
+        The strike HISTORY is updated at admission when a full re-prefill is
         detected; here we only read it, so ordering reflects past behavior.
         """
         if not hasattr(j, "_pq_arrival"):
@@ -3020,7 +3025,7 @@ class ExLlamaV2ForkGeneratorAsync:
                 j._pq_len = int(ids.shape[-1])
                 if j._pq_len >= self.reprocess_min_tokens:
                     head = ids[0, :min(256, j._pq_len)].to(torch.long).cpu().numpy().tobytes()
-                    j._pq_fp = (hash(head), j._pq_len // 1024)
+                    j._pq_fp = hash(head)
                     now = time.monotonic()
                     hist = self._reprocess_hits.get(j._pq_fp)
                     if hist:
@@ -3028,6 +3033,12 @@ class ExLlamaV2ForkGeneratorAsync:
                         j._pq_abuser = len(hist) >= self.reprocess_strikes
                     else:
                         j._pq_abuser = False
+                    if j._pq_abuser:
+                        xlogger.info(
+                            f"Priority scheduler: reprocess abuser flagged "
+                            f"({len(hist)} strikes/{self.reprocess_window_s}s, "
+                            f"{j._pq_len} tok) — held {self.reprocess_hold_ms} ms "
+                            f"+ deprioritized")
                 else:
                     j._pq_fp = None
                     j._pq_abuser = False
