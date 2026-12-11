@@ -51,6 +51,13 @@ export async function validateKey() {
   return resp.json();
 }
 
+export async function getLimits() {
+  // Effective abuse limits for this key (0 = unlimited). 404 on older
+  // servers without the endpoint — callers fall back to public info.
+  const resp = await request("/v1/web/limits");
+  return resp.json();
+}
+
 // ---------------------------------------------------------------- chat SSE
 
 export async function chatStream(body, cb, signal) {

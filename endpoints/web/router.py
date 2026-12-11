@@ -103,6 +103,16 @@ async def web_info():
     return _info_cache["data"]
 
 
+@router.get("/v1/web/limits", dependencies=[Depends(auth.check_api_key)])
+async def web_limits():
+    """Effective abuse limits for the CALLING API key (0 = unlimited).
+    Lets browser clients size requests (e.g. max_tokens) to their key."""
+    _web_enabled()
+    from common import key_limits
+
+    return {"limits": key_limits.limits_for_key(auth.current_api_key.get())}
+
+
 @router.get("/v1/web/stats")
 async def web_stats(since: Optional[float] = None):
     """Live samples + history. since=<unix ts> returns only newer samples

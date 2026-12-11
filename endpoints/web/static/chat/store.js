@@ -260,7 +260,7 @@ export function defaultSamplers() {
 export function defaultChatSettings() {
   return {
     samplers: defaultSamplers(),
-    maxTokens: 4096,
+    maxTokens: 0, // 0 = server default; app.js sets 4096 at creation when the key supports it
     stop: [],
     banRegex: [],
     displayRules: [],

@@ -12,6 +12,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const S = {
   info: null,
+  limits: null,
   ns: null, key: null, keyLabel: "",
   chats: [], characters: [], books: [], personas: [],
   chat: null,
@@ -104,6 +105,21 @@ const validColor = (c) => (typeof c === "string" && /^#[0-9a-fA-F]{3,8}$/.test(c
 function cast() {
   if (!S.chat) return [];
   return S.chat.characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
+}
+// 4096 only when the key/server can honor it; 0 = omit max_tokens and let
+// the server apply its own default (auto-filled lengths are clamped to the
+// key's cap, explicit ones above it are rejected). Per-key limits win; on
+// older servers without /v1/web/limits, fall back to the public config
+// defaults. Legacy owner keys are exempt (limits all 0 = unlimited).
+function maxTokensDefault() {
+  const seq = S.info && S.info.model && S.info.model.max_seq_len;
+  if (seq && seq < 4096) return 0;
+  let cap = S.limits && typeof S.limits.max_tokens === "number" ? S.limits.max_tokens : null;
+  if (cap === null) {
+    const kd = S.info && S.info.policies && S.info.policies.key_limits_defaults;
+    cap = kd && typeof kd.max_tokens === "number" ? kd.max_tokens : null;
+  }
+  return cap !== null && cap > 0 && cap < 4096 ? 0 : 4096;
 }
 function persona() {
   return S.chat && S.chat.personaId ? S.personas.find((p) => p.id === S.chat.personaId) || null : null;
@@ -216,6 +232,12 @@ async function enter(key, label, remember) {
   $("app").classList.remove("hidden");
   await loadData();
   await probeFeatures();
+  try {
+    const l = await api.getLimits();
+    S.limits = l && l.limits ? l.limits : null;
+  } catch {
+    S.limits = null; // older server without /v1/web/limits
+  }
   renderAll();
 }
 
@@ -602,8 +624,8 @@ function buildRequest(chat, chars, pers, books) {
   const s = chat.settings;
   const body = {
     messages: P.buildMessages(chat, chars, pers, books),
-    max_tokens: s.maxTokens || 4096,
   };
+  if (s.maxTokens > 0) body.max_tokens = s.maxTokens;
   for (const [k, v] of Object.entries(s.samplers || {})) {
     if (v !== null && v !== undefined && v !== "") body[k] = v;
   }
@@ -1193,7 +1215,7 @@ function panelSamplers() {
   const presets = Object.keys(S.samplerPresets);
   return `
     <div class="grid2">
-      <div><label>Max tokens</label><input type="number" data-set="maxTokens" data-num="1" min="1" max="32768" value="${S.chat.settings.maxTokens || 4096}"></div>
+      <div><label>Max tokens</label><input type="number" data-set="maxTokens" data-num="1" min="1" max="32768" value="${S.chat.settings.maxTokens || ""}" placeholder="server default"></div>
       <div><label>Preset</label><select id="preset-sel"><option value="">— load —</option>${presets.map((p) => `<option>${h(p)}</option>`).join("")}</select></div>
     </div>
     <div class="row"><input id="preset-name" placeholder="preset name" maxlength="40"><button class="secondary small" id="preset-save">Save preset</button></div>
@@ -1775,6 +1797,7 @@ function newChatDialog() {
       personaId: root.querySelector("#nc-pers").value || null,
       universe: root.querySelector("#nc-uni").value,
       narrationMode: root.querySelector("#nc-narr").checked,
+      settings: { maxTokens: maxTokensDefault() },
     });
     const chars = characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
     const pers = S.personas.find((p) => p.id === chat.personaId) || null;
