@@ -7,6 +7,7 @@ import * as P from "./prompt.js";
 import * as M from "./media.js";
 import * as C from "./cast.js";
 import * as PB from "./persona.js";
+import * as CG from "./chargen.js";
 
 const $ = (id) => document.getElementById(id);
 const h = P.esc;
@@ -326,6 +327,7 @@ function renderSidebar() {
   );
   const list = $("side-list");
   const newBtn = $("side-new");
+  $("side-gen").hidden = S.sideTab !== "characters";
   if (S.sideTab === "chats") {
     newBtn.textContent = "+ New chat";
     list.innerHTML = S.chats.length
@@ -1893,6 +1895,93 @@ async function fillCastSprites() {
   }
 }
 
+// ---------------------------------------------------------------- generate character
+
+// Recent-generation fingerprints (per user) injected as an avoid-list so the
+// model does not repeat names / core concepts across generations.
+function cgAvoidKey() { return "rpchat.chargen.avoid." + (S.ns || "anon"); }
+function cgLoadAvoid() {
+  try { const a = JSON.parse(localStorage.getItem(cgAvoidKey()) || "[]"); return Array.isArray(a) ? a : []; }
+  catch { return []; }
+}
+function cgPushAvoid(fp) {
+  const a = cgLoadAvoid();
+  a.unshift(fp);
+  try { localStorage.setItem(cgAvoidKey(), JSON.stringify(a.slice(0, 12))); } catch { /* storage full */ }
+}
+
+function generateCharacterDialog() {
+  const { root, close } = modal(
+    `<h3>Generate character</h3>
+     <div class="modal-body">
+      <label>Your idea (optional)</label>
+      <textarea id="cg-prompt" rows="3" placeholder="e.g. a grumpy dwarf who repairs broken music boxes"></textarea>
+      <p class="dim small">Each generation draws a fresh random seed (a unique name + concrete details) and avoids your recent characters, so results stay distinct. Uses the active chat endpoint (local server or BeaverNet).</p>
+      <div id="cg-status" class="dim small"></div>
+      <div id="cg-result" hidden>
+        <div class="cg-preview"><strong id="cg-name"></strong><p id="cg-desc" class="dim small"></p></div>
+      </div>
+     </div>
+     <div class="modal-actions">
+       <button class="secondary" data-close>Cancel</button>
+       <span class="spacer"></span>
+       <button class="secondary" id="cg-again" hidden>Regenerate</button>
+       <button class="secondary" id="cg-use" hidden>Edit &amp; save</button>
+       <button class="primary" id="cg-go">Generate</button>
+     </div>`
+  );
+  let last = null;
+  const status = root.querySelector("#cg-status");
+  const go = root.querySelector("#cg-go");
+  const again = root.querySelector("#cg-again");
+  const use = root.querySelector("#cg-use");
+  async function run() {
+    const idea = root.querySelector("#cg-prompt").value;
+    go.disabled = true; again.hidden = true; use.hidden = true;
+    root.querySelector("#cg-result").hidden = true;
+    status.textContent = "Generating…";
+    try {
+      const seed = CG.drawSeed();
+      const messages = CG.buildGenMessages(idea, seed, cgLoadAvoid());
+      const req = {
+        messages, max_tokens: 1400, temperature: 1.1, top_p: 0.95,
+        frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
+      };
+      const resp = bnetActive()
+        ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
+        : await api.chatOnce(req);
+      const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+      if (!text || !text.trim()) throw new Error("Empty reply returned.");
+      const char = CG.parseGenCharacter(text);
+      last = char;
+      cgPushAvoid(CG.fingerprint(char));
+      root.querySelector("#cg-name").textContent = char.name;
+      root.querySelector("#cg-desc").textContent = char.description.slice(0, 240);
+      root.querySelector("#cg-result").hidden = false;
+      status.textContent = "";
+      again.hidden = false; use.hidden = false;
+    } catch (e) {
+      status.textContent = "Generation failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e));
+    } finally {
+      go.disabled = false;
+    }
+  }
+  go.addEventListener("click", run);
+  again.addEventListener("click", run);
+  use.addEventListener("click", () => {
+    if (!last) return;
+    close();
+    characterEditor({
+      id: store.uid(), ns: S.ns,
+      name: last.name, description: last.description, personality: last.personality,
+      innerPersonality: last.innerPersonality, personaBreakthrough: false,
+      appearance: last.appearance, scenario: last.scenario, firstMessage: last.firstMessage,
+      exampleDialogue: last.exampleDialogue, voice: "", voiceInstruct: "", color: "",
+      tags: last.tags || [], avatar: null, lorebookId: null, createdAt: Date.now(),
+    });
+  });
+}
+
 // ---------------------------------------------------------------- editors
 
 function characterEditor(existing) {
@@ -2202,6 +2291,7 @@ function wire() {
     else if (S.sideTab === "books") bookEditor(null);
     else personaEditor(null);
   });
+  $("side-gen").addEventListener("click", () => generateCharacterDialog());
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();

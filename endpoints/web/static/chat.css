@@ -265,3 +265,8 @@ ul.plain li { padding: 2px 0; }
 .sc-event.ev-exit_cancelled, .sc-event.ev-arrival_forced { color: var(--warn); border-color: var(--warn); }
 .sc-event.ev-continuity_violation { color: var(--bad); border-color: var(--bad); }
 .cast-violation { font-size: 11px; color: var(--bad); border: 1px solid var(--bad); border-radius: 8px; padding: 1px 7px; margin-left: 8px; cursor: help; }
+
+/* Generate Character dialog */
+.cg-preview { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 8px; }
+.cg-preview strong { font-size: 15px; }
+.cg-preview p { margin: 6px 0 0; }
