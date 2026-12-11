@@ -2888,11 +2888,13 @@ class ExLlamaV2ForkGeneratorAsync:
         # and prefills only the last rendered turn + the new message -- a constant
         # tail, instead of re-prefilling the whole rendered history every turn.
         # One backup buffer (~262 MB/rank), replaced per job; no growth.
-        if n_prompt >= int(os.environ.get("EXL2_PCACHE_SAVE_MIN", "2048")):
-            pg.snapshot_prompt_ring()
-            self._prompt_boundary = n_prompt
-        else:
-            self._prompt_boundary = 0
+        # ALWAYS snapshot, at ANY prompt length: this hot ring backup is what makes
+        # the boundary-restore work, and the append-only chat contract depends on it
+        # even for short prompts (a thinking-on chat strips the thought channel on
+        # re-render and diverges at the boundary from turn 1). EXL2_PCACHE_SAVE_MIN
+        # gates only the COLD RAM/disk tier below -- not this hot snapshot.
+        pg.snapshot_prompt_ring()
+        self._prompt_boundary = n_prompt
 
         # begin() takes the FULL prompt: its token history and heal base use absolute
         # cache positions. logits/state are the last row of the suffix forward, which
@@ -4191,12 +4193,13 @@ class ExLlamaV2ForkGeneratorAsync:
                 f"{self.mtp_window})"
             )
             job.max_new_tokens = cap
-        # Short prompts skip the ring snapshot + RAM/disk tier (EXL2_PCACHE_SAVE_MIN).
-        if n_prompt >= int(os.environ.get("EXL2_PCACHE_SAVE_MIN", "2048")):
-            pg.snapshot_prompt_ring_row(r)
-            slot.prompt_boundary = n_prompt
-        else:
-            slot.prompt_boundary = 0
+        # ALWAYS snapshot the hot ring + set the boundary, at any prompt length:
+        # this is what enables the boundary-restore the append-only chat contract
+        # relies on (thinking-on chats strip the thought channel on re-render and
+        # diverge at the boundary from turn 1, even when short). EXL2_PCACHE_SAVE_MIN
+        # gates only the COLD RAM/disk tier (_maybe_offload_slot), not this snapshot.
+        pg.snapshot_prompt_ring_row(r)
+        slot.prompt_boundary = n_prompt
         st = _BatchJobState(job, time_start, time_prefill)
         slot.state = st
         ban = list(st.stop_tokens) if job.min_new_tokens > 0 else None
