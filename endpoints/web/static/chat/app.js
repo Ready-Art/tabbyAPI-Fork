@@ -17,6 +17,7 @@ const S = {
   info: null,
   limits: null,
   ns: null, key: null, keyLabel: "",
+  bnetOnly: false, // public BeaverNet-only mode: LLM chat only, no TabbyAPI login
   chats: [], characters: [], books: [], personas: [],
   chat: null,
   sideTab: "chats",
@@ -194,9 +195,37 @@ async function boot() {
   }
   const sess = store.sessionKey();
   const remembered = store.rememberedKeys();
+  if (sess && sess.bnetOnly) return enterBnetOnly(sess.bnKey);
   if (sess && sess.key) return enter(sess.key, sess.label, false);
   if (remembered.length === 1) return enter(remembered[0].key, remembered[0].label, false);
   showLogin(remembered);
+}
+
+// Public BeaverNet-only mode: no TabbyAPI key. LLM chat routes through
+// net.beaverai.org (anonymous or a bn- key); every server-side aux feature
+// (embeddings/rerank/vision/TTS/ComfyUI) is disabled until the user logs into
+// the TabbyAPI server. Storage is namespaced by the bn- key (or an anon marker).
+async function enterBnetOnly(bnKey) {
+  bnKey = (bnKey || "").trim();
+  api.setKey(null);
+  S.key = null;
+  S.bnetOnly = true;
+  S.keyLabel = bnKey ? "BeaverNet key" : "BeaverNet (anonymous)";
+  S.ns = (await store.sha256hex("bnet-only:" + (bnKey || "anonymous"))).slice(0, 32);
+  store.setSessionBnet(bnKey, S.ns);
+  S.limits = null;
+  S.feat = { embeddings: false, rerank: false, vision: false, tts: false, comfyui: false };
+  S.voices = [];
+  S.ttsDefaultVoice = "";
+  $("login-overlay").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  await loadData();
+  S.bnet.enabled = true;
+  S.bnet.key = bnKey;
+  await saveBnet();
+  S.bnetLoaded = false;
+  renderAll();
+  refreshBnetModels();
 }
 
 function showLogin(remembered, error) {
@@ -225,9 +254,17 @@ function showLogin(remembered, error) {
         <label class="check"><input type="checkbox" id="login-remember"> Remember on this device</label>
         <button class="primary" type="submit">Enter</button>
       </form>
+      <div class="login-bnet">
+        <p class="dim small">Or chat publicly via <strong>BeaverNet</strong> — no server account needed (LLM chat only).</p>
+        <input id="login-bnkey" type="password" placeholder="BeaverNet key (bn-…) — optional, empty = anonymous">
+        <button class="secondary" id="login-bnet" type="button">Continue with BeaverNet</button>
+      </div>
       <p class="dim small">No key? <a href="/">Get one on the landing page</a>.
       ${S.info && S.info.auth_enabled === false ? "Auth is disabled on this server — any key works." : ""}</p>
     </div>`;
+  ov.querySelector("#login-bnet").addEventListener("click", () => {
+    enterBnetOnly(ov.querySelector("#login-bnkey").value);
+  });
   ov.querySelector("#login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const key = ov.querySelector("#login-key").value.trim();
@@ -261,6 +298,7 @@ async function enter(key, label, remember) {
     return;
   }
   S.key = key;
+  S.bnetOnly = false;
   S.keyLabel = label || "key";
   S.ns = (await store.sha256hex(key)).slice(0, 32);
   store.setSessionKey(S.keyLabel, key, S.ns);
@@ -316,6 +354,7 @@ function logout() {
   store.clearSessionKey();
   api.setKey(null);
   S.key = null;
+  S.bnetOnly = false;
   showLogin(store.rememberedKeys());
 }
 
@@ -479,6 +518,8 @@ function renderAll() {
   renderPanel();
   renderComposerOpts();
   updateCtxMeter();
+  $("btn-attach").hidden = S.bnetOnly;
+  $("bnet-banner").hidden = !S.bnetOnly;
 }
 
 function renderChatHeader() {
@@ -549,13 +590,18 @@ function renderAssistantHtml(content) {
   html = html.replace(/<strong>([^<]{1,40})<\/strong>(\s*\[([a-zA-Z ]{1,24})\])?/g, (match, name, _br, emo) => {
     const c = castByName(name);
     const color = c ? validColor(c.color) : "";
-    const icon = emo && P.EMOTION_ICON[emo.trim().toLowerCase()] ? ` <span class="emo" title="${h(emo.trim())}">${P.EMOTION_ICON[emo.trim().toLowerCase()]}</span>` : "";
-    return `<strong class="spk"${color ? ` style="color:${color}"` : ""}>${name}</strong>${icon}`;
+    // In the chat output itself, show a plain (emotion) tag after the name when
+    // dynamic emotions are enabled — NOT the emoji (emoji stay in cast badges /
+    // panels). With emotions off, no tag is shown.
+    const emoKey = emo ? emo.trim().toLowerCase() : "";
+    const tag = (S.chat && S.chat.settings.emotions && emoKey && P.EMOTION_ICON[emoKey])
+      ? ` <span class="emo-tag" title="${h(emoKey)}">(${h(emoKey)})</span>` : "";
+    return `<strong class="spk"${color ? ` style="color:${color}"` : ""}>${name}</strong>${tag}`;
   });
   // Quoted dialogue after a speaker tag gets its own color (distinct from
   // narration prose) so speech is easy to pick out while reading.
   html = html.replace(
-    /(<strong class="spk"(?:\s+style="[^"]*")?>[^<]*<\/strong>(?:\s*<span class="emo"[^>]*>[^<]*<\/span>)?)\s*:?\s*&quot;([\s\S]*?)&quot;/g,
+    /(<strong class="spk"(?:\s+style="[^"]*")?>[^<]*<\/strong>(?:\s*<span class="emo-tag"[^>]*>[^<]*<\/span>)?)\s*:?\s*&quot;([\s\S]*?)&quot;/g,
     (match, head, body) => `${head}: <span class="dlg">&quot;${body}&quot;</span>`
   );
   return html;
@@ -1622,11 +1668,17 @@ function panelAdvanced() {
     <h4>Key</h4>
     <div class="kv"><div><span>Signed in as</span><span>${h(S.keyLabel)}</span></div>
     <div><span>Storage namespace</span><span class="mono small">${h(S.ns.slice(0, 12))}…</span></div></div>
+    ${S.bnetOnly ? `
+    <p class="dim small"><strong>BeaverNet-only mode.</strong> LLM chat works; embeddings, rerank, vision, TTS and image generation are disabled. Log into the TabbyAPI server to unlock them.</p>
+    <div class="row wrap">
+      <button class="primary small" id="key-login-server">Login to TabbyAPI server</button>
+      <button class="secondary small" id="key-logout">Sign out</button>
+    </div>` : `
     <div class="row wrap">
       <button class="secondary small" id="key-remember">Remember key on device</button>
       <button class="secondary small" id="key-switch">Switch key</button>
       <button class="secondary small" id="key-logout">Sign out</button>
-    </div>`;
+    </div>`}`;
 }
 
 function bindPanel(body) {
@@ -1743,7 +1795,15 @@ function bindPanel(body) {
     const modelSel = body.querySelector("#bn-model");
     const customInp = body.querySelector("#bn-custom");
     bnEnable.addEventListener("change", async () => { S.bnet.enabled = bnEnable.checked; S.bnetPrefer = ""; await saveBnet(); updateCtxMeter(); });
-    keyInp.addEventListener("change", async () => { S.bnet.key = keyInp.value.trim(); await saveBnet(); });
+    keyInp.addEventListener("change", async () => {
+      const k = keyInp.value.trim();
+      if (S.bnetOnly) {
+        // In public mode the bn- key IS the identity (storage namespace) — re-enter.
+        if (k !== S.bnet.key) await enterBnetOnly(k);
+        return;
+      }
+      S.bnet.key = k; await saveBnet();
+    });
     modelSel.addEventListener("change", async () => { S.bnet.model = modelSel.value; S.bnetPrefer = ""; await saveBnet(); updateCtxMeter(); });
     customInp.addEventListener("change", async () => { S.bnet.custom = customInp.value.trim(); S.bnetPrefer = ""; await saveBnet(); updateCtxMeter(); });
     on("bn-check", async () => {
@@ -1875,6 +1935,7 @@ function bindPanel(body) {
   on("key-remember", () => { store.rememberKey(S.keyLabel, S.key, S.ns); toast("Key remembered on this device.", "ok"); });
   on("key-switch", () => { store.clearSessionKey(); showLogin(store.rememberedKeys()); });
   on("key-logout", logout);
+  on("key-login-server", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
   // Cast sprites (async fill)
   fillCastSprites();
 }
@@ -2260,6 +2321,7 @@ function renderAttachments() {
 }
 
 async function attachImage() {
+  if (S.bnetOnly) { toast("Image attachments need a TabbyAPI login (BeaverNet is text-only).", "warn"); return; }
   if (!S.feat.vision) { toast("No vision model loaded on this server.", "warn"); return; }
   const f = await pickFile("image/*");
   if (!f) return;
@@ -2292,6 +2354,7 @@ function wire() {
     else personaEditor(null);
   });
   $("side-gen").addEventListener("click", () => generateCharacterDialog());
+  $("bnet-login").addEventListener("click", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();

@@ -95,6 +95,11 @@ export function setSessionKey(label, key, ns) {
   sessionStorage.setItem(SS_KEY, JSON.stringify({ label, key, ns }));
 }
 
+// Public BeaverNet-only session (no TabbyAPI key). bnKey may be empty (anonymous).
+export function setSessionBnet(bnKey, ns) {
+  sessionStorage.setItem(SS_KEY, JSON.stringify({ bnetOnly: true, bnKey: bnKey || "", ns, label: "BeaverNet" }));
+}
+
 export function sessionKey() {
   try {
     return JSON.parse(sessionStorage.getItem(SS_KEY) || "null");
