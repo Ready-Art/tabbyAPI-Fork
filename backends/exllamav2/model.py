@@ -509,6 +509,17 @@ class ExllamaV2Container(BaseModelContainer):
         os.environ["EXL2_HEAD_WEIGHTS"] = _head_wmode
         os.environ["EXL2_HEAD_INT8"] = "1" if _head_wmode == "int8" else "0"
 
+        # Per-layer on-demand requant (ReadyArt fork; default off). Read by the
+        # fork's load path (exllamav2/requant.py), so set it before load. The map
+        # crosses as JSON; the never-upcast guard is enforced in the fork.
+        os.environ["EXL2_REQUANT_WEIGHTS"] = str(
+            unwrap(kwargs.get("requant_weights"), "off") or "off").strip().lower()
+        _rq_map = unwrap(kwargs.get("requant_map"), None)
+        if _rq_map:
+            os.environ["EXL2_REQUANT_MAP"] = json.dumps(_rq_map)
+        elif "EXL2_REQUANT_MAP" in os.environ:
+            del os.environ["EXL2_REQUANT_MAP"]
+
         # MoE expert CPU/RAM offload by count (ReadyArt fork; default 0 = off). Read
         # by the MoE MLP constructor, so set it before load.
         os.environ["EXL2_MOE_OFFLOAD"] = str(
@@ -1842,6 +1853,25 @@ class ExllamaV2Container(BaseModelContainer):
             )
         finally:
             self._tp_recovering = False
+
+    async def requantize_layers(self, spec: dict):
+        """Per-layer on-demand weight requantization (hot swap). Runs only while
+        the model is IDLE (no active jobs): requantizing frees graph-baked weight
+        addresses, so an in-flight forward would read freed memory. MP broadcasts
+        the identical spec to every rank; each releases its TP graphs (recapture)."""
+        if not self.loaded or self.model is None:
+            raise RuntimeError("requant: no model loaded")
+        if self.active_job_ids:
+            raise RuntimeError(
+                "requant: model is busy (active generation); retry when idle")
+        target = self.tp_group if self.tp_group is not None else self.model
+        if not hasattr(target, "requantize_layers"):
+            raise RuntimeError("requant: backend does not support requantization")
+        async with self.load_lock:
+            if self.active_job_ids:
+                raise RuntimeError("requant: model became busy; retry when idle")
+            report = await asyncio.to_thread(target.requantize_layers, spec)
+        return report
 
     def get_loras(self):
         """Convenience function to get all loras."""

@@ -724,6 +724,35 @@ class ModelConfig(BaseConfigModel):
             "LoRA replacement heads stay fp16."
         ),
     )
+    requant_weights: Optional[Literal["off", "int4", "q6", "int8", "fp16"]] = Field(
+        "off",
+        description=(
+            "Per-layer on-demand weight requantization for EXL2.5 target layers\n"
+            "(default: off). ExllamaV2 ReadyArt fork only. Sets EXL2_REQUANT_WEIGHTS.\n"
+            "Applied at LOAD to every eligible linear: dequantize the layer and\n"
+            "re-quantize weight-only to the target (int4/q6/int8; fp16 keeps dense).\n"
+            "HARD never-upcast guard: a layer may only keep or LOWER precision — an\n"
+            "8-bpw layer can go int8/q6/int4 but a 4-bpw layer can ONLY go int4;\n"
+            "fp16 is legal only for an already-fp16 source. Lower-bpw layers are\n"
+            "skipped + counted in the load log. The guard compares NOMINAL bits\n"
+            "(scale overhead ignored: int8 grp128 ~8.06 bpw, q6 ~6.5 bpw).\n"
+            "lm_head is excluded (use head_weights). Row-parallel shards\n"
+            "(o_proj/down_proj) and in-process-TP list shards stay EXL2.5 in v1.\n"
+            "Use requant_map for per-layer targets and the admin hot-swap endpoint\n"
+            "for runtime changes."
+        ),
+    )
+    requant_map: Optional[dict] = Field(
+        None,
+        description=(
+            "Per-layer requant targets (complex option). Mapping of module-key\n"
+            "fnmatch pattern (e.g. '*.layers.10.*', 'model.layers.5.mlp.gate_proj')\n"
+            "or decimal layer index -> target (int4/q6/int8/fp16). Overrides\n"
+            "requant_weights for matched layers. Sets EXL2_REQUANT_MAP (JSON).\n"
+            "Illegal upcast attempts on an explicitly-mapped layer are REJECTED\n"
+            "with a clear error (never-upcast guard). ExllamaV2 ReadyArt fork only."
+        ),
+    )
     moe_offload_experts: Optional[int] = Field(
         0,
         description=(

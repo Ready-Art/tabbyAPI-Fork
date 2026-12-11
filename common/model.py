@@ -259,6 +259,11 @@ async def unload_loras():
     await container.unload(loras_only=True)
 
 
+async def requantize_layers(spec: dict):
+    """Wrapper for per-layer on-demand weight requantization (hot swap)."""
+    return await container.requantize_layers(spec)
+
+
 async def load_embedding_model(model_path: pathlib.Path, **kwargs):
     global embeddings_container
 

@@ -160,7 +160,15 @@ class _QW:
 
 def _quantize(w: torch.Tensor, mode: str) -> _QW:
     """Quantize a full fp32 (N, K) weight. Slice-then-quantize is used for TP shards
-    so every shard carries a self-consistent, kernel-legal quantization."""
+    so every shard carries a self-consistent, kernel-legal quantization.
+
+    Honors the shared never-upcast guard (exllamav2.requant): the vision tower
+    source is dense fp32 (>=16 bpw), so every target (int4/q6/int8/fp16) is a legal
+    downcast. The guard is asserted here so the vision family obeys the same rule
+    as the EXL2.5 target layers and the MTP/EAGLE/head weight options."""
+    from exllamav2.requant import guard_allows
+    if mode in ("int4", "q6", "int8", "fp16") and not guard_allows(16.0, mode):
+        raise ValueError(f"vision requant: illegal upcast to {mode} (never-upcast guard)")
     w = w.float()
     N, K = w.shape
     if mode == "int8":

@@ -316,6 +316,42 @@ async def unload_loras():
     await model.unload_loras()
 
 
+@router.post(
+    "/v1/model/requant",
+    dependencies=[Depends(check_admin_key), Depends(check_model_container)],
+)
+async def requantize_layers(request: Request):
+    """Per-layer on-demand weight requantization (hot swap, admin only).
+
+    Body: {"target": "int4|q6|int8|fp16"} (all eligible layers) and/or
+    {"map": {"<module-key fnmatch | layer index>": "<target>"}}. Enforces the
+    never-upcast guard (a layer may only keep or lower precision). Requires the
+    model to be IDLE; releases + recaptures CUDA graphs. MP applies the identical
+    decision on every rank. Returns a report {requanted, rejected, by_target}."""
+
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        raise HTTPException(400, "requant: body must be a JSON object")
+    spec = {}
+    if data.get("target"):
+        spec["target"] = data["target"]
+    if data.get("map"):
+        spec["map"] = data["map"]
+    if not spec:
+        raise HTTPException(400, "requant: provide 'target' and/or 'map'")
+
+    try:
+        report = await model.requantize_layers(spec)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return JSONResponse(content=report)
+
+
 @router.get("/v1/model/embedding/list", dependencies=[Depends(check_api_key)])
 async def list_embedding_models(request: Request) -> ModelList:
     """
