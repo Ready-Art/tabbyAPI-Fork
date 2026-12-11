@@ -128,7 +128,7 @@ button:disabled { opacity: .5; cursor: default; }
 .md blockquote { border-left: 3px solid var(--accent); margin: 6px 0; padding: 2px 10px; color: var(--fg-dim); }
 .spk { font-weight: 700; }
 .dlg { color: var(--dialog); }
-.emo { font-size: 13px; }
+.emo { font-size: 20px; vertical-align: -3px; }
 .thought { margin-bottom: 6px; font-size: 13px; color: var(--fg-dim); }
 .thought summary { cursor: pointer; }
 .thought .md { background: var(--bg2); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 4px; max-height: 240px; overflow-y: auto; }

@@ -320,3 +320,129 @@ export async function exportCardPng(c, avatarDataUrl) {
   const withText = pngInsertText(pngBytes, "chara", utf8ToB64(json));
   return new Blob([withText], { type: "image/png" });
 }
+
+// ---------------------------------------------------------------- lorebook formats
+// SillyTavern world-info <-> rpchat book conversion + multi-format import
+// detection. ST-only fields (position/depth, recursion flags, groups,
+// sticky/cooldown/delay, triggers, characterFilter, ...) have no /chat
+// equivalent: dropped on import, defaulted on export.
+
+function stEntryToRpchat(e, i) {
+  const prob = typeof e.probability === "number" ? e.probability : 100;
+  return {
+    id: "e" + (e.uid ?? i),
+    keys: (e.key || []).map((k) => String(k).trim()).filter(Boolean),
+    secondaryKeys: (e.keysecondary || []).map((k) => String(k).trim()).filter(Boolean),
+    content: String(e.content || ""),
+    comment: String(e.comment || ""),
+    constant: !!e.constant,
+    selective: !!e.selective,
+    probability: e.useProbability === false ? 1 : Math.min(1, Math.max(0, prob / 100)),
+    order: typeof e.order === "number" ? e.order : 100,
+    enabled: !e.disable,
+    // ST unset = substring matching (its global default is off); /chat's own
+    // default is whole-word, so pin the ST behavior explicitly.
+    wholeWords: e.matchWholeWords == null ? false : !!e.matchWholeWords,
+  };
+}
+
+export function bookToStWorldInfo(b) {
+  const entries = {};
+  (b.entries || []).forEach((e, i) => {
+    entries[String(i)] = {
+      uid: i,
+      key: e.keys || [],
+      keysecondary: e.secondaryKeys || [],
+      comment: e.comment || "",
+      content: e.content || "",
+      constant: !!e.constant,
+      vectorized: false,
+      selective: !!e.selective,
+      selectiveLogic: 0,
+      addMemo: true,
+      order: e.order ?? 100,
+      position: 0,
+      disable: e.enabled === false,
+      ignoreBudget: false,
+      excludeRecursion: false,
+      preventRecursion: false,
+      matchPersonaDescription: false,
+      matchCharacterDescription: false,
+      matchCharacterPersonality: false,
+      matchCharacterDepthPrompt: false,
+      matchScenario: false,
+      matchCreatorNotes: false,
+      delayUntilRecursion: false,
+      probability: Math.round((e.probability ?? 1) * 100),
+      useProbability: true,
+      depth: 4,
+      outletName: "",
+      group: "",
+      groupOverride: false,
+      groupWeight: 100,
+      scanDepth: null,
+      caseSensitive: null,
+      matchWholeWords: e.wholeWords !== false,
+      useGroupScoring: null,
+      automationId: "",
+      role: null,
+      sticky: 0,
+      cooldown: 0,
+      delay: 0,
+      triggers: [],
+      displayIndex: i,
+      characterFilter: { isExclude: false, names: [], tags: [] },
+    };
+  });
+  return { entries };
+}
+
+// Detect + convert a lorebook JSON file into rpchat book records. Accepts:
+// rpchat bundle (books only), a single rpchat book, ST world-info
+// ({entries:{...}} or an entry array), or an ST card with character_book.
+// Character-bound books become world books: their character isn't imported.
+export function lorebooksFromJson(raw, ns) {
+  if (!raw || typeof raw !== "object") throw new Error("Not a lorebook JSON file.");
+  const mkBook = (name, entries) => ({
+    id: uid(), ns, name: String(name || "Imported lorebook").slice(0, 80),
+    scope: "world", characterId: null, entries, createdAt: Date.now(),
+  });
+  const normEntry = (e, i) => {
+    const out = {
+      id: String(e.id ?? "e" + i),
+      keys: Array.isArray(e.keys) ? e.keys.map(String) : [],
+      secondaryKeys: Array.isArray(e.secondaryKeys) ? e.secondaryKeys.map(String) : [],
+      content: String(e.content || ""),
+      comment: String(e.comment || ""),
+      constant: !!e.constant,
+      selective: !!e.selective,
+      probability: typeof e.probability === "number" ? Math.min(1, Math.max(0, e.probability)) : 1,
+      order: typeof e.order === "number" ? e.order : 100,
+      enabled: e.enabled !== false,
+    };
+    if (typeof e.wholeWords === "boolean") out.wholeWords = e.wholeWords;
+    if (Array.isArray(e.vector)) out.vector = e.vector;
+    return out;
+  };
+  const stEntries = (entries) => {
+    const list = Array.isArray(entries) ? entries : Object.values(entries || {});
+    return list.map((e, i) => stEntryToRpchat(e, i));
+  };
+  if (raw.rpchat != null) {
+    if (raw.rpchat !== 1) throw new Error("Unsupported bundle version.");
+    const books = (raw.books || []).filter((b) => b && Array.isArray(b.entries));
+    if (!books.length) throw new Error("Bundle contains no lorebooks.");
+    return books.map((b) => mkBook(b.name, b.entries.map(normEntry)));
+  }
+  if (raw.entries && typeof raw.entries === "object") {
+    const list = Array.isArray(raw.entries) ? raw.entries : Object.values(raw.entries);
+    const stLike = !Array.isArray(raw.entries) ||
+      list.some((e) => e && typeof e === "object" && ("key" in e || "uid" in e));
+    return [mkBook(raw.name, stLike ? stEntries(raw.entries) : list.map(normEntry))];
+  }
+  const d = raw.data && typeof raw.data === "object" ? raw.data : raw;
+  if (d.character_book && d.character_book.entries) {
+    return [mkBook(d.character_book.name || d.name, stEntries(d.character_book.entries))];
+  }
+  throw new Error("Unrecognized lorebook format (rpchat bundle/book, SillyTavern world-info, or a card with character_book).");
+}

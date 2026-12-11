@@ -263,7 +263,7 @@ export function defaultChatSettings() {
     stop: [],
     banRegex: [],
     displayRules: [],
-    reasoningEffort: "auto",
+    reasoningEffort: "medium",
     reasoningBudget: 0,
     logprobs: false,
     topLogprobs: 3,

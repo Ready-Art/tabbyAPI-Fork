@@ -1140,7 +1140,7 @@ function panelCast() {
       ${avatarHtml(c, 40)}
       <div class="cast-main">
         <div class="cast-name" style="color:${validColor(c.color) || "inherit"}">${h(c.name)}
-          <span class="emo-badge" data-name="${h(c.name)}">${emo ? (P.EMOTION_ICON[emo.emotion] || "") + " " + h(emo.emotion) : "😐 neutral"}</span>
+          <span class="emo-badge" data-name="${h(c.name)}"><span class="emo">${emo ? P.EMOTION_ICON[emo.emotion] || "😐" : "😐"}</span> ${emo ? h(emo.emotion) : "neutral"}</span>
         </div>
         <div class="cast-voice dim small">voice: ${h(c.voice || "narrator default")}</div>
       </div>
@@ -1167,7 +1167,7 @@ function panelCast() {
 function renderCastEmotions() {
   document.querySelectorAll(".emo-badge").forEach((b) => {
     const emo = S.chat && S.chat.emotions[b.dataset.name];
-    b.textContent = emo ? (P.EMOTION_ICON[emo.emotion] || "") + " " + emo.emotion : "😐 neutral";
+    b.innerHTML = `<span class="emo">${emo ? P.EMOTION_ICON[emo.emotion] || "😐" : "😐"}</span> ${emo ? h(emo.emotion) : "neutral"}`;
   });
 }
 
@@ -1639,7 +1639,11 @@ function bookEditor(existing) {
      <h4>Entries</h4>
      <div id="be-entries"></div>
      <button class="secondary small" id="be-add">+ Add entry</button>
-     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="be-save">Save</button></div>`,
+     <div class="modal-actions">
+       <button class="secondary" id="be-export-json">Export JSON</button>
+       <button class="secondary" id="be-export-st">Export ST</button>
+       <span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="be-save">Save</button>
+     </div>`,
     { wide: true }
   );
   const entries = JSON.parse(JSON.stringify(b.entries || []));
@@ -1684,6 +1688,22 @@ function bookEditor(existing) {
   root.querySelector("#be-add").addEventListener("click", () => {
     entries.push({ id: store.uid(), keys: [], secondaryKeys: [], content: "", comment: "", constant: false, selective: false, probability: 1, order: 100, enabled: true, _open: true });
     renderEntries();
+  });
+  const exportBook = () => ({
+    ...b,
+    name: root.querySelector("#be-name").value.trim() || b.name || "lorebook",
+    scope: root.querySelector("#be-scope").value,
+    characterId: root.querySelector("#be-scope").value === "character" ? root.querySelector("#be-char").value || null : null,
+    entries: entries.map(({ _open, ...rest }) => rest),
+  });
+  root.querySelector("#be-export-json").addEventListener("click", () => {
+    const bk = exportBook();
+    const bundle = { rpchat: store.BUNDLE_VERSION, exportedAt: new Date().toISOString(), chats: [], characters: [], books: [bk], personas: [] };
+    download(`${bk.name.replace(/[^\w-]+/g, "_").slice(0, 40) || "lorebook"}.json`, new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" }));
+  });
+  root.querySelector("#be-export-st").addEventListener("click", () => {
+    const bk = exportBook();
+    download(`${bk.name.replace(/[^\w-]+/g, "_").slice(0, 40) || "lorebook"}-sillytavern.json`, new Blob([JSON.stringify(M.bookToStWorldInfo(bk), null, 2)], { type: "application/json" }));
   });
   root.querySelector("#be-save").addEventListener("click", async () => {
     const name = root.querySelector("#be-name").value.trim();
@@ -1878,6 +1898,21 @@ function wire() {
       toast(`Imported character "${c.name}".`, "ok");
     } catch (e) {
       toast("Card import failed: " + e.message, "bad", 6000);
+    }
+  });
+  $("btn-import-book").addEventListener("click", async () => {
+    const f = await pickFile(".json,application/json");
+    if (!f) return;
+    try {
+      const books = M.lorebooksFromJson(JSON.parse(await f.text()), S.ns);
+      for (const b of books) {
+        await store.put("books", b);
+        S.books.push(b);
+      }
+      renderAll();
+      toast(`Imported ${books.length} lorebook${books.length === 1 ? "" : "s"} (${books.reduce((s, b) => s + b.entries.length, 0)} entries).`, "ok", 6000);
+    } catch (e) {
+      toast("Lorebook import failed: " + e.message, "bad", 6000);
     }
   });
 }
