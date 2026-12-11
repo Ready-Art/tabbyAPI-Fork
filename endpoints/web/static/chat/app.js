@@ -18,6 +18,7 @@ const S = {
   limits: null,
   ns: null, key: null, keyLabel: "",
   bnetOnly: false, // public BeaverNet-only mode: LLM chat only, no TabbyAPI login
+  bnetBannerDismissed: false, // in-memory so dismiss works even if localStorage is blocked
   chats: [], characters: [], books: [], personas: [],
   chat: null,
   sideTab: "chats",
@@ -213,6 +214,7 @@ async function enterBnetOnly(bnKey) {
   S.keyLabel = bnKey ? "BeaverNet key" : "BeaverNet (anonymous)";
   S.ns = (await store.sha256hex("bnet-only:" + (bnKey || "anonymous"))).slice(0, 32);
   store.setSessionBnet(bnKey, S.ns);
+  loadBnetBannerDismissed();
   S.limits = null;
   S.feat = { embeddings: false, rerank: false, vision: false, tts: false, comfyui: false };
   S.voices = [];
@@ -526,9 +528,15 @@ function renderAll() {
   if (dc) dc.checked = bnetBannerDismissed();
 }
 
+// In-memory is the source of truth so dismiss works even when localStorage is
+// blocked (private mode / quota); the persisted flag is loaded on enter and
+// written best-effort so it survives reloads where storage is available.
 function bnetBannerDismissed() {
-  try { return localStorage.getItem("rpchat.bnetBannerDismissed." + (S.ns || "anon")) === "1"; }
-  catch { return false; }
+  return !!S.bnetBannerDismissed;
+}
+function loadBnetBannerDismissed() {
+  try { S.bnetBannerDismissed = localStorage.getItem("rpchat.bnetBannerDismissed." + (S.ns || "anon")) === "1"; }
+  catch { S.bnetBannerDismissed = false; }
 }
 
 function renderChatHeader() {
@@ -2365,10 +2373,13 @@ function wire() {
   $("side-gen").addEventListener("click", () => generateCharacterDialog());
   $("bnet-login").addEventListener("click", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
   $("bnet-dismiss").addEventListener("change", (e) => {
+    S.bnetBannerDismissed = e.target.checked;
     try {
       const k = "rpchat.bnetBannerDismissed." + (S.ns || "anon");
       if (e.target.checked) localStorage.setItem(k, "1"); else localStorage.removeItem(k);
-    } catch { /* storage unavailable */ }
+    } catch { /* storage unavailable — in-memory flag still hides it this session */ }
+    // Hide immediately, independent of renderAll succeeding.
+    $("bnet-banner").hidden = !(S.bnetOnly && !S.key) || S.bnetBannerDismissed;
     renderAll();
   });
   $("btn-send").addEventListener("click", () => {
