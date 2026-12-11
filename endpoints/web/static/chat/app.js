@@ -42,7 +42,7 @@ window.addEventListener("unhandledrejection", (e) => {
   const r = e.reason;
   console.error("[chat] unhandled rejection:", r, (r && r.stack) || "");
 });
-console.info("[chat] build v=20261211t");
+console.info("[chat] build v=20261211u");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -1914,13 +1914,14 @@ function panelAdvanced() {
       <div><span>${bnetActive() ? (activeBnetContext() ? "BeaverNet context (" + h(activeBnetContext().src) + ")" : "BeaverNet context (estimate)") : "Server max_seq_len"}</span><span>${activeContextLen().toLocaleString()}</span></div>
     </div>
     <p class="dim small">Continuations are append-only → cached K/V is reused, no re-prefill. Edits to old messages or the system block reprocess their suffix.</p>
-    <h4>Data</h4>
+    <h4>Data — global backup / restore</h4>
     <div class="row wrap">
+      <button class="primary small" id="backup-all">Backup everything</button>
+      <button class="secondary small" id="restore-all">Restore everything</button>
       <button class="secondary small" id="exp-chat">Export this chat</button>
-      <button class="secondary small" id="exp-all">Export everything</button>
-      <button class="secondary small" id="imp-all">Import bundle</button>
     </div>
-    <label class="check"><input type="checkbox" id="exp-assets"> Include generated images in export</label>
+    <label class="check"><input type="checkbox" id="exp-assets"> Include generated images in chat export</label>
+    <p class="dim small"><strong>Backup everything</strong> saves ALL chats, characters, lorebooks, personas, generated images and settings (sampler presets, BeaverNet config, active chat) to one JSON file. <strong>Restore</strong> merges it into the current data or replaces everything. Your server API keys are never included.</p>
     <h4>Key</h4>
     <div class="kv"><div><span>Signed in as</span><span>${h(S.keyLabel)}</span></div>
     <div><span>Storage namespace</span><span class="mono small">${h(S.ns.slice(0, 12))}…</span></div></div>
@@ -2187,21 +2188,50 @@ function bindPanel(body) {
     const bundle = await store.exportBundle(S.ns, { includeAssets: body.querySelector("#exp-assets").checked, chatId: S.chat.id });
     download(`rpchat-${S.chat.title.replace(/[^\w-]+/g, "_").slice(0, 40)}.json`, new Blob([JSON.stringify(bundle)], { type: "application/json" }));
   });
-  on("exp-all", async () => {
-    const bundle = await store.exportBundle(S.ns, { includeAssets: body.querySelector("#exp-assets").checked });
-    download("rpchat-export.json", new Blob([JSON.stringify(bundle)], { type: "application/json" }));
+  on("backup-all", async () => {
+    try {
+      const bundle = await store.exportBundle(S.ns, { includeAssets: true, includePrefs: true });
+      const day = new Date().toISOString().slice(0, 10);
+      download(`rpchat-backup-${day}.json`, new Blob([JSON.stringify(bundle)], { type: "application/json" }));
+      toast(`Backup saved: ${bundle.chats.length} chats, ${bundle.characters.length} characters, ${bundle.books.length} books, ${bundle.personas.length} personas, ${(bundle.assets || []).length} images, ${(bundle.prefs || []).length} settings.`, "ok", 7000);
+    } catch (e) {
+      toast("Backup failed: " + e.message, "bad", 7000);
+    }
   });
-  on("imp-all", async () => {
+  on("restore-all", async () => {
     const f = await pickFile(".json,application/json");
     if (!f) return;
-    try {
-      const counts = await store.importBundle(S.ns, await f.text());
-      toast(`Imported: ${counts.chats} chats, ${counts.characters} characters, ${counts.books} books, ${counts.personas} personas, ${counts.assets} images.`, "ok", 7000);
-      await loadData();
-      renderAll();
-    } catch (e) {
-      toast("Import failed: " + e.message, "bad", 7000);
-    }
+    let raw;
+    try { raw = JSON.parse(await f.text()); }
+    catch { toast("Restore failed: the file is not valid JSON.", "bad", 7000); return; }
+    const n = (k) => (raw && Array.isArray(raw[k]) ? raw[k].length : 0);
+    const { root, close } = modal(
+      `<h3>Restore everything</h3>
+       <div class="modal-body">
+         <p>This backup contains <strong>${n("chats")} chats, ${n("characters")} characters, ${n("books")} books, ${n("personas")} personas, ${n("assets")} images, ${n("prefs")} settings</strong>.</p>
+         <p class="dim small"><strong>Merge</strong> — keep your current data and add the backup contents (ids are remapped; nothing is overwritten).</p>
+         <p class="dim small"><strong>Replace</strong> — erase ALL current chat data in this namespace, then restore the backup. This cannot be undone.</p>
+       </div>
+       <div class="modal-actions">
+         <button class="secondary" data-close>Cancel</button>
+         <span class="spacer"></span>
+         <button class="secondary" id="restore-replace">Replace</button>
+         <button class="primary" id="restore-merge">Merge</button>
+       </div>`
+    );
+    const doImport = async (replace) => {
+      close();
+      try {
+        const counts = await store.importBundle(S.ns, raw, { replace });
+        toast(`Restored: ${counts.chats} chats, ${counts.characters} characters, ${counts.books} books, ${counts.personas} personas, ${counts.assets} images, ${counts.prefs} settings.`, "ok", 7000);
+        await loadData();
+        renderAll();
+      } catch (e) {
+        toast("Restore failed: " + e.message, "bad", 7000);
+      }
+    };
+    root.querySelector("#restore-merge").addEventListener("click", () => doImport(false));
+    root.querySelector("#restore-replace").addEventListener("click", () => doImport(true));
   });
   on("key-remember", () => { store.rememberKey(S.keyLabel, S.key, S.ns); toast("Key remembered on this device.", "ok"); });
   on("key-switch", () => { store.clearSessionKey(); showLogin(store.rememberedKeys()); });

@@ -219,7 +219,7 @@ export async function pruneAssets(ns, keepBytes) {
 
 export const BUNDLE_VERSION = 1;
 
-export async function exportBundle(ns, { includeAssets = false, chatId = null } = {}) {
+export async function exportBundle(ns, { includeAssets = false, chatId = null, includePrefs = false } = {}) {
   const grab = async (store) => {
     const rows = await allByNs(store, ns);
     return chatId && store === "chats" ? rows.filter((c) => c.id === chatId) : rows;
@@ -240,7 +240,30 @@ export async function exportBundle(ns, { includeAssets = false, chatId = null } 
       bundle.assets.push({ ...a, blob: undefined, dataUrl: await blobToDataUrl(a.blob) });
     }
   }
+  // Global full-state backup: per-user prefs (sampler presets, BeaverNet config,
+  // active chat). Stored as {name, value} so they restore into any namespace.
+  // The server API key vault is NEVER exported (keys stay on this origin).
+  if (includePrefs && !chatId) {
+    bundle.prefs = (await allByNs("kv", ns)).map((r) => ({ name: r.id.slice(ns.length + 1), value: r.value }));
+  }
   return bundle;
+}
+
+// Erase every record in this namespace across all content stores (used by a
+// full-state REPLACE restore). The key vault (localStorage/session) is untouched.
+export async function clearNs(ns) {
+  const db = await openDB();
+  for (const store of STORES) {
+    await new Promise((resolve, reject) => {
+      const t = db.transaction(store, "readwrite");
+      const idx = t.objectStore(store).index("ns");
+      const req = idx.getAllKeys(ns);
+      req.onsuccess = () => { for (const k of req.result || []) t.objectStore(store).delete(k); };
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error("transaction aborted"));
+    });
+  }
 }
 
 export function blobToDataUrl(blob) {
@@ -276,14 +299,17 @@ function sanitize(value) {
   return value;
 }
 
-export async function importBundle(ns, raw) {
+export async function importBundle(ns, raw, { replace = false } = {}) {
   if (typeof raw === "string") {
     if (raw.length > 200 * 1024 * 1024) throw new Error("Bundle too large (200 MB cap).");
     raw = JSON.parse(raw);
   }
   raw = sanitize(raw);
   if (!raw || raw.rpchat !== BUNDLE_VERSION) throw new Error("Not a Roleplay Chat bundle (version mismatch).");
-  const counts = { chats: 0, characters: 0, books: 0, personas: 0, assets: 0 };
+  // A full-state REPLACE restore erases the current namespace first (the caller
+  // confirms this explicitly). Merge (default) adds alongside existing data.
+  if (replace) await clearNs(ns);
+  const counts = { chats: 0, characters: 0, books: 0, personas: 0, assets: 0, prefs: 0 };
   const idMap = new Map();
   const remap = (id) => {
     if (typeof id !== "string" || !id) return id;
@@ -294,6 +320,7 @@ export async function importBundle(ns, raw) {
     for (const rec of raw[store] || []) {
       if (!rec || typeof rec !== "object") continue;
       const copy = { ...rec, id: remap(rec.id), ns };
+      if (store === "characters" && rec.lorebookId) copy.lorebookId = remap(rec.lorebookId);
       if (store === "chats") {
         copy.characterIds = (copy.characterIds || []).map(remap);
         if (copy.charJoinReply && typeof copy.charJoinReply === "object") {
@@ -302,6 +329,13 @@ export async function importBundle(ns, raw) {
         }
         copy.personaId = copy.personaId ? remap(copy.personaId) : null;
         copy.bookIds = (copy.bookIds || []).map(remap);
+        if (copy.backgroundAsset) copy.backgroundAsset = remap(copy.backgroundAsset);
+        // Lore activation uids are "bookId:entryId" — remap the book prefix so
+        // already-activated entries stay activated (entry ids are kept as-is).
+        copy.activated = (copy.activated || []).map((u) => {
+          const i = String(u).indexOf(":");
+          return i > 0 ? remap(String(u).slice(0, i)) + String(u).slice(i) : u;
+        });
         for (const m of copy.messages || []) {
           if (m && m.id) m.id = remap(m.id);
         }
@@ -322,6 +356,13 @@ export async function importBundle(ns, raw) {
       });
       counts.assets++;
     } catch { /* skip corrupt asset */ }
+  }
+  for (const p of raw.prefs || []) {
+    if (!p || typeof p.name !== "string" || !p.name) continue;
+    let value = p.value;
+    if (p.name === "activeChat" && value) value = remap(value);
+    await put("kv", { id: ns + ":" + p.name, ns, value });
+    counts.prefs++;
   }
   return counts;
 }
