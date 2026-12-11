@@ -519,7 +519,16 @@ function renderAll() {
   renderComposerOpts();
   updateCtxMeter();
   $("btn-attach").hidden = S.bnetOnly;
-  $("bnet-banner").hidden = !S.bnetOnly;
+  // The banner is ONLY for public BeaverNet-only mode. It must disappear once the
+  // user is logged into TabbyAPI (a server key is present), and can be dismissed.
+  $("bnet-banner").hidden = !(S.bnetOnly && !S.key) || bnetBannerDismissed();
+  const dc = $("bnet-dismiss");
+  if (dc) dc.checked = bnetBannerDismissed();
+}
+
+function bnetBannerDismissed() {
+  try { return localStorage.getItem("rpchat.bnetBannerDismissed." + (S.ns || "anon")) === "1"; }
+  catch { return false; }
 }
 
 function renderChatHeader() {
@@ -2355,6 +2364,13 @@ function wire() {
   });
   $("side-gen").addEventListener("click", () => generateCharacterDialog());
   $("bnet-login").addEventListener("click", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
+  $("bnet-dismiss").addEventListener("change", (e) => {
+    try {
+      const k = "rpchat.bnetBannerDismissed." + (S.ns || "anon");
+      if (e.target.checked) localStorage.setItem(k, "1"); else localStorage.removeItem(k);
+    } catch { /* storage unavailable */ }
+    renderAll();
+  });
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();

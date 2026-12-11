@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Roleplay Chat</title>
-<link rel="stylesheet" href="/web/static/chat.css?v=20261211m">
+<link rel="stylesheet" href="/web/static/chat.css?v=20261211n">
 </head>
 <body class="chat-body">
 
@@ -38,7 +38,11 @@
     </aside>
 
     <main id="chatpane">
-      <div id="bnet-banner" hidden>BeaverNet-only mode — LLM chat only. <button class="primary small" id="bnet-login">Login to TabbyAPI for all features</button></div>
+      <div id="bnet-banner" hidden>
+        <span>BeaverNet-only mode — LLM chat only.</span>
+        <button class="primary small" id="bnet-login">Login to TabbyAPI for all features</button>
+        <label class="check bnet-dismiss" title="Hide this notification"><input type="checkbox" id="bnet-dismiss"> Dismiss</label>
+      </div>
       <div id="compact-banner" hidden></div>
       <div id="messages"></div>
       <div id="composer">
@@ -67,6 +71,6 @@
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261211m"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261211n"></script>
 </body>
 </html>
