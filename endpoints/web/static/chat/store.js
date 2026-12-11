@@ -253,13 +253,14 @@ export async function importBundle(ns, raw) {
 // ---------------------------------------------------------------- defaults
 
 export function defaultSamplers() {
-  return {}; // empty = server defaults for everything
+  // New-chat defaults; cleared fields fall back to the server's defaults.
+  return { temperature: 0.8, top_p: 0.95 };
 }
 
 export function defaultChatSettings() {
   return {
     samplers: defaultSamplers(),
-    maxTokens: 800,
+    maxTokens: 4096,
     stop: [],
     banRegex: [],
     displayRules: [],

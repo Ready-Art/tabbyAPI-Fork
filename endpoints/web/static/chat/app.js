@@ -602,7 +602,7 @@ function buildRequest(chat, chars, pers, books) {
   const s = chat.settings;
   const body = {
     messages: P.buildMessages(chat, chars, pers, books),
-    max_tokens: s.maxTokens || 800,
+    max_tokens: s.maxTokens || 4096,
   };
   for (const [k, v] of Object.entries(s.samplers || {})) {
     if (v !== null && v !== undefined && v !== "") body[k] = v;
@@ -1193,7 +1193,7 @@ function panelSamplers() {
   const presets = Object.keys(S.samplerPresets);
   return `
     <div class="grid2">
-      <div><label>Max tokens</label><input type="number" data-set="maxTokens" data-num="1" min="1" max="32768" value="${S.chat.settings.maxTokens || 800}"></div>
+      <div><label>Max tokens</label><input type="number" data-set="maxTokens" data-num="1" min="1" max="32768" value="${S.chat.settings.maxTokens || 4096}"></div>
       <div><label>Preset</label><select id="preset-sel"><option value="">— load —</option>${presets.map((p) => `<option>${h(p)}</option>`).join("")}</select></div>
     </div>
     <div class="row"><input id="preset-name" placeholder="preset name" maxlength="40"><button class="secondary small" id="preset-save">Save preset</button></div>
