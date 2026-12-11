@@ -128,6 +128,27 @@ function maxTokensDefault() {
 function bnetActive() { return !!(S.bnet && S.bnet.enabled); }
 function bnetModel() { return ((S.bnet && (S.bnet.custom || S.bnet.model)) || "beaverlite").trim() || "beaverlite"; }
 async function saveBnet() { await store.setPref(S.ns, "bnet", S.bnet); }
+// Effective max context for the ACTIVE endpoint: the selected BeaverNet
+// model's advertised context_length (for beaverlite/pools, the last answering
+// model when known); otherwise the local server's max_seq_len. Unknown bnet
+// contexts fall back to the server value as an estimate.
+function activeBnetContext() {
+  const name = bnetModel();
+  const list = S.bnetModels || [];
+  let m = list.find((x) => x && x.id === name);
+  if (!m && S.bnetPrefer && (name === "beaverlite" || name.startsWith("@"))) {
+    m = list.find((x) => x && x.id === S.bnetPrefer);
+  }
+  const cl = m && m.limits && m.limits.context_length;
+  return cl ? { len: cl, src: m.id } : null;
+}
+function activeContextLen() {
+  if (bnetActive()) {
+    const bc = activeBnetContext();
+    if (bc) return bc.len;
+  }
+  return (S.info && S.info.model && S.info.model.max_seq_len) || 32768;
+}
 function persona() {
   return S.chat && S.chat.personaId ? S.personas.find((p) => p.id === S.chat.personaId) || null : null;
 }
@@ -605,7 +626,7 @@ async function applyBackground() {
 function ctxStats() {
   if (!S.chat) return { used: 0, budget: 1 };
   const used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks());
-  const budget = P.contextBudget(S.info, S.chat);
+  const budget = P.contextBudget(S.info, S.chat, activeContextLen());
   return { used, budget };
 }
 
@@ -1423,6 +1444,7 @@ async function refreshBnetModels() {
     S.bnetStatus = "Model list failed: " + api.featureNotice(e);
   }
   S.bnetLoading = false;
+  updateCtxMeter();
   if (S.panelTab === "provider") renderPanel();
 }
 
@@ -1443,9 +1465,9 @@ function panelAdvanced() {
     <h4>Context</h4>
     <div class="kv">
       <div><span>Estimated prompt</span><span>~${used.toLocaleString()} tok</span></div>
-      <div><span>Budget (max_seq_len − reserve)</span><span>${budget.toLocaleString()} tok</span></div>
+      <div><span>Budget (max context − reserve)</span><span>${budget.toLocaleString()} tok</span></div>
       <div><span>Calibration (tok/char)</span><span>${S.chat.calib ? S.chat.calib.toFixed(4) : "uncalibrated"}</span></div>
-      <div><span>Server max_seq_len</span><span>${(S.info && S.info.model && S.info.model.max_seq_len) || "?"}</span></div>
+      <div><span>${bnetActive() ? (activeBnetContext() ? "BeaverNet context (" + h(activeBnetContext().src) + ")" : "BeaverNet context (estimate)") : "Server max_seq_len"}</span><span>${activeContextLen().toLocaleString()}</span></div>
     </div>
     <p class="dim small">Continuations are append-only → cached K/V is reused, no re-prefill. Edits to old messages or the system block reprocess their suffix.</p>
     <h4>Data</h4>
@@ -1532,10 +1554,10 @@ function bindPanel(body) {
     const keyInp = body.querySelector("#bn-key");
     const modelSel = body.querySelector("#bn-model");
     const customInp = body.querySelector("#bn-custom");
-    bnEnable.addEventListener("change", async () => { S.bnet.enabled = bnEnable.checked; S.bnetPrefer = ""; await saveBnet(); });
+    bnEnable.addEventListener("change", async () => { S.bnet.enabled = bnEnable.checked; S.bnetPrefer = ""; await saveBnet(); updateCtxMeter(); });
     keyInp.addEventListener("change", async () => { S.bnet.key = keyInp.value.trim(); await saveBnet(); });
-    modelSel.addEventListener("change", async () => { S.bnet.model = modelSel.value; S.bnetPrefer = ""; await saveBnet(); });
-    customInp.addEventListener("change", async () => { S.bnet.custom = customInp.value.trim(); S.bnetPrefer = ""; await saveBnet(); });
+    modelSel.addEventListener("change", async () => { S.bnet.model = modelSel.value; S.bnetPrefer = ""; await saveBnet(); updateCtxMeter(); });
+    customInp.addEventListener("change", async () => { S.bnet.custom = customInp.value.trim(); S.bnetPrefer = ""; await saveBnet(); updateCtxMeter(); });
     on("bn-check", async () => {
       const st = body.querySelector("#bn-key-status");
       S.bnet.key = keyInp.value.trim();

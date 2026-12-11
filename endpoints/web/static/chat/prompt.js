@@ -146,8 +146,8 @@ export function chatTokenEstimate(chat, characters, persona, books) {
   return tokens;
 }
 
-export function contextBudget(info, chat) {
-  const maxSeq = (info && info.model && info.model.max_seq_len) || 32768;
+export function contextBudget(info, chat, maxSeqOverride) {
+  const maxSeq = maxSeqOverride || (info && info.model && info.model.max_seq_len) || 32768;
   const reserve = (chat.settings.maxTokens || 4096) + 256;
   return Math.max(1024, maxSeq - reserve);
 }
