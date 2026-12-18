@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Roleplay Chat</title>
 <script src="/web/static/theme.js?v=20261218a"></script>
-<link rel="stylesheet" href="/web/static/chat.css?v=20261218b">
+<link rel="stylesheet" href="/web/static/chat.css?v=20261218c">
 </head>
 <body class="chat-body">
 
@@ -46,14 +46,17 @@
       <div id="messages"></div>
       <div id="composer">
         <div id="attach-row"></div>
+        <div id="dice-tray" hidden></div>
         <div class="composer-row">
           <button id="btn-attach" class="icon-btn" title="Attach image (vision)" aria-label="Attach image">📎</button>
+          <button id="btn-dice" class="icon-btn" title="Roll dice (DnD check)" aria-label="Roll dice">🎲</button>
           <textarea id="input" rows="1" placeholder="Write your action or dialogue…"></textarea>
           <button id="btn-send" class="primary">Send</button>
         </div>
         <div class="composer-opts">
           <select id="reply-as" title="Who replies next"></select>
           <label class="check think"><input type="checkbox" id="think-cb"> <span id="think-label">Thinking: auto</span></label>
+          <span id="pending-roll" hidden></span>
           <span id="gen-stats" class="dim small"></span>
         </div>
       </div>
@@ -70,6 +73,6 @@
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261218b"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261218d"></script>
 </body>
 </html>

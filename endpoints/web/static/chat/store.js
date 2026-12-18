@@ -380,6 +380,7 @@ export function defaultChatSettings() {
     maxTokens: 0, // 0 = server default; app.js sets 4096 at creation when the key supports it
     stop: [],
     banRegex: [],
+    banPresets: [], // opt-in preset rule ids (presets.js); OFF by default
     displayRules: [],
     reasoningEffort: "medium",
     reasoningBudget: 0,
@@ -404,6 +405,7 @@ export function defaultChatSettings() {
     imgAutoSceneEvery: 10,
     sceneCast: null, // null = defaults (OFF); cast.js defaultSceneCast()
     personaBreakthroughTurn: 2, // assistant reply the inner persona surfaces from (persona.js)
+    dice: null, // null = defaults (d20, DC 15); dice.js diceSettings()
   };
 }
 

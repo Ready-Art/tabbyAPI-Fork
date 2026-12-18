@@ -179,6 +179,20 @@ button:disabled { opacity: .5; cursor: default; }
 .summary-msg { max-width: 860px; width: 100%; margin: 0 auto; font-size: 13.5px; }
 .summary-msg summary { cursor: pointer; color: var(--fg-dim); }
 .summary-msg .md { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin-top: 4px; }
+.dice-chip {
+  align-self: center; font-size: 12px; color: var(--fg-dim); background: var(--bg2);
+  border: 1px dashed var(--border); border-radius: 20px; padding: 3px 12px; max-width: 860px;
+}
+.dice-chip.oc-success, .dice-result.oc-success { color: var(--ok); border-color: var(--ok); }
+.dice-chip.oc-failure, .dice-result.oc-failure { color: var(--bad); border-color: var(--bad); }
+.dice-chip.oc-critical_success, .dice-result.oc-critical_success {
+  color: var(--ok); border-color: var(--ok); border-style: solid; font-weight: 700;
+  background: color-mix(in srgb, var(--ok) 12%, var(--bg2));
+}
+.dice-chip.oc-critical_failure, .dice-result.oc-critical_failure {
+  color: var(--bad); border-color: var(--bad); border-style: solid; font-weight: 700;
+  background: color-mix(in srgb, var(--bad) 12%, var(--bg2));
+}
 
 /* ---------- composer ---------- */
 #composer { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--bg2); padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
@@ -193,6 +207,19 @@ button:disabled { opacity: .5; cursor: default; }
 .composer-opts { display: flex; gap: 12px; align-items: center; max-width: 860px; margin: 6px auto 0; flex-wrap: wrap; }
 .composer-opts select { width: auto; font-size: 12.5px; padding: 4px 8px; }
 .composer-opts .check { margin: 0; font-size: 12.5px; }
+#pending-roll { display: inline-flex; gap: 2px; align-items: center; }
+#pending-roll .dice-chip { border-style: solid; }
+#pending-roll .icon-btn { min-height: 24px; padding: 2px 6px; font-size: 12px; }
+
+/* ---------- dice tray ---------- */
+#dice-tray { max-width: 860px; margin: 0 auto 8px; background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; }
+.dice-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dice-controls select { width: auto; font-size: 12.5px; padding: 4px 8px; }
+.dice-controls input[type="number"] { width: 64px; font-size: 12.5px; padding: 4px 6px; }
+.dice-controls #dice-attempt { flex: 1; min-width: 180px; font-size: 12.5px; padding: 4px 8px; }
+.dice-num { display: inline-flex; gap: 4px; align-items: center; font-size: 12.5px; color: var(--fg-dim); }
+.dice-result { margin-top: 6px; font-size: 14px; font-weight: 600; border: 1px dashed var(--border); border-radius: 8px; padding: 4px 10px; }
+#dice-result .dim { font-weight: 400; margin-top: 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* ---------- right panel ---------- */
 #panel { border-left: 1px solid var(--border); background: var(--bg2); display: flex; flex-direction: column; min-height: 0; }

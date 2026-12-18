@@ -8,6 +8,8 @@ import * as M from "./media.js";
 import * as C from "./cast.js";
 import * as PB from "./persona.js";
 import * as CG from "./chargen.js";
+import * as PR from "./presets.js";
+import * as D from "./dice.js";
 
 const $ = (id) => document.getElementById(id);
 const h = P.esc;
@@ -30,6 +32,8 @@ const S = {
   bnetModels: [], bnetLoaded: false, bnetLoading: false, bnetStatus: "", bnetPrefer: "",
   imgQueue: Promise.resolve(),
   speakingMsg: null,
+  pendingRoll: null, // { chatId, roll, judge, dc, attempt } — committed on Send
+  diceTrayOpen: false,
 };
 
 // Surface uncaught errors / promise rejections with a full stack. Firefox
@@ -45,7 +49,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261218b");
+console.info("[chat] build v=20261218d");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -541,6 +545,11 @@ function renderAll() {
   renderMessages();
   renderPanel();
   renderComposerOpts();
+  renderPendingRoll();
+  if (S.diceTrayOpen) {
+    if (S.chat) renderDiceTray();
+    else { S.diceTrayOpen = false; $("dice-tray").hidden = true; }
+  }
   updateCtxMeter();
   $("btn-attach").hidden = S.bnetOnly;
 }
@@ -578,6 +587,10 @@ function renderComposerOpts() {
 function msgHtml(m, isLastAssistant) {
   if (m.kind === "lore") {
     return `<div class="lore-chip" title="${h(m.content)}">📖 ${h(m.title || m.name || "lore")} <span class="dim small">injected</span></div>`;
+  }
+  if (m.kind === "dice") {
+    const oc = (m.roll && m.roll.outcome) || "roll";
+    return `<div class="dice-chip oc-${oc}" title="${h(m.content)}">🎲 ${h(D.chipLabel(m))}</div>`;
   }
   if (m.kind === "summary") {
     return `<div class="summary-msg"><details><summary>📜 Story summary (compacted)</summary><div class="md">${P.md(m.content)}</div></details></div>`;
@@ -794,7 +807,8 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "") {
   const stop = [...(s.stop || [])];
   if (pers && pers.name) stop.push(`\n${pers.name}:`);
   if (stop.length) body.stop = stop;
-  if ((s.banRegex || []).length) body.ban_regex = s.banRegex;
+  const bans = PR.mergedBanRegex(s);
+  if (bans.length) body.ban_regex = bans;
   if (s.reasoningEffort && s.reasoningEffort !== "auto") body.reasoning_effort = s.reasoningEffort;
   if (s.reasoningBudget > 0) body.reasoning_budget_tokens = s.reasoningBudget;
   if (s.logprobs) {
@@ -838,24 +852,40 @@ async function send() {
   if (S.streaming) return;
   if (!S.chat) { toast("Create a chat first.", "warn"); return; }
   const text = $("input").value.trim();
-  if (!text && !S.attachments.length) return;
+  const pending = S.pendingRoll && S.pendingRoll.chatId === S.chat.id ? S.pendingRoll : null;
+  if (!text && !S.attachments.length && !pending) return;
   if (S.attachments.length && !S.feat.vision) {
     toast("No vision model is loaded on this server — remove the attachments.", "bad");
     return;
   }
   const chat = S.chat;
   const chars = cast(), pers = persona();
+  // The roll commits as a permanent dice event right AFTER the action it
+  // judges (append-only; the message carries its own narrator directive).
+  const diceMsg = pending
+    ? D.diceMessage(pending.roll, pending.judge, pending.dc, pending.attempt || text)
+    : null;
   const { used, budget } = ctxStats();
-  if (used + P.estimateTokens(text, chat.calib) > budget * 0.98) {
+  const incoming = P.estimateTokens(text, chat.calib) +
+    (diceMsg ? P.estimateTokens(diceMsg.content, chat.calib) : 0);
+  if (used + incoming > budget * 0.98) {
     toast("Context is full — compact the chat first (Scene tab).", "bad");
     return;
   }
   await runLore(chat, chars, pers, text);
-  const msg = {
-    id: store.uid(), role: "user", kind: "normal",
-    content: text, images: S.attachments.splice(0), ts: Date.now(),
-  };
-  chat.messages.push(msg);
+  if (text || S.attachments.length) {
+    const msg = {
+      id: store.uid(), role: "user", kind: "normal",
+      content: text, images: S.attachments.splice(0), ts: Date.now(),
+    };
+    chat.messages.push(msg);
+  }
+  if (diceMsg) {
+    chat.messages.push(diceMsg);
+    S.pendingRoll = null;
+    renderPendingRoll();
+    renderDiceResult();
+  }
   chat.turnsSinceCompact = (chat.turnsSinceCompact || 0) + 1;
   $("input").value = "";
   autoGrow();
@@ -863,6 +893,98 @@ async function send() {
   await saveChat();
   renderMessages();
   await generate();
+}
+
+// ---------------------------------------------------------------- dice tool
+
+function toggleDiceTray() {
+  if (!S.chat) { toast("Create a chat first.", "warn"); return; }
+  S.diceTrayOpen = !S.diceTrayOpen;
+  $("dice-tray").hidden = !S.diceTrayOpen;
+  if (S.diceTrayOpen) renderDiceTray();
+}
+
+function renderDiceTray() {
+  const tray = $("dice-tray");
+  const d = D.diceSettings(S.chat);
+  const dcSel = d.dc === null ? "none"
+    : D.DC_PRESETS.some((p) => p.dc === d.dc) ? String(d.dc) : "custom";
+  tray.innerHTML = `
+    <div class="dice-controls">
+      <select id="dice-die" title="Die">${D.DICE.map((s) => `<option value="${s}" ${d.die === s ? "selected" : ""}>d${s}</option>`).join("")}</select>
+      <label class="dice-num" title="Number of dice">×<input id="dice-count" type="number" min="1" max="20" value="${d.count}"></label>
+      <label class="dice-num" title="Modifier">+<input id="dice-mod" type="number" min="-20" max="20" value="${d.mod}"></label>
+      <select id="dice-dc" title="Difficulty class">
+        <option value="none" ${dcSel === "none" ? "selected" : ""}>No DC (plain roll)</option>
+        ${D.DC_PRESETS.map((p) => `<option value="${p.dc}" ${dcSel === String(p.dc) ? "selected" : ""}>${p.label}</option>`).join("")}
+        <option value="custom" ${dcSel === "custom" ? "selected" : ""}>Custom DC…</option>
+      </select>
+      <input id="dice-dc-custom" type="number" min="1" max="40" value="${d.dc || 15}" ${dcSel === "custom" ? "" : "hidden"} title="Custom difficulty class">
+      <input id="dice-attempt" type="text" maxlength="500" placeholder="What are you attempting? (optional — defaults to your message)">
+      <button id="dice-roll" class="primary small">Roll</button>
+      <button id="dice-close" class="secondary small">Close</button>
+    </div>
+    <div id="dice-result"></div>`;
+  $("dice-dc").addEventListener("change", (e) => {
+    $("dice-dc-custom").hidden = e.target.value !== "custom";
+  });
+  $("dice-roll").addEventListener("click", doRoll);
+  $("dice-close").addEventListener("click", () => {
+    S.diceTrayOpen = false;
+    $("dice-tray").hidden = true;
+  });
+  renderDiceResult();
+}
+
+function doRoll() {
+  if (!S.chat) return;
+  const die = Number($("dice-die").value);
+  const count = Math.min(20, Math.max(1, Math.round(Number($("dice-count").value) || 1)));
+  const mod = Math.min(20, Math.max(-20, Math.round(Number($("dice-mod").value) || 0)));
+  const dcSel = $("dice-dc").value;
+  const dc = dcSel === "none" ? null
+    : dcSel === "custom" ? Math.min(40, Math.max(1, Math.round(Number($("dice-dc-custom").value) || 15)))
+    : Number(dcSel);
+  const r = D.roll({ die, count, mod });
+  const j = D.judge(r, dc);
+  S.pendingRoll = {
+    chatId: S.chat.id, roll: r, judge: j, dc,
+    attempt: $("dice-attempt").value.trim(),
+  };
+  S.chat.settings.dice = { die, count, mod, dc };
+  void saveChat();
+  renderDiceResult();
+  renderPendingRoll();
+}
+
+function renderDiceResult() {
+  const box = $("dice-result");
+  if (!box) return;
+  const p = S.pendingRoll && S.chat && S.pendingRoll.chatId === S.chat.id ? S.pendingRoll : null;
+  if (!p) { box.innerHTML = ""; return; }
+  box.innerHTML = `
+    <div class="dice-result oc-${p.judge.outcome}">🎲 ${h(D.detail(p.roll, p.judge, p.dc))}</div>
+    <div class="dim small">Sent with your next message — the reply must narrate this outcome.
+      <button class="secondary small" id="dice-discard">Discard roll</button>
+    </div>`;
+  $("dice-discard").addEventListener("click", discardPendingRoll);
+}
+
+function discardPendingRoll() {
+  S.pendingRoll = null;
+  renderPendingRoll();
+  renderDiceResult();
+}
+
+function renderPendingRoll() {
+  const el = $("pending-roll");
+  if (!el) return;
+  const p = S.pendingRoll && S.chat && S.pendingRoll.chatId === S.chat.id ? S.pendingRoll : null;
+  if (!p) { el.innerHTML = ""; el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `<span class="dice-chip pending oc-${p.judge.outcome}" title="Will be sent with your next message">🎲 ${h(D.summary(p.roll, p.judge, p.dc))}</span>
+    <button class="icon-btn" id="pending-roll-x" title="Discard roll">✕</button>`;
+  $("pending-roll-x").addEventListener("click", discardPendingRoll);
 }
 
 async function generate() {
@@ -1760,9 +1882,18 @@ function panelRules() {
   const stopRows = (s.stop || []).map((p, i) =>
     `<div class="rule-row"><input data-stop="${i}" value="${h(p)}"><button class="icon-btn stop-del" data-i="${i}">✕</button></div>`
   ).join("");
+  const enabledPresets = new Set(s.banPresets || []);
+  const presetBnet = bnetActive();
+  const presetRows = PR.BAN_PRESETS.map((p) =>
+    `<label class="check"><input type="checkbox" data-ban-preset="${p.id}" ${enabledPresets.has(p.id) ? "checked" : ""} ${presetBnet ? "disabled" : ""}>
+      <span>${h(p.label)} <span class="dim small">${h(p.desc)}</span></span></label>`
+  ).join("");
   return `
     <h4>Server text-filter rules (read-only)</h4>
     <ul class="plain small">${serverRules.map((r) => `<li>${h(r)}</li>`).join("") || "<li class='dim'>none configured</li>"}</ul>
+    <h4>Preset rules (antislop) — opt-in</h4>
+    ${presetRows}
+    <p class="dim small">Off by default. Enabled presets are sent as <span class="mono">ban_regex</span> together with your custom patterns below (replacing the server defaults for this chat).${presetBnet ? " <strong>Not available via BeaverNet</strong> — the text-only endpoint strips ban_regex; switch to the local server to use them." : ""}</p>
     <h4>Custom ban regex (this chat)</h4>
     ${banRows}
     <button class="secondary small" id="ban-add">+ Add pattern</button>
@@ -2178,6 +2309,13 @@ function bindPanel(body) {
     saveChatSoon();
   };
   body.querySelectorAll("[data-ban]").forEach((inp) => inp.addEventListener("input", () => syncRule("ban", "banRegex", parseInt(inp.dataset.ban, 10), inp.value)));
+  body.querySelectorAll("[data-ban-preset]").forEach((inp) => inp.addEventListener("change", async () => {
+    const set = new Set(S.chat.settings.banPresets || []);
+    if (inp.checked) set.add(inp.dataset.banPreset);
+    else set.delete(inp.dataset.banPreset);
+    S.chat.settings.banPresets = [...set];
+    await saveChat();
+  }));
   body.querySelectorAll("[data-stop]").forEach((inp) => inp.addEventListener("input", () => syncRule("stop", "stop", parseInt(inp.dataset.stop, 10), inp.value)));
   body.querySelectorAll("[data-disp-find]").forEach((inp) => inp.addEventListener("input", () => {
     const i = parseInt(inp.dataset.dispFind, 10);
@@ -2874,6 +3012,7 @@ function wire() {
     }
   });
   $("btn-attach").addEventListener("click", attachImage);
+  $("btn-dice").addEventListener("click", toggleDiceTray);
   $("reply-as").addEventListener("change", async (e) => {
     if (!S.chat) return;
     S.chat.settings.replyAs = e.target.value;
@@ -2897,6 +3036,8 @@ function wire() {
     if (e.key === "Escape") {
       $("sidebar").classList.remove("open");
       $("panel").classList.remove("open");
+      S.diceTrayOpen = false;
+      $("dice-tray").hidden = true;
     }
   });
   // Import character cards from the Characters tab via drag-drop / paste is

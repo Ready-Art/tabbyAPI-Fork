@@ -187,7 +187,7 @@ export function collectBooks(chat, allBooks, characters) {
 
 function scanText(chat, depth, extra = "") {
   const recent = chat.messages
-    .filter((m) => m.kind !== "lore" && m.kind !== "summary")
+    .filter((m) => m.kind !== "lore" && m.kind !== "summary" && m.kind !== "dice")
     .slice(-depth)
     .map((m) => m.content || "")
     .join("\n");
