@@ -19,14 +19,18 @@ every state access -- clients poll, so no background task is required.
 """
 
 import asyncio
+import io
 import json
 import pathlib
 import time
 from typing import Dict, Optional
 
+from ruamel.yaml import YAML
+
 from common import key_usage
 from common.logger import xlogger
 from common.tabby_config import config
+from common.utils import deep_merge_dict, unwrap
 
 # Graceful drain cap for vote-driven switches before stragglers are aborted.
 VOTE_DRAIN_CAP_S = 60.0
@@ -63,7 +67,11 @@ def _aux_dirs() -> set:
     return out
 
 
-_models_cache = {"ts": 0.0, "names": None}
+_models_cache = {"ts": 0.0, "names": None, "configured": None}
+
+
+def invalidate_models_cache():
+    _models_cache.update(ts=0.0, names=None, configured=None)
 
 
 def votable_models() -> list:
@@ -89,8 +97,158 @@ def votable_models() -> list:
             if mtype in ("embedding_gemma2", "deberta-v2"):
                 continue
             names.append(p.name)
-    _models_cache.update(ts=now, names=names)
+    _models_cache.update(
+        ts=now, names=names,
+        configured=[n for n in names if (root / n / "tabby_config.yml").is_file()],
+    )
     return names
+
+
+def configured_models() -> list:
+    """Votable models with a saved per-model tabby_config.yml."""
+    votable_models()
+    return _models_cache["configured"] or []
+
+
+# ---------------------------------------------------------------- per-model configs
+
+
+def _config_path(model_name: str) -> pathlib.Path:
+    return _model_root() / model_name / "tabby_config.yml"
+
+
+def has_custom_config(model_name: str) -> bool:
+    return _config_path(model_name).is_file()
+
+
+def _read_model_config(model_name: str) -> dict:
+    """The model:/draft_model: sections of a model's tabby_config.yml."""
+    path = _config_path(model_name)
+    if not path.is_file():
+        return {}
+    try:
+        data = unwrap(YAML(typ="safe").load(path.read_text(encoding="utf8")), {})
+    except Exception as e:
+        xlogger.warning(f"[model-vote] unreadable tabby_config.yml for {model_name}: {e}")
+        return {}
+    out = {}
+    for section in ("model", "draft_model"):
+        sec = unwrap(data.get(section), {})
+        if isinstance(sec, dict) and sec:
+            out[section] = sec
+    return out
+
+
+def switch_kwargs(model_name: str) -> dict:
+    """Load kwargs for a switch: the LIVE server config as baseline (exactly
+    what startup passes, main.py) with the model's tabby_config.yml layered on
+    top. Without the baseline a swap would load with hardcoded container
+    defaults (TP off, auto split, no drafter) instead of the tuned config.
+    None values in the override DO win (deep_merge_dict) -- that is how a
+    model disables e.g. drafting (draft_mode/draft_model_name: null)."""
+    kwargs = config.model.model_dump(exclude_none=True)
+    kwargs["draft_model"] = config.draft_model.model_dump(exclude_none=True)
+    override = _read_model_config(model_name)
+    if override.get("model"):
+        kwargs = deep_merge_dict(kwargs, override["model"])
+    if override.get("draft_model"):
+        kwargs["draft_model"] = deep_merge_dict(
+            unwrap(kwargs.get("draft_model"), {}), override["draft_model"]
+        )
+    return kwargs
+
+
+def _baseline_config() -> dict:
+    """Server config as a per-model starting point (path identifiers stripped
+    -- they belong to the load call, not the tuning)."""
+    model = config.model.model_dump(exclude_none=True)
+    for key in ("model_dir", "model_name"):
+        model.pop(key, None)
+    out = {"model": model}
+    draft = config.draft_model.model_dump(exclude_none=True)
+    if draft:
+        out["draft_model"] = draft
+    return out
+
+
+def _yaml_dump(data: dict) -> str:
+    yaml = YAML()
+    yaml.default_flow_style = False
+    buf = io.StringIO()
+    yaml.dump(data, buf)
+    return buf.getvalue()
+
+
+def _config_summary(model_name: str) -> dict:
+    """Effective load settings after baseline + override merge (for the UI)."""
+    kw = switch_kwargs(model_name)
+    draft = unwrap(kw.get("draft_model"), {})
+    split = kw.get("gpu_split") or []
+    drafter = draft.get("draft_model_name") or ""
+    mode = unwrap(draft.get("draft_mode"), "model")
+    if drafter:
+        draft_txt = f"{mode}: {drafter}"
+    elif mode in ("mtp", "dflash", "eagle"):
+        draft_txt = f"{mode} (builtin)"
+    else:
+        draft_txt = "off"
+    return {
+        "tensor_parallel": bool(kw.get("tensor_parallel")),
+        "gpu_split": split,
+        "gpu_split_auto": bool(unwrap(kw.get("gpu_split_auto"), True)) and not split,
+        "cache_size": kw.get("cache_size"),
+        "max_batch_size": kw.get("max_batch_size", 1),
+        "draft": draft_txt,
+    }
+
+
+def model_config_info(model_name: str) -> dict:
+    path = _config_path(model_name)
+    return {
+        "model": model_name,
+        "exists": path.is_file(),
+        "yaml": path.read_text(encoding="utf8") if path.is_file() else "",
+        "baseline_yaml": _yaml_dump(_baseline_config()),
+        "summary": _config_summary(model_name),
+    }
+
+
+def save_model_config(model_name: str, text: str) -> dict:
+    """Validate + atomically write a model's tabby_config.yml (empty = remove).
+    Admin-only at the router; the name must be a real votable model dir."""
+    if model_name not in votable_models():
+        raise VoteError(f"Unknown model '{model_name}'.", 404)
+    path = _config_path(model_name)
+    stripped = text.strip()
+    if not stripped:
+        if path.exists():
+            path.unlink()
+            xlogger.info(f"[model-vote] removed per-model config for {model_name}")
+        invalidate_models_cache()
+        return state()
+    try:
+        data = YAML(typ="safe").load(stripped)
+    except Exception as e:
+        raise VoteError(f"Invalid YAML: {e}", 400)
+    if not isinstance(data, dict):
+        raise VoteError(
+            "Config must be a YAML mapping with 'model:' and/or 'draft_model:' sections.", 400
+        )
+    bad = set(data.keys()) - {"model", "draft_model"}
+    if bad:
+        raise VoteError(
+            f"Unsupported top-level keys: {', '.join(sorted(map(str, bad)))}. "
+            "Only 'model:' and 'draft_model:' are allowed.", 400
+        )
+    for sec in data.values():
+        if sec is not None and not isinstance(sec, dict):
+            raise VoteError("Each section ('model:', 'draft_model:') must be a mapping.", 400)
+    tmp = path.with_name("tabby_config.yml.tmp")
+    tmp.write_text(stripped + "\n", encoding="utf8")
+    tmp.replace(path)
+    invalidate_models_cache()
+    xlogger.info(f"[model-vote] saved per-model config for {model_name}")
+    return state()
 
 
 def current_model_name() -> Optional[str]:
@@ -168,6 +326,7 @@ def state(kid: Optional[str] = None) -> dict:
         "enabled": bool(config.web.vote_enable),
         "current_model": current_model_name(),
         "models": votable_models(),
+        "configured": configured_models(),
         "proposal": prop,
         "switching": dict(_switch) if _switch else None,
         "last_result": dict(_last_result) if _last_result else None,
@@ -188,6 +347,11 @@ def propose(kid: str, model_name: str, is_admin: bool = False) -> dict:
         raise VoteError(f"Unknown model '{model_name}'.", 404)
     if model_name == current_model_name():
         raise VoteError(f"'{model_name}' is already the loaded model.")
+    if not is_admin and not has_custom_config(model_name):
+        raise VoteError(
+            f"'{model_name}' has no custom load config yet — an admin must prepare it "
+            "before the community can switch to it.", 403
+        )
     if not is_admin:
         cd = float(config.web.vote_cooldown or 0)
         remaining = _cooldown.get(kid, 0) + cd - time.time()
@@ -309,7 +473,9 @@ async def _run_switch(target: str, drain_cap: float, kind: str):
 
         _switch["phase"] = "loading"
         path = _model_root() / target
-        async for module, modules, _mtype in common_model.load_model_gen(path):
+        async for module, modules, _mtype in common_model.load_model_gen(
+            path, **switch_kwargs(target)
+        ):
             _switch["loaded"] = module
             _switch["total"] = modules
         _last_model_name = target
@@ -328,7 +494,7 @@ async def _run_switch(target: str, drain_cap: float, kind: str):
                 _switch["phase"] = "rollback"
                 _switch["target"] = old
                 async for module, modules, _mtype in common_model.load_model_gen(
-                    _model_root() / old
+                    _model_root() / old, **switch_kwargs(old)
                 ):
                     _switch["loaded"] = module
                     _switch["total"] = modules

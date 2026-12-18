@@ -43,7 +43,8 @@
     <h2>Community model switch <span class="dim small" id="ms-current"></span></h2>
     <p class="small dim">Anyone with an API key can propose a switch once per hour. If nobody else
     is active it applies right away; otherwise the active users vote — a majority wins within
-    5 minutes. The server switches on the fly, no restart. Anonymous visitors can watch but not vote.</p>
+    5 minutes. The server switches on the fly, no restart. Anonymous visitors can watch but not vote.
+    Only models with an admin-prepared load config ("not prepared" ones are disabled) can be proposed.</p>
     <div class="ms-row">
       <select id="ms-model" aria-label="Model to switch to"></select>
       <button type="button" id="ms-propose">Propose switch</button>
@@ -227,6 +228,6 @@
     <span class="dim" id="footer-default">Powered by tabbyAPI (ReadyArt fork) · OpenAI-compatible API at /v1</span>
   </footer>
 </div>
-<script src="/web/static/app.js?v=20261218b"></script>
+<script src="/web/static/app.js?v=20261218c"></script>
 </body>
 </html>

@@ -89,6 +89,8 @@ class VoteTestBase(unittest.TestCase):
             d = self.models / name
             d.mkdir(parents=True)
             (d / "config.json").write_text(json.dumps({"model_type": mtype}))
+        # model-b is admin-prepared (community proposals require a config).
+        (self.models / "model-b" / "tabby_config.yml").write_text("model:\n  cache_size: 16384\n")
         (self.models / "no-config").mkdir()
         draft = self.models / "draft-dir"
         draft.mkdir()
@@ -110,7 +112,7 @@ class VoteTestBase(unittest.TestCase):
         mv._switch = None
         mv._cooldown.clear()
         mv._last_model_name = None
-        mv._models_cache.update(ts=0.0, names=None)
+        mv._models_cache.update(ts=0.0, names=None, configured=None)
         _stub_model.container = _FakeContainer("model-a")
 
         # Record switch starts instead of running real tasks.
@@ -125,7 +127,7 @@ class VoteTestBase(unittest.TestCase):
         mv._switch = None
         mv._cooldown.clear()
         mv._last_model_name = None
-        mv._models_cache.update(ts=0.0, names=None)
+        mv._models_cache.update(ts=0.0, names=None, configured=None)
         _stub_model.container = None
         config.model.model_dir = self._old_model_dir
         config.draft_model.draft_model_dir, config.draft_model.draft_model_name = self._old_draft
@@ -284,6 +286,99 @@ class TestVoting(VoteTestBase):
         self.assertNotIn(_kid("k-bob"), act)
 
 
+class TestPerModelConfig(VoteTestBase):
+    def test_state_configured_list(self):
+        st = mv.state()
+        self.assertEqual(st["configured"], ["model-b"])
+        self.assertIn("model-a", st["models"])  # unconfigured still listed (admin)
+
+    def test_unconfigured_blocked_for_community(self):
+        (self.models / "model-b" / "tabby_config.yml").unlink()
+        mv.invalidate_models_cache()
+        self.active("k-alice")
+        with self.assertRaises(mv.VoteError) as ctx:
+            mv.propose(_kid("k-alice"), "model-b")
+        self.assertEqual(ctx.exception.status, 403)
+        # Admin propose + admin switch are NOT blocked.
+        st = mv.propose(_kid("legacy-admin"), "model-b", is_admin=True)
+        self.assertIsNotNone(st["proposal"])
+        mv.admin_cancel()
+        mv.admin_switch("model-b")
+        self.assertEqual(self.switch_calls, [("model-b", 0.0, "admin")])
+
+    def test_switch_kwargs_baseline_plus_override(self):
+        old = (config.model.cache_size, config.model.gpu_split, config.model.tensor_parallel)
+        try:
+            config.model.cache_size = 32768
+            config.model.gpu_split = [22, 22, 22, 22]
+            config.model.tensor_parallel = True
+            (self.models / "model-b" / "tabby_config.yml").write_text(
+                "model:\n  cache_size: 8192\n  gpu_split: [20, 20]\n")
+            kw = mv.switch_kwargs("model-b")
+            self.assertEqual(kw["cache_size"], 8192)          # override wins
+            self.assertEqual(kw["gpu_split"], [20, 20])       # override wins
+            self.assertTrue(kw["tensor_parallel"])            # baseline inherited
+            self.assertIn("draft_model", kw)                  # baseline draft section
+            # Unconfigured model -> pure baseline.
+            kw_a = mv.switch_kwargs("model-a")
+            self.assertEqual(kw_a["cache_size"], 32768)
+            self.assertEqual(kw_a["gpu_split"], [22, 22, 22, 22])
+        finally:
+            config.model.cache_size, config.model.gpu_split, config.model.tensor_parallel = old
+
+    def test_switch_kwargs_draft_disable_nulls(self):
+        (self.models / "model-b" / "tabby_config.yml").write_text(
+            "draft_model:\n  draft_mode: null\n  draft_model_name: null\n")
+        kw = mv.switch_kwargs("model-b")
+        self.assertIsNone(kw["draft_model"]["draft_model_name"])
+        self.assertIsNone(kw["draft_model"]["draft_mode"])
+
+    def test_save_validate_remove(self):
+        st = mv.save_model_config("model-b", "model:\n  cache_size: 4096\n")
+        self.assertIn("model-b", st["configured"])
+        self.assertEqual((self.models / "model-b" / "tabby_config.yml").read_text(),
+                         "model:\n  cache_size: 4096\n")
+        for bad, status in [
+            ("model: [unclosed", 400),                       # invalid YAML
+            ("- a\n- b\n", 400),                             # not a mapping
+            ("network:\n  host: 0.0.0.0\n", 400),            # foreign top-level key
+            ("model: scalar\n", 400),                        # section not a mapping
+        ]:
+            with self.assertRaises(mv.VoteError) as ctx:
+                mv.save_model_config("model-b", bad)
+            self.assertEqual(ctx.exception.status, status)
+        with self.assertRaises(mv.VoteError) as ctx:
+            mv.save_model_config("nope", "model:\n  cache_size: 1\n")
+        self.assertEqual(ctx.exception.status, 404)
+        with self.assertRaises(mv.VoteError) as ctx:
+            mv.save_model_config("../escape", "model:\n  cache_size: 1\n")
+        self.assertEqual(ctx.exception.status, 404)
+        # Empty text removes the file + blocks community proposals again.
+        st = mv.save_model_config("model-b", "  \n")
+        self.assertNotIn("model-b", st["configured"])
+        self.assertFalse((self.models / "model-b" / "tabby_config.yml").exists())
+
+    def test_config_info_and_baseline(self):
+        from ruamel.yaml import YAML
+        info = mv.model_config_info("model-b")
+        self.assertTrue(info["exists"])
+        self.assertIn("cache_size: 16384", info["yaml"])
+        self.assertIn("model:", info["baseline_yaml"])
+        baseline = YAML(typ="safe").load(info["baseline_yaml"])
+        self.assertNotIn("model_dir", baseline["model"])
+        self.assertNotIn("model_name", baseline["model"])
+        self.assertIn("cache_size", info["summary"])
+        info_a = mv.model_config_info("model-a")
+        self.assertFalse(info_a["exists"])
+        self.assertEqual(info_a["yaml"], "")
+
+    def test_unreadable_config_falls_back_to_baseline(self):
+        (self.models / "model-b" / "tabby_config.yml").write_text("model: [broken")
+        kw = mv.switch_kwargs("model-b")  # must not raise
+        self.assertIn("draft_model", kw)
+        self.assertTrue(mv.has_custom_config("model-b"))  # file exists -> votable
+
+
 class TestSwitchExecutor(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -299,6 +394,7 @@ class TestSwitchExecutor(unittest.IsolatedAsyncioTestCase):
         mv._switch = None
         mv._last_model_name = None
         self.loads = []
+        self.load_kwargs = []
         self.unloads = []
 
         async def fake_unload(**kwargs):
@@ -307,6 +403,7 @@ class TestSwitchExecutor(unittest.IsolatedAsyncioTestCase):
 
         async def fake_load_gen(path, **kwargs):
             self.loads.append(pathlib.Path(path).name)
+            self.load_kwargs.append(kwargs)
             if pathlib.Path(path).name == "bad-model":
                 raise RuntimeError("OOM")
             yield 1, 2, "model"
@@ -338,6 +435,18 @@ class TestSwitchExecutor(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mv._last_result["kind"], "won")
         self.assertEqual(mv._last_model_name, "model-b")
 
+    async def test_switch_passes_baseline_and_override_kwargs(self):
+        old = config.model.cache_size
+        try:
+            config.model.cache_size = 32768
+            (self.models / "model-b" / "tabby_config.yml").write_text("model:\n  cache_size: 8192\n")
+            mv._switch = {"phase": "draining", "target": "model-b", "loaded": 0, "total": 0, "started": 0}
+            await mv._run_switch("model-b", 60.0, "won")
+            self.assertEqual(self.load_kwargs[0]["cache_size"], 8192)
+            self.assertIn("draft_model", self.load_kwargs[0])
+        finally:
+            config.model.cache_size = old
+
     async def test_failure_rolls_back(self):
         mv._switch = {"phase": "draining", "target": "bad-model", "loaded": 0, "total": 0, "started": 0}
         await mv._run_switch("bad-model", 60.0, "won")
@@ -346,6 +455,8 @@ class TestSwitchExecutor(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mv._last_result["kind"], "failed")
         self.assertTrue(mv._last_result["rolled_back"])
         self.assertEqual(mv._last_model_name, "model-a")
+        # Rollback loads the OLD model with its own baseline+override kwargs.
+        self.assertIn("draft_model", self.load_kwargs[1])
 
     async def test_drain_cap_aborts_stragglers(self):
         _stub_model.container.hang = True

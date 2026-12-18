@@ -402,3 +402,34 @@ async def admin_cancel_vote():
         return model_vote.admin_cancel()
     except model_vote.VoteError as e:
         raise HTTPException(e.status, str(e)) from e
+
+
+class ModelConfigRequest(BaseModel):
+    model: str = Field(..., min_length=1, max_length=128)
+    yaml: str = Field("", max_length=200000)
+
+
+@router.get("/v1/web/admin/model_config", dependencies=[Depends(check_admin_key)])
+async def admin_get_model_config(model: str):
+    """Per-model load config: saved tabby_config.yml (if any), the live server
+    config as a YAML starting point, and the effective merged settings."""
+    _web_enabled()
+    from common import model_vote
+
+    if model not in model_vote.votable_models():
+        raise HTTPException(404, f"Unknown model '{model}'.")
+    return model_vote.model_config_info(model)
+
+
+@router.post("/v1/web/admin/model_config", dependencies=[Depends(check_admin_key)])
+async def admin_set_model_config(data: ModelConfigRequest):
+    """Save (or remove, when yaml is empty) a model's tabby_config.yml.
+    Switches load the server config first with these overrides on top;
+    community votes require a saved config, admin switches do not."""
+    _web_enabled()
+    from common import model_vote
+
+    try:
+        return model_vote.save_model_config(data.model, data.yaml)
+    except model_vote.VoteError as e:
+        raise HTTPException(e.status, str(e)) from e

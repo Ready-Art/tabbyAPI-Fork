@@ -729,10 +729,12 @@ function renderVote(v) {
   const sel = $("ms-model");
   const prev = sel.value;
   sel.textContent = "";
+  const configured = new Set(v.configured || []);
   for (const m of v.models || []) {
-    const o = el("option", null, m + (m === v.current_model ? " (current)" : ""));
+    const ready = configured.has(m);
+    const o = el("option", null, m + (m === v.current_model ? " (current)" : !ready ? " (not prepared)" : ""));
     o.value = m;
-    if (m === v.current_model) o.disabled = true;
+    if (m === v.current_model || !ready) o.disabled = true;
     sel.appendChild(o);
   }
   if (prev && [...sel.options].some((o) => o.value === prev && !o.disabled)) sel.value = prev;

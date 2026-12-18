@@ -379,16 +379,27 @@ function renderModelPanel() {
   const v = lastVote;
   if (!v) return;
   $("model-current").textContent = v.current_model ? `· now serving: ${v.current_model}` : "· no model loaded";
+  const configured = new Set(v.configured || []);
   const sel = $("model-select");
   const prev = sel.value;
   sel.textContent = "";
   for (const m of v.models || []) {
-    const o = el("option", null, m + (m === v.current_model ? " (current)" : ""));
+    const o = el("option", null, m + (m === v.current_model ? " (current)" : "") + (configured.has(m) ? " ⚙" : ""));
     o.value = m;
     if (m === v.current_model) o.disabled = true;
     sel.appendChild(o);
   }
   if (prev && [...sel.options].some((o) => o.value === prev && !o.disabled)) sel.value = prev;
+  const cfgSel = $("model-cfg-select");
+  const cfgPrev = cfgSel.value;
+  cfgSel.textContent = "";
+  for (const m of v.models || []) {
+    const o = el("option", null, m + (configured.has(m) ? " ⚙" : " — no config"));
+    o.value = m;
+    cfgSel.appendChild(o);
+  }
+  if (cfgPrev && [...cfgSel.options].some((o) => o.value === cfgPrev)) cfgSel.value = cfgPrev;
+  $("model-cfg-count").textContent = `(${configured.size}/${(v.models || []).length} configured)`;
   $("model-switch-btn").disabled = !!v.switching;
   $("vote-cancel-btn").hidden = !v.proposal;
   const st = $("vote-admin-status");
@@ -403,6 +414,68 @@ function renderModelPanel() {
     st.textContent = `Last switch: ${r.kind} → ${r.target}${r.error ? " (" + r.error + ")" : ""}${r.rolled_back ? " [rolled back]" : ""} at ${fmtTime(r.at)}.`;
   } else {
     st.textContent = "";
+  }
+}
+
+/* Per-model load config editor (tabby_config.yml in the model dir). */
+function cfgSummaryText(s) {
+  if (!s) return "";
+  const split = s.gpu_split && s.gpu_split.length ? `[${s.gpu_split.join(", ")}]` : (s.gpu_split_auto ? "auto" : "—");
+  return `Effective: ${s.tensor_parallel ? "TP" : "single/SP"} · split ${split} · cache ${s.cache_size ?? "default"} · batch ${s.max_batch_size} · draft ${s.draft}`;
+}
+
+async function loadModelConfig(prefillBaseline = false) {
+  const model = $("model-cfg-select").value;
+  if (!model) return;
+  try {
+    const info = await api(`/v1/web/admin/model_config?model=${encodeURIComponent(model)}`);
+    if (prefillBaseline || !info.exists) {
+      $("model-cfg-yaml").value = info.baseline_yaml;
+      setMsg($("model-cfg-msg"), info.exists
+        ? "Showing the current server config (replaces the editor content — Save to overwrite)."
+        : "No saved config for this model — showing the current server config as a starting point.", true);
+    } else {
+      $("model-cfg-yaml").value = info.yaml;
+      setMsg($("model-cfg-msg"), `Loaded saved config for ${model}.`, true);
+    }
+    $("model-cfg-summary").textContent = cfgSummaryText(info.summary);
+  } catch (e) {
+    setMsg($("model-cfg-msg"), e.message, false);
+  }
+}
+
+async function saveModelConfig() {
+  const model = $("model-cfg-select").value;
+  if (!model) return;
+  try {
+    lastVote = await api("/v1/web/admin/model_config", {
+      method: "POST",
+      body: JSON.stringify({ model, yaml: $("model-cfg-yaml").value }),
+    });
+    renderModelPanel();
+    setMsg($("model-cfg-msg"), `Config saved for ${model}.`, true);
+    const info = await api(`/v1/web/admin/model_config?model=${encodeURIComponent(model)}`);
+    $("model-cfg-summary").textContent = cfgSummaryText(info.summary);
+  } catch (e) {
+    setMsg($("model-cfg-msg"), e.message, false);
+  }
+}
+
+async function removeModelConfig() {
+  const model = $("model-cfg-select").value;
+  if (!model) return;
+  if (!confirm(`Remove the per-model config for "${model}"? It will load with the server config only, and community votes for it will be blocked.`)) return;
+  try {
+    lastVote = await api("/v1/web/admin/model_config", {
+      method: "POST",
+      body: JSON.stringify({ model, yaml: "" }),
+    });
+    renderModelPanel();
+    $("model-cfg-yaml").value = "";
+    $("model-cfg-summary").textContent = "";
+    setMsg($("model-cfg-msg"), `Config removed for ${model}.`, true);
+  } catch (e) {
+    setMsg($("model-cfg-msg"), e.message, false);
   }
 }
 
@@ -452,6 +525,10 @@ $("limits-form").addEventListener("submit", doSaveLimits);
 $("limits-key").addEventListener("change", renderLimitFields);
 $("model-switch-btn").addEventListener("click", doModelSwitch);
 $("vote-cancel-btn").addEventListener("click", doVoteCancel);
+$("model-cfg-load").addEventListener("click", () => loadModelConfig(false));
+$("model-cfg-baseline").addEventListener("click", () => loadModelConfig(true));
+$("model-cfg-save").addEventListener("click", saveModelConfig);
+$("model-cfg-remove").addEventListener("click", removeModelConfig);
 
 if (getKey()) enterConsole();
 setInterval(() => {

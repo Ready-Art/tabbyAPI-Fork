@@ -31,6 +31,7 @@ const S = {
   bnet: { enabled: false, key: "", model: "beaverlite", custom: "" },
   bnetModels: [], bnetLoaded: false, bnetLoading: false, bnetStatus: "", bnetPrefer: "",
   imgQueue: Promise.resolve(),
+  autoAvatar: true, // global per-user pref: auto-generate avatars for new characters
   speakingMsg: null,
   pendingRoll: null, // { chatId, roll, judge, dc, attempt } — committed on Send
   diceTrayOpen: false,
@@ -49,7 +50,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261218d");
+console.info("[chat] build v=20261218f");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -354,6 +355,7 @@ async function loadData() {
   S.chats.sort((a, b) => b.updatedAt - a.updatedAt);
   S.samplerPresets = (await store.getPref(S.ns, "samplerPresets", {})) || {};
   S.bnet = { enabled: false, key: "", model: "beaverlite", custom: "", ...((await store.getPref(S.ns, "bnet", {})) || {}) };
+  S.autoAvatar = (await store.getPref(S.ns, "autoAvatar", true)) !== false;
   const activeId = await store.getPref(S.ns, "activeChat", null);
   S.chat = S.chats.find((c) => c.id === activeId) || S.chats[0] || null;
 }
@@ -374,6 +376,15 @@ async function probeFeatures() {
       S.ttsDefaultVoice = v.default_voice || "";
     } catch {
       S.feat.tts = false; // key lacks TTS permission
+    }
+  }
+  if (S.feat.comfyui) {
+    try {
+      await api.comfyStats();
+    } catch (e) {
+      // Permission denial only — a transient upstream error (502) keeps the
+      // feature visible so manual generation can surface the real error.
+      if (e.status === 401 || e.status === 403) S.feat.comfyui = false;
     }
   }
 }
@@ -1234,6 +1245,7 @@ async function addAutoCharacter(chat, name, { excerpt = "", role = "", sc }) {
   (chat.charJoinReply ||= {})[c.id] = C.assistantReplyCount(chat);
   C.syncCast(chat, cast().map((x) => x.name), sc);
   C.markAuto(chat, name);
+  queueAutoAvatar(c);
   return c;
 }
 
@@ -1614,6 +1626,39 @@ async function queueAutoImage(kind, character, emotion, prompt) {
   });
 }
 
+// Auto avatar for a newly created character (manual save, Generate Character,
+// auto-tracked cast introduction, card import). Rides the same serialized
+// image queue as every other generation; only fires when this key has ComfyUI
+// access and the character has no avatar. Never overwrites an avatar the user
+// sets while the generation is queued.
+function queueAutoAvatar(c) {
+  if (!S.feat.comfyui || !S.autoAvatar || !c || c.avatar) return;
+  const s = S.chat ? S.chat.settings : {};
+  const preset = M.IMAGE_PRESETS.portrait;
+  const prompt = portraitPrompt(c, null);
+  S.imgQueue = S.imgQueue.then(async () => {
+    try {
+      const blob = await M.generateImage({
+        prompt: prompt.slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
+        width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
+      }, () => {});
+      await store.putAsset(S.ns, {
+        id: store.uid(), ns: S.ns, kind: "portrait",
+        chatId: S.chat ? S.chat.id : null, characterId: c.id, emotion: null,
+        prompt, blob, createdAt: Date.now(),
+      });
+      const cur = S.characters.find((x) => x.id === c.id);
+      if (!cur || cur.avatar) return; // deleted, or the user set one meanwhile
+      cur.avatar = await M.downscaleImage(blob, 512, 0.9);
+      await store.put("characters", cur);
+      renderAll();
+      toast(`Avatar generated for ${cur.name}.`, "ok");
+    } catch (e) {
+      toast("Auto avatar: " + api.featureNotice(e), "warn");
+    }
+  });
+}
+
 async function gallery() {
   const assets = (await store.allByNs("assets", S.ns)).sort((a, b) => b.createdAt - a.createdAt);
   const { root, close } = modal(
@@ -1956,9 +2001,10 @@ function panelImages() {
       <div><label>Model (unet)</label><input data-set="imgModel" value="${h(s.imgModel || "")}" placeholder="workflow default"></div>
       <div><label>Steps</label><input type="number" data-set="imgSteps" data-num="1" min="1" max="50" value="${s.imgSteps || 8}"></div>
     </div>
+    <label class="check"><input type="checkbox" id="img-auto-avatar" ${S.autoAvatar ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Auto-generate avatars for new characters (all chats)${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
     <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""}> Auto scene image every N turns</label>
     <div class="grid2"><div><label>N turns</label><input type="number" data-set="imgAutoSceneEvery" data-num="1" min="2" max="100" value="${s.imgAutoSceneEvery || 10}"></div></div>
-    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). Auto-generation is off by default to keep server load low. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
+    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). New characters get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
     <button class="secondary small" id="img-gallery">Open gallery</button>`;
 }
 
@@ -2345,6 +2391,11 @@ function bindPanel(body) {
   on("img-scene", () => imageDialog("scene", null, null));
   on("img-bg", () => imageDialog("background", null, null));
   on("img-gallery", gallery);
+  const autoAv = body.querySelector("#img-auto-avatar");
+  if (autoAv) autoAv.addEventListener("change", async () => {
+    S.autoAvatar = autoAv.checked;
+    await store.setPref(S.ns, "autoAvatar", S.autoAvatar);
+  });
   body.querySelectorAll(".img-portrait").forEach((b) => b.addEventListener("click", () => {
     imageDialog("portrait", S.characters.find((c) => c.id === b.dataset.id), null);
   }));
@@ -2590,6 +2641,7 @@ function characterEditor(existing) {
     close();
     renderAll();
     toast("Character saved.", "ok");
+    if (i < 0 && !avatar) queueAutoAvatar(c);
   });
   root.querySelector("#ce-export-json").addEventListener("click", () => {
     download(`${c.name || "character"}.json`, new Blob([JSON.stringify(M.characterToCardV2(c), null, 2)], { type: "application/json" }));
@@ -2922,8 +2974,14 @@ function voteModalHtml(v) {
       status += `<p class="dim small">You voted.</p>`;
     }
   }
-  const opts = models.map((m) =>
-    `<option value="${h(m)}"${m === cur ? " disabled" : ""}>${h(m)}${m === cur ? " (current)" : ""}</option>`).join("");
+  const configured = new Set((v && v.configured) || []);
+  const opts = models.map((m) => {
+    const ready = configured.has(m);
+    const dis = m === cur || !ready;
+    const suffix = m === cur ? " (current)" : !ready ? " (not prepared)" : "";
+    return `<option value="${h(m)}"${dis ? " disabled" : ""}>${h(m)}${suffix}</option>`;
+  }).join("");
+  const unprepared = models.some((m) => m !== cur && !configured.has(m));
   const cd = you.cooldown_remaining || 0;
   const busy = !!(v && (v.proposal || v.switching));
   const note = !S.key ? "Log in with an API key to propose or vote."
@@ -2938,6 +2996,7 @@ function voteModalHtml(v) {
       ${status}
       <label>Switch to</label>
       <select id="vt-model">${opts}</select>
+      ${unprepared ? `<p class="dim small">"Not prepared" models need an admin-prepared load config before the community can switch to them.</p>` : ""}
       <div class="msg" id="vt-msg"></div>
     </div>
     <div class="modal-actions">
@@ -3058,6 +3117,7 @@ function wire() {
       S.characters.push(c);
       renderAll();
       toast(`Imported character "${c.name}".`, "ok");
+      queueAutoAvatar(c);
     } catch (e) {
       toast("Card import failed: " + e.message, "bad", 6000);
     }

@@ -45,6 +45,25 @@
       </div>
       <div class="small dim" id="vote-admin-status" style="margin-top:8px"></div>
       <div class="msg" id="model-msg"></div>
+      <details id="model-cfg-wrap" style="margin-top:10px">
+        <summary class="small">Per-model load configs <span class="dim" id="model-cfg-count"></span></summary>
+        <p class="small dim" style="margin:6px 0">Switches load the server config first, then the model's
+        <code>tabby_config.yml</code> overrides on top (saved in the model's directory). Community votes require
+        a saved config; admin switches don't. ⚙ = configured. To disable speculative drafting for a model, set
+        <code>draft_mode: null</code> and <code>draft_model_name: null</code> under <code>draft_model:</code>.</p>
+        <div class="search-row">
+          <select id="model-cfg-select" aria-label="Model config to edit"></select>
+          <button type="button" class="secondary small" id="model-cfg-load">Load config</button>
+          <button type="button" class="secondary small" id="model-cfg-baseline">Start from server config</button>
+        </div>
+        <textarea id="model-cfg-yaml" rows="14" spellcheck="false" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:8px" placeholder="model:&#10;  cache_size: 32768&#10;  gpu_split: [22, 22, 22, 22]&#10;draft_model:&#10;  draft_mode: null&#10;  draft_model_name: null"></textarea>
+        <div class="search-row" style="margin-top:6px">
+          <button type="button" id="model-cfg-save">Save config</button>
+          <button type="button" class="secondary small" id="model-cfg-remove">Remove config</button>
+        </div>
+        <div class="small dim" id="model-cfg-summary" style="margin-top:6px"></div>
+        <div class="msg" id="model-cfg-msg"></div>
+      </details>
     </div>
 
     <div class="tabs">
@@ -113,6 +132,6 @@
 
   <footer class="page"><span class="dim">Admin actions are logged server-side. Keys are secrets — share them only with their owner.</span></footer>
 </div>
-<script src="/web/static/admin.js?v=20261218b"></script>
+<script src="/web/static/admin.js?v=20261218c"></script>
 </body>
 </html>

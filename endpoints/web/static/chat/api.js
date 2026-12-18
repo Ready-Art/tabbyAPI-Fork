@@ -280,6 +280,13 @@ export async function comfyModels(folder) {
   return resp.json();
 }
 
+// Lightweight authenticated GET used to probe per-key ComfyUI access
+// (401/403 = this key lacks allow_comfyui).
+export async function comfyStats() {
+  const resp = await request("/v1/comfyui/system_stats");
+  return resp.json();
+}
+
 export function featureNotice(err) {
   if (err instanceof ApiError) {
     if (err.status === 401) return "Invalid API key.";
