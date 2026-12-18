@@ -4,7 +4,28 @@
    inject markup. */
 
 const $ = (id) => document.getElementById(id);
-const PALETTE = ["#e8a33d", "#5fa8d3", "#4caf7d", "#c678dd", "#e06c5f", "#dcdcaa", "#56b6c2", "#be5046"];
+// Chart series colors per theme (light/winter need darker hues for contrast).
+const PALETTE_DARK = ["#e8a33d", "#5fa8d3", "#4caf7d", "#c678dd", "#e06c5f", "#dcdcaa", "#56b6c2", "#be5046"];
+const PALETTE_LIGHT = ["#b97a1a", "#2b74b4", "#2e8b5f", "#9440b8", "#c2453a", "#8a7a10", "#1f8a99", "#a33a30"];
+function pal(i) {
+  const t = document.documentElement.dataset.theme;
+  const p = (t === "light" || t === "winter") ? PALETTE_LIGHT : PALETTE_DARK;
+  return p[i % p.length];
+}
+function cssVar(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+// Readable text color for a server-branded accent (branding overrides the
+// theme accent, so its foreground must be derived from the accent itself).
+function accentFg(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex || "");
+  if (!m) return "";
+  const n = parseInt(m[1], 16);
+  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const L = 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  return L > 0.197 ? "#14161a" : "#ffffff";
+}
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -170,6 +191,8 @@ async function solvePoW(seed, bits, onProgress) {
 /* ---------------------------------------------------------------- charts */
 function drawChart(canvas, series, opts) {
   opts = opts || {};
+  const gridColor = cssVar("--border", "#232833");
+  const labelColor = cssVar("--fg-dim", "#8b93a3");
   const box = canvas.parentElement.getBoundingClientRect();
   if (box.width < 10) return;
   const dpr = window.devicePixelRatio || 1;
@@ -189,7 +212,7 @@ function drawChart(canvas, series, opts) {
   }
   ctx.font = "10px system-ui, sans-serif";
   if (!isFinite(tmin)) {
-    ctx.fillStyle = "#8b93a3";
+    ctx.fillStyle = labelColor;
     ctx.fillText("no data yet", W / 2 - 26, H / 2);
     return;
   }
@@ -204,18 +227,18 @@ function drawChart(canvas, series, opts) {
   for (let i = 0; i <= 4; i++) {
     const v = (vmax * i) / 4;
     const yy = y(v);
-    ctx.strokeStyle = "#232833";
+    ctx.strokeStyle = gridColor;
     ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
-    ctx.fillStyle = "#8b93a3";
+    ctx.fillStyle = labelColor;
     ctx.fillText(v >= 100 ? fmtNum(v, 0) : fmtNum(v, 1), 2, yy + 3);
   }
-  ctx.fillStyle = "#8b93a3";
+  ctx.fillStyle = labelColor;
   ctx.fillText(fmtClock(tmin), padL, H - 4);
   const endLabel = fmtClock(tmax);
   ctx.fillText(endLabel, W - padR - ctx.measureText(endLabel).width, H - 4);
 
   series.forEach((s, si) => {
-    ctx.strokeStyle = s.color || PALETTE[si % PALETTE.length];
+    ctx.strokeStyle = s.color || pal(si);
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     let started = false;
@@ -233,9 +256,9 @@ function drawChart(canvas, series, opts) {
     series.forEach((s, si) => {
       const label = s.label || "";
       if (!label) return;
-      ctx.fillStyle = s.color || PALETTE[si % PALETTE.length];
+      ctx.fillStyle = s.color || pal(si);
       ctx.fillRect(lx, padT + 1, 8, 3);
-      ctx.fillStyle = "#8b93a3";
+      ctx.fillStyle = labelColor;
       ctx.fillText(label, lx + 11, padT + 6);
       lx += 11 + ctx.measureText(label).width + 12;
     });
@@ -315,28 +338,28 @@ function renderCharts() {
   const gpuCount = cur && cur.gpus ? cur.gpus.length : 0;
   const gpuSeries = [], vramSeries = [];
   for (let i = 0; i < gpuCount; i++) {
-    gpuSeries.push({ label: "GPU" + i, color: PALETTE[i % PALETTE.length], points: points((s) => s.gpus && s.gpus[i] ? s.gpus[i].util : null) });
-    vramSeries.push({ label: "GPU" + i, color: PALETTE[i % PALETTE.length], points: points((s) => s.gpus && s.gpus[i] ? s.gpus[i].vu / 1024 : null) });
+    gpuSeries.push({ label: "GPU" + i, color: pal(i), points: points((s) => s.gpus && s.gpus[i] ? s.gpus[i].util : null) });
+    vramSeries.push({ label: "GPU" + i, color: pal(i), points: points((s) => s.gpus && s.gpus[i] ? s.gpus[i].vu / 1024 : null) });
   }
   drawChart($("c-use"), [
-    { label: "req/min", color: PALETTE[0], points: points((s) => s.rpm) },
-    { label: "busy slots", color: PALETTE[2], points: points((s) => s.busy) },
+    { label: "req/min", color: pal(0), points: points((s) => s.rpm) },
+    { label: "busy slots", color: pal(2), points: points((s) => s.busy) },
   ], { minSpan: 300 });
-  drawChart($("c-gen"), [{ color: PALETTE[0], points: points((s) => s.gen_tps) }], { minSpan: 300 });
+  drawChart($("c-gen"), [{ color: pal(0), points: points((s) => s.gen_tps) }], { minSpan: 300 });
   drawChart($("c-cpu"), [
-    { label: "CPU", color: PALETTE[0], points: points((s) => s.cpu) },
-    { label: "RAM", color: PALETTE[1], points: points((s) => s.ram) },
+    { label: "CPU", color: pal(0), points: points((s) => s.cpu) },
+    { label: "RAM", color: pal(1), points: points((s) => s.ram) },
   ], { max: 100, minSpan: 300 });
   drawChart($("c-gpu"), gpuSeries.length ? gpuSeries : [{ points: [] }], { max: 100, minSpan: 300 });
   drawChart($("c-vram"), vramSeries.length ? vramSeries : [{ points: [] }], { minSpan: 300 });
-  drawChart($("c-prefill"), [{ color: PALETTE[1], points: points((s) => s.prefill_tps) }], { minSpan: 300 });
-  drawChart($("c-kv"), [{ color: PALETTE[2], points: points((s) => s.kv_free) }], { max: 100, minSpan: 300 });
+  drawChart($("c-prefill"), [{ color: pal(1), points: points((s) => s.prefill_tps) }], { minSpan: 300 });
+  drawChart($("c-kv"), [{ color: pal(2), points: points((s) => s.kv_free) }], { max: 100, minSpan: 300 });
   const coldV2 = !!(cur && cur.cold_v2);
   drawChart($("c-cold"), coldV2 ? [
-    { label: "HDD store (K/V)", color: PALETTE[3], points: points((s) => s.disk_cache) },
+    { label: "HDD store (K/V)", color: pal(3), points: points((s) => s.disk_cache) },
   ] : [
-    { label: "RAM tier", color: PALETTE[0], points: points((s) => s.ram_cache) },
-    { label: "Disk tier", color: PALETTE[3], points: points((s) => s.disk_cache) },
+    { label: "RAM tier", color: pal(0), points: points((s) => s.ram_cache) },
+    { label: "Disk tier", color: pal(3), points: points((s) => s.disk_cache) },
   ], { max: 100, minSpan: 300 });
 
   if (cur) {
@@ -395,7 +418,11 @@ function renderInfo(d) {
   $("page-title").textContent = d.page.title || "TabbyAPI";
   $("brand-name").textContent = d.page.title || "TabbyAPI";
   $("page-tagline").textContent = d.page.tagline || "";
-  if (d.page.accent_color) document.documentElement.style.setProperty("--accent", d.page.accent_color);
+  if (d.page.accent_color) {
+    document.documentElement.style.setProperty("--accent", d.page.accent_color);
+    const fg = accentFg(d.page.accent_color);
+    if (fg) document.documentElement.style.setProperty("--accent-fg", fg);
+  }
   if (d.page.announcement) {
     $("announcement").textContent = d.page.announcement;
     $("announcement").hidden = false;
@@ -691,6 +718,8 @@ async function boot() {
     $("details-stats").addEventListener("toggle", () => {
       if ($("details-stats").open) renderCharts();
     });
+    // Chart colors follow the user-selected theme.
+    document.addEventListener("themechange", renderCharts);
   }
 }
 

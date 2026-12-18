@@ -1,6 +1,7 @@
 /* Roleplay Chat — shares the console palette (style.css :root variables). */
 :root {
   --accent: #e8a33d;
+  --accent-fg: #14161a;
   --bg: #0e1014;
   --bg2: #161922;
   --bg3: #1e2330;
@@ -12,6 +13,39 @@
   --border: #262d3d;
   --radius: 12px;
   --dialog: #9ecbff;
+}
+
+/* ---------- themes (user-selectable via theme.js; winter is the default) ---------- */
+:root[data-theme="light"] {
+  --accent: #b97a1a;
+  --bg: #f4f5f7;
+  --bg2: #ffffff;
+  --bg3: #e9ebef;
+  --fg: #1c2027;
+  --fg-dim: #5c6575;
+  --ok: #2e8b5f;
+  --warn: #9a7110;
+  --bad: #c2453a;
+  --border: #d5d9e0;
+  --dialog: #1d5fbf;
+}
+:root[data-theme="winter"] {
+  --accent: #2b74b4;
+  --accent-fg: #ffffff;
+  --bg: #edf3f9;
+  --bg2: #ffffff;
+  --bg3: #e1ebf5;
+  --fg: #17293d;
+  --fg-dim: #51677f;
+  --ok: #2e8b5f;
+  --warn: #9a7110;
+  --bad: #c2453a;
+  --border: #c9d8e8;
+  --dialog: #2b6cb0;
+}
+:root[data-theme="winter"] .brand::after { content: " \2744"; font-size: .85em; opacity: .75; }
+:root[data-theme="light"] .toast, :root[data-theme="winter"] .toast {
+  box-shadow: 0 6px 24px rgba(30, 45, 65, .18);
 }
 
 * { box-sizing: border-box; }
@@ -46,7 +80,7 @@ button {
   background: var(--bg3); color: var(--fg); padding: 8px 14px; min-height: 38px;
 }
 button:hover { border-color: var(--accent); }
-button.primary { background: var(--accent); border-color: var(--accent); color: #14161a; font-weight: 600; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
 button.primary:hover { filter: brightness(1.1); }
 button.secondary { background: var(--bg3); }
 button.small { padding: 5px 10px; min-height: 32px; font-size: 13px; }
@@ -282,4 +316,4 @@ ul.plain li { padding: 2px 0; }
 .endpoint-badge { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 10px; border: 1px solid var(--border); white-space: nowrap; }
 .endpoint-badge.local { color: var(--ok); border-color: var(--ok); }
 .endpoint-badge.bnet { color: var(--accent); border-color: var(--accent); }
-.provider-login { border: 1px solid var(--accent); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; background: rgba(232,163,61,.08); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.provider-login { border: 1px solid var(--accent); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; background: color-mix(in srgb, var(--accent) 8%, transparent); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }

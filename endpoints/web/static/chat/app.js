@@ -42,7 +42,10 @@ window.addEventListener("unhandledrejection", (e) => {
   const r = e.reason;
   console.error("[chat] unhandled rejection:", r, (r && r.stack) || "");
 });
-console.info("[chat] build v=20261211u");
+// Theme switch (theme.js): re-render so speaker colors, the chat-background
+// scrim and the panel picker follow the new palette immediately.
+document.addEventListener("themechange", () => renderAll());
+console.info("[chat] build v=20261218a");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -203,7 +206,16 @@ async function boot() {
     S.info = null;
   }
   if (S.info && S.info.page && S.info.page.accent_color) {
-    document.documentElement.style.setProperty("--accent", validColor(S.info.page.accent_color) || S.info.page.accent_color);
+    const accent = validColor(S.info.page.accent_color) || S.info.page.accent_color;
+    document.documentElement.style.setProperty("--accent", accent);
+    // Branding overrides the theme accent — derive a readable button-text color.
+    const m = /^#([0-9a-f]{6})$/i.exec(accent);
+    if (m) {
+      const n = parseInt(m[1], 16);
+      const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      const L = 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+      document.documentElement.style.setProperty("--accent-fg", L > 0.197 ? "#14161a" : "#ffffff");
+    }
   }
   const sess = store.sessionKey();
   const remembered = store.rememberedKeys();
@@ -609,11 +621,20 @@ function msgHtml(m, isLastAssistant) {
   </div>`;
 }
 
+// Character colors are stored as picked (pastels suit the dark palette). On
+// light themes mix them toward the foreground at render time so names stay
+// readable while keeping their hue; stored colors are never mutated.
+function speakerColor(color) {
+  if (!color) return "";
+  const t = document.documentElement.dataset.theme;
+  return (t === "light" || t === "winter") ? `color-mix(in srgb, ${color} 55%, var(--fg))` : color;
+}
+
 function renderAssistantHtml(content) {
   let html = P.md(P.applyDisplayRules(content, S.chat ? S.chat.settings.displayRules : []));
   html = html.replace(/<strong>([^<]{1,40})<\/strong>(\s*\[([a-zA-Z ]{1,24})\])?/g, (match, name, _br, emo) => {
     const c = castByName(name);
-    const color = c ? validColor(c.color) : "";
+    const color = speakerColor(c ? validColor(c.color) : "");
     // In the chat output itself, show a plain (emotion) tag after the name when
     // dynamic emotions are enabled — NOT the emoji (emoji stay in cast badges /
     // panels). With emotions off, no tag is shown.
@@ -698,7 +719,9 @@ async function applyBackground() {
   const a = await store.get("assets", S.chat.backgroundAsset);
   if (a && a.blob) {
     const url = URL.createObjectURL(a.blob);
-    pane.style.backgroundImage = `linear-gradient(rgba(10,12,16,.82), rgba(10,12,16,.88)), url(${url})`;
+    // Scrim follows the theme background so message text stays readable over
+    // custom chat backgrounds in light/winter themes too.
+    pane.style.backgroundImage = `linear-gradient(color-mix(in srgb, var(--bg) 82%, transparent), color-mix(in srgb, var(--bg) 88%, transparent)), url(${url})`;
     pane.dataset.bgUrl = url;
   }
 }
@@ -1008,10 +1031,13 @@ async function regenerate() {
 // ---------------------------------------------------------------- auto-track / scene director
 
 const AUTO_COLORS = ["#e8a33d", "#9ecbff", "#7fd1a8", "#e08fb8", "#c9a7eb", "#f0d264", "#8fd6e8", "#e8927c", "#a8c97f", "#d4a5a5"];
+const AUTO_COLORS_LIGHT = ["#b97a1a", "#2b74b4", "#2e8b5f", "#b04a98", "#7a4fc9", "#9a7110", "#1f8a99", "#c2453a", "#5f7a1f", "#a34a4a"];
 
 function autoColor() {
+  const t = document.documentElement.dataset.theme;
+  const pal = (t === "light" || t === "winter") ? AUTO_COLORS_LIGHT : AUTO_COLORS;
   const used = new Set(cast().map((c) => (c.color || "").toLowerCase()));
-  return AUTO_COLORS.find((c) => !used.has(c)) || AUTO_COLORS[Math.floor(Math.random() * AUTO_COLORS.length)];
+  return pal.find((c) => !used.has(c)) || pal[Math.floor(Math.random() * pal.length)];
 }
 
 // Recent transcript for profile/director context (newest kept, capped).
@@ -1584,7 +1610,7 @@ function panelCast() {
     return `<div class="cast-row" data-id="${c.id}">
       ${avatarHtml(c, 40)}
       <div class="cast-main">
-        <div class="cast-name" style="color:${validColor(c.color) || "inherit"}">${h(c.name)}
+        <div class="cast-name" style="color:${speakerColor(validColor(c.color)) || "inherit"}">${h(c.name)}
           <span class="emo-badge" data-name="${h(c.name)}"><span class="emo">${emo ? P.EMOTION_ICON[emo.emotion] || "😐" : "😐"}</span> ${emo ? h(emo.emotion) : "neutral"}</span>
           ${stateBadge}
           ${c.autoTracked ? '<span class="cast-state st-auto" title="Auto-tracked: introduced by the narrator / scene director">auto</span>' : ""}
@@ -1896,6 +1922,10 @@ function panelAdvanced() {
   const s = S.chat.settings;
   const { used, budget } = ctxStats();
   return `
+    <h4>Appearance</h4>
+    <label>Theme</label>
+    <select data-theme-select aria-label="Color theme"></select>
+    <p class="dim small">Winter is the default. The choice applies to the landing page, admin console and chat on this device.</p>
     <h4>Reasoning / thinking</h4>
     <label>reasoning_effort</label>
     <select data-set="reasoningEffort">
@@ -1939,6 +1969,9 @@ function panelAdvanced() {
 }
 
 function bindPanel(body) {
+  // Theme picker (device-wide; shared with the landing/admin pages)
+  const themeSel = body.querySelector("select[data-theme-select]");
+  if (themeSel && window.Theme) window.Theme.bindSelect(themeSel);
   // Generic settings bindings
   body.querySelectorAll("[data-set]").forEach((inp) => {
     const key = inp.dataset.set;
