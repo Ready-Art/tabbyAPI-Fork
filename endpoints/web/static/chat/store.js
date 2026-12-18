@@ -405,7 +405,7 @@ export function defaultChatSettings() {
     imgAutoSceneEvery: 10,
     sceneCast: null, // null = defaults (OFF); cast.js defaultSceneCast()
     personaBreakthroughTurn: 2, // assistant reply the inner persona surfaces from (persona.js)
-    dice: null, // null = defaults (d20, DC 15); dice.js diceSettings()
+    dice: null, // null = defaults (d20, DC 15, auto-roll ON); dice.js diceSettings()
   };
 }
 

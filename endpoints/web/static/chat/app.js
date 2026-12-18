@@ -50,7 +50,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261218f");
+console.info("[chat] build v=20261218g");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -557,6 +557,7 @@ function renderAll() {
   renderPanel();
   renderComposerOpts();
   renderPendingRoll();
+  renderDiceAutoBadge();
   if (S.diceTrayOpen) {
     if (S.chat) renderDiceTray();
     else { S.diceTrayOpen = false; $("dice-tray").hidden = true; }
@@ -863,13 +864,20 @@ async function send() {
   if (S.streaming) return;
   if (!S.chat) { toast("Create a chat first.", "warn"); return; }
   const text = $("input").value.trim();
-  const pending = S.pendingRoll && S.pendingRoll.chatId === S.chat.id ? S.pendingRoll : null;
+  let pending = S.pendingRoll && S.pendingRoll.chatId === S.chat.id ? S.pendingRoll : null;
   if (!text && !S.attachments.length && !pending) return;
   if (S.attachments.length && !S.feat.vision) {
     toast("No vision model is loaded on this server — remove the attachments.", "bad");
     return;
   }
   const chat = S.chat;
+  // Auto mode (settings.dice.auto, default ON): every sent action rolls the
+  // chat's saved dice setup — no tray clicks. A manual pending roll wins
+  // (never double-roll); an empty send never auto-rolls.
+  const ds = D.diceSettings(chat);
+  if (!pending && text && ds.auto) {
+    pending = { chatId: chat.id, ...D.autoRoll(ds), attempt: "" };
+  }
   const chars = cast(), pers = persona();
   // The roll commits as a permanent dice event right AFTER the action it
   // judges (append-only; the message carries its own narrator directive).
@@ -932,12 +940,18 @@ function renderDiceTray() {
       </select>
       <input id="dice-dc-custom" type="number" min="1" max="40" value="${d.dc || 15}" ${dcSel === "custom" ? "" : "hidden"} title="Custom difficulty class">
       <input id="dice-attempt" type="text" maxlength="500" placeholder="What are you attempting? (optional — defaults to your message)">
+      <label class="check dice-auto" title="Roll these dice automatically with every sent action"><input type="checkbox" id="dice-auto" ${d.auto ? "checked" : ""}> Auto-roll on send</label>
       <button id="dice-roll" class="primary small">Roll</button>
       <button id="dice-close" class="secondary small">Close</button>
     </div>
     <div id="dice-result"></div>`;
   $("dice-dc").addEventListener("change", (e) => {
     $("dice-dc-custom").hidden = e.target.value !== "custom";
+  });
+  $("dice-auto").addEventListener("change", (e) => {
+    S.chat.settings.dice = { ...D.diceSettings(S.chat), auto: e.target.checked };
+    void saveChat();
+    renderDiceAutoBadge();
   });
   $("dice-roll").addEventListener("click", doRoll);
   $("dice-close").addEventListener("click", () => {
@@ -962,7 +976,7 @@ function doRoll() {
     chatId: S.chat.id, roll: r, judge: j, dc,
     attempt: $("dice-attempt").value.trim(),
   };
-  S.chat.settings.dice = { die, count, mod, dc };
+  S.chat.settings.dice = { ...D.diceSettings(S.chat), die, count, mod, dc };
   void saveChat();
   renderDiceResult();
   renderPendingRoll();
@@ -985,6 +999,15 @@ function discardPendingRoll() {
   S.pendingRoll = null;
   renderPendingRoll();
   renderDiceResult();
+}
+
+// Composer 🎲 button shows when auto mode is active (accent ring).
+function renderDiceAutoBadge() {
+  const b = $("btn-dice");
+  if (!b) return;
+  const on = !!(S.chat && D.diceSettings(S.chat).auto);
+  b.classList.toggle("auto-on", on);
+  b.title = on ? "Dice: auto-roll on send — click to configure" : "Dice tray (DnD check)";
 }
 
 function renderPendingRoll() {
@@ -1627,11 +1650,11 @@ async function queueAutoImage(kind, character, emotion, prompt) {
 }
 
 // Auto avatar for a newly created character (manual save, Generate Character,
-// auto-tracked cast introduction, card import). Rides the same serialized
-// image queue as every other generation; only fires when this key has ComfyUI
-// access and the character has no avatar. Never overwrites an avatar the user
-// sets while the generation is queued.
-function queueAutoAvatar(c) {
+// auto-tracked cast introduction, card import) or persona (persona editor).
+// Rides the same serialized image queue as every other generation; only fires
+// when this key has ComfyUI access and the entity has no avatar. Never
+// overwrites an avatar the user sets while the generation is queued.
+function queueAutoAvatar(c, persona = false) {
   if (!S.feat.comfyui || !S.autoAvatar || !c || c.avatar) return;
   const s = S.chat ? S.chat.settings : {};
   const preset = M.IMAGE_PRESETS.portrait;
@@ -1644,13 +1667,14 @@ function queueAutoAvatar(c) {
       }, () => {});
       await store.putAsset(S.ns, {
         id: store.uid(), ns: S.ns, kind: "portrait",
-        chatId: S.chat ? S.chat.id : null, characterId: c.id, emotion: null,
+        chatId: S.chat ? S.chat.id : null, characterId: persona ? null : c.id, emotion: null,
         prompt, blob, createdAt: Date.now(),
       });
-      const cur = S.characters.find((x) => x.id === c.id);
+      const cur = (persona ? S.personas : S.characters).find((x) => x.id === c.id);
       if (!cur || cur.avatar) return; // deleted, or the user set one meanwhile
-      cur.avatar = await M.downscaleImage(blob, 512, 0.9);
-      await store.put("characters", cur);
+      // Match the upload paths: characters 512px, personas 256px.
+      cur.avatar = await M.downscaleImage(blob, persona ? 256 : 512, 0.9);
+      await store.put(persona ? "personas" : "characters", cur);
       renderAll();
       toast(`Avatar generated for ${cur.name}.`, "ok");
     } catch (e) {
@@ -2001,10 +2025,10 @@ function panelImages() {
       <div><label>Model (unet)</label><input data-set="imgModel" value="${h(s.imgModel || "")}" placeholder="workflow default"></div>
       <div><label>Steps</label><input type="number" data-set="imgSteps" data-num="1" min="1" max="50" value="${s.imgSteps || 8}"></div>
     </div>
-    <label class="check"><input type="checkbox" id="img-auto-avatar" ${S.autoAvatar ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Auto-generate avatars for new characters (all chats)${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
+    <label class="check"><input type="checkbox" id="img-auto-avatar" ${S.autoAvatar ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Auto-generate avatars for new characters &amp; personas (all chats)${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
     <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""}> Auto scene image every N turns</label>
     <div class="grid2"><div><label>N turns</label><input type="number" data-set="imgAutoSceneEvery" data-num="1" min="2" max="100" value="${s.imgAutoSceneEvery || 10}"></div></div>
-    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). New characters get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
+    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). New characters and personas get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
     <button class="secondary small" id="img-gallery">Open gallery</button>`;
 }
 
@@ -2780,6 +2804,7 @@ function personaEditor(existing) {
     if (i >= 0) S.personas[i] = p; else S.personas.push(p);
     close();
     renderAll();
+    if (i < 0 && !avatar) queueAutoAvatar(p, true);
   });
 }
 

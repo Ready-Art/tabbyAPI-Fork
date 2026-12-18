@@ -4,6 +4,9 @@
 // user's action (append-only, cache-safe — the lore-message pattern). The
 // message carries its own narrator directive, so no system-prompt change is
 // ever needed and it works with any endpoint (fork or BeaverNet).
+// AUTO MODE (settings.dice.auto, default ON): every sent action rolls the
+// chat's saved dice setup automatically at Send time — no tray clicks. A
+// manual pending roll takes priority; the tray checkbox disables it.
 
 export const DICE = [4, 6, 8, 10, 12, 20, 100];
 export const DC_PRESETS = [
@@ -21,7 +24,7 @@ export const OUTCOME_LABEL = {
 };
 
 export function defaultDiceSettings() {
-  return { die: 20, count: 1, mod: 0, dc: 15 };
+  return { die: 20, count: 1, mod: 0, dc: 15, auto: true };
 }
 
 // Per-chat setup (chat.settings.dice); null/missing → defaults. Values are
@@ -34,6 +37,7 @@ export function diceSettings(chat) {
   d.dc = d.dc === null || d.dc === undefined || d.dc === ""
     ? null
     : Math.min(40, Math.max(1, Math.round(Number(d.dc) || 15)));
+  d.auto = d.auto !== false;
   return d;
 }
 
@@ -59,6 +63,13 @@ export function roll({ die, count, mod }, rng = defaultRng) {
   for (let i = 0; i < count; i++) rolls.push(randomInt(die, rng));
   const sum = rolls.reduce((a, b) => a + b, 0);
   return { die, count, mod, rolls, sum, total: sum + mod };
+}
+
+// Auto mode: roll the chat's saved setup at Send time (no tray interaction).
+// Returns the pending-roll shape {roll, judge, dc} the commit path consumes.
+export function autoRoll(d, rng = defaultRng) {
+  const r = roll({ die: d.die, count: d.count, mod: d.mod }, rng);
+  return { roll: r, judge: judge(r, d.dc), dc: d.dc };
 }
 
 // DnD check semantics: total >= DC succeeds. A SINGLE d20 keeps the natural

@@ -21,14 +21,53 @@ const face = (f, sides) => f - 1;
 
 eq(D.DICE, [4, 6, 8, 10, 12, 20, 100], "full DnD dice set");
 eq(D.DC_PRESETS.map((p) => p.dc), [10, 15, 20], "DC presets easy/medium/hard");
-eq(D.defaultDiceSettings(), { die: 20, count: 1, mod: 0, dc: 15 }, "defaults: 1d20 vs DC 15");
+eq(D.defaultDiceSettings(), { die: 20, count: 1, mod: 0, dc: 15, auto: true }, "defaults: 1d20 vs DC 15, auto ON");
 eq(defaultChatSettings().dice, null, "new chats: dice settings null (= defaults)");
 eq(D.diceSettings({ settings: {} }), D.defaultDiceSettings(), "missing dice → defaults");
 eq(D.diceSettings({ settings: { dice: { die: 6, count: 2, mod: 3, dc: null } } }),
-  { die: 6, count: 2, mod: 3, dc: null }, "saved setup respected");
+  { die: 6, count: 2, mod: 3, dc: null, auto: true }, "saved setup respected (legacy records gain auto ON)");
 eq(D.diceSettings({ settings: { dice: { die: 7, count: 99, mod: -99, dc: 99 } } }),
-  { die: 20, count: 20, mod: -20, dc: 40 }, "illegal values clamped (die→d20)");
+  { die: 20, count: 20, mod: -20, dc: 40, auto: true }, "illegal values clamped (die→d20)");
 eq(D.diceSettings({ settings: { dice: { dc: "" } } }).dc, null, "empty DC → plain roll");
+
+// ---------------------------------------------------------------- auto mode
+
+eq(D.diceSettings({ settings: { dice: { auto: false } } }).auto, false, "explicit auto:false disables");
+eq(D.diceSettings({ settings: { dice: { auto: true } } }).auto, true, "explicit auto:true enables");
+eq(D.diceSettings({ settings: { dice: { auto: 0 } } }).auto, true, "only literal false disables (0/''/null → ON)");
+eq(D.diceSettings({ settings: { dice: { auto: null } } }).auto, true, "null auto → ON");
+eq(D.diceSettings(null).auto, true, "no chat → auto ON");
+{
+  // autoRoll rolls the SAVED setup and judges against the saved DC.
+  const d = D.diceSettings({ settings: { dice: { die: 20, count: 1, mod: 5, dc: 15 } } });
+  const a = D.autoRoll(d, queueRng([face(12, 20)]));
+  eq(a.roll.rolls, [12], "autoRoll uses saved die/count");
+  eq(a.roll.total, 17, "autoRoll applies saved modifier");
+  eq(a.dc, 15, "autoRoll carries saved DC");
+  eq(a.judge.outcome, "success", "autoRoll judges vs saved DC");
+  const m = D.diceMessage(a.roll, a.judge, a.dc, "I pick the lock");
+  ok(m.content.startsWith("[Dice roll: 1d20+5 = 17 vs DC 15 — SUCCESS]"), "autoRoll feeds the standard commit message");
+  ok(m.content.includes("binding fate"), "auto commit keeps the binding directive");
+}
+{
+  const d = D.diceSettings({ settings: { dice: { die: 20, dc: null } } });
+  const a = D.autoRoll(d, queueRng([face(3, 20)]));
+  eq(a.judge.outcome, "roll", "autoRoll with no DC → plain roll");
+  eq(a.dc, null, "plain autoRoll dc null");
+}
+{
+  const d = D.diceSettings({ settings: { dice: { die: 20, dc: 15 } } });
+  eq(D.autoRoll(d, queueRng([face(20, 20)])).judge.outcome, "critical_success", "autoRoll nat 20 → critical success");
+  eq(D.autoRoll(d, queueRng([face(1, 20)])).judge.outcome, "critical_failure", "autoRoll nat 1 → critical failure");
+}
+{
+  const d = D.diceSettings({ settings: { dice: { die: 6, count: 2, mod: 3, dc: 10 } } });
+  const a = D.autoRoll(d, queueRng([face(3, 6), face(4, 6)]));
+  eq(a.roll.rolls, [3, 4], "autoRoll multi-dice from saved setup");
+  eq(a.roll.total, 10, "autoRoll sum + mod");
+  eq(a.judge.outcome, "success", "autoRoll total >= DC");
+  eq(a.judge.nat, null, "no criticals on multi-dice");
+}
 
 // ---------------------------------------------------------------- rolling
 
