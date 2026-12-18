@@ -45,7 +45,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261218a");
+console.info("[chat] build v=20261218b");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -2675,6 +2675,180 @@ function closeDrawersOnMobile() {
   }
 }
 
+// ---------------------------------------------------------------- model switch votes
+
+let voteResultSeen = 0;
+let voteModal = null; // { root, refresh } while the model-switch dialog is open
+
+function fmtVoteCountdown(s) {
+  s = Math.max(0, Math.floor(s));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function voteResultText(r) {
+  if (r.kind === "won") return `Vote passed — switched to ${r.target}.`;
+  if (r.kind === "admin") return `Admin switched to ${r.target}.`;
+  if (r.kind === "expired") return `Model vote for ${r.target} expired.`;
+  if (r.kind === "rejected") return `Model vote for ${r.target} rejected.`;
+  if (r.kind === "cancelled") return `Model vote cancelled by admin.`;
+  if (r.kind === "failed") return `Switch to ${r.target} failed${r.rolled_back ? " — rolled back" : ""}: ${r.error || "error"}`;
+  return `Model switch: ${r.kind} (${r.target}).`;
+}
+
+function renderVoteBanner() {
+  const v = S.vote;
+  const banner = $("vote-banner");
+  banner.textContent = "";
+  banner.hidden = true;
+  if (!v) return;
+  if (v.switching) {
+    const s = v.switching;
+    banner.hidden = false;
+    const span = document.createElement("span");
+    span.textContent = `⏳ Switching to ${s.target} — ${s.phase}${s.total ? ` (${s.loaded}/${s.total} modules)` : ""}…`;
+    banner.appendChild(span);
+  } else if (v.proposal) {
+    const p = v.proposal;
+    banner.hidden = false;
+    const span = document.createElement("span");
+    span.textContent = `🗳 Vote: switch to ${p.target}? ${p.yes}/${p.needed} yes · ${fmtVoteCountdown(p.expires_in)} left`;
+    banner.appendChild(span);
+    const you = v.you || {};
+    if (S.key && you.eligible && !you.voted) {
+      const yes = document.createElement("button");
+      yes.className = "primary small";
+      yes.textContent = "Yes";
+      yes.addEventListener("click", () => castVoteBanner("yes"));
+      const no = document.createElement("button");
+      no.className = "small";
+      no.textContent = "No";
+      no.addEventListener("click", () => castVoteBanner("no"));
+      banner.appendChild(yes);
+      banner.appendChild(no);
+    } else {
+      const note = document.createElement("span");
+      note.className = "dim small";
+      note.textContent = you.voted ? "You voted."
+        : (S.key ? "Only users active when the vote opened can vote." : "Log in to vote.");
+      banner.appendChild(note);
+    }
+    const open = document.createElement("button");
+    open.className = "secondary small";
+    open.textContent = "Details";
+    open.addEventListener("click", openVoteModal);
+    banner.appendChild(open);
+  }
+}
+
+async function castVoteBanner(vote) {
+  try {
+    S.vote = await api.castVote(vote);
+    renderVoteBanner();
+  } catch (e) {
+    toast(e.message, "bad");
+  }
+}
+
+async function pollVote() {
+  try {
+    const v = await api.getVote();
+    S.vote = v;
+    renderVoteBanner();
+    if (voteModal) {
+      if (voteModal.root.isConnected) voteModal.refresh(v);
+      else voteModal = null;
+    }
+    if (v.last_result && v.last_result.at > voteResultSeen) {
+      voteResultSeen = v.last_result.at;
+      const k = v.last_result.kind;
+      const kind = k === "failed" ? "bad" : (k === "won" || k === "admin") ? "ok" : "warn";
+      toast(voteResultText(v.last_result), kind, 6000);
+    }
+  } catch (e) { /* keep last state */ }
+}
+
+function voteModalHtml(v) {
+  const you = (v && v.you) || {};
+  const cur = v && v.current_model ? v.current_model : "none";
+  const models = (v && v.models) || [];
+  let status = "";
+  if (v && v.switching) {
+    const s = v.switching;
+    status = `<p class="msg ok">⏳ Switching to ${h(s.target)} — ${h(s.phase)}${s.total ? ` (${s.loaded}/${s.total} modules)` : ""}…</p>`;
+  } else if (v && v.proposal) {
+    const p = v.proposal;
+    status = `<p class="msg">🗳 Vote open: <strong>${h(p.target)}</strong> — ${p.yes}/${p.needed} yes · ${fmtVoteCountdown(p.expires_in)} left · proposed by ${h(p.proposer)}.<br><span class="dim small">Voters: ${h((p.voters || []).join(", "))}</span></p>`;
+    if (S.key && you.eligible && !you.voted) {
+      status += `<div class="row"><button class="primary small" id="vt-yes">Vote yes</button><button class="small" id="vt-no">Vote no</button></div>`;
+    } else if (you.voted) {
+      status += `<p class="dim small">You voted.</p>`;
+    }
+  }
+  const opts = models.map((m) =>
+    `<option value="${h(m)}"${m === cur ? " disabled" : ""}>${h(m)}${m === cur ? " (current)" : ""}</option>`).join("");
+  const cd = you.cooldown_remaining || 0;
+  const busy = !!(v && (v.proposal || v.switching));
+  const note = !S.key ? "Log in with an API key to propose or vote."
+    : cd > 0 ? `Next proposal in ${fmtVoteCountdown(cd)}.`
+    : busy ? "A vote/switch is already in progress."
+    : "Once per hour. Alone → instant; else majority of active users within 5 min.";
+  const disabled = !S.key || cd > 0 || busy ? " disabled" : "";
+  return `
+    <h3>Model switch</h3>
+    <div class="modal-body">
+      <p class="dim small">Now serving: <strong>${h(cur)}</strong>. Switches are on the fly — no server restart. A failed load rolls back.</p>
+      ${status}
+      <label>Switch to</label>
+      <select id="vt-model">${opts}</select>
+      <div class="msg" id="vt-msg"></div>
+    </div>
+    <div class="modal-actions">
+      <span class="dim small">${h(note)}</span>
+      <span class="spacer"></span>
+      <button class="secondary" data-close>Close</button>
+      <button class="primary" id="vt-propose"${disabled}>Propose switch</button>
+    </div>`;
+}
+
+function openVoteModal() {
+  const { root, close } = modal(voteModalHtml(S.vote));
+  const bind = () => {
+    root.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
+    const prop = root.querySelector("#vt-propose");
+    if (prop) prop.addEventListener("click", async () => {
+      const sel = root.querySelector("#vt-model");
+      const model = sel && sel.value;
+      if (!model) return;
+      prop.disabled = true;
+      try {
+        refresh(await api.proposeVote(model));
+        toast("Proposal submitted.", "ok");
+      } catch (e) {
+        const m = root.querySelector("#vt-msg");
+        if (m) { m.textContent = e.message; m.className = "msg bad"; }
+        prop.disabled = false;
+      }
+    });
+    const yes = root.querySelector("#vt-yes");
+    const no = root.querySelector("#vt-no");
+    if (yes) yes.addEventListener("click", async () => {
+      try { refresh(await api.castVote("yes")); } catch (e) { toast(e.message, "bad"); }
+    });
+    if (no) no.addEventListener("click", async () => {
+      try { refresh(await api.castVote("no")); } catch (e) { toast(e.message, "bad"); }
+    });
+  };
+  const refresh = (v) => {
+    S.vote = v;
+    renderVoteBanner();
+    root.querySelector(".modal").innerHTML = voteModalHtml(v);
+    bind();
+  };
+  voteModal = { root, refresh };
+  bind();
+  api.getVote().then(refresh).catch(() => {});
+}
+
 // ---------------------------------------------------------------- wiring
 
 function wire() {
@@ -2715,7 +2889,10 @@ function wire() {
   $("btn-sidebar").addEventListener("click", () => $("sidebar").classList.toggle("open"));
   $("btn-panel").addEventListener("click", () => $("panel").classList.toggle("open"));
   $("btn-gallery").addEventListener("click", gallery);
+  $("btn-vote").addEventListener("click", openVoteModal);
   $("btn-key").addEventListener("click", () => { S.panelTab = "advanced"; renderPanel(); $("panel").classList.add("open"); });
+  pollVote();
+  setInterval(pollVote, 5000);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       $("sidebar").classList.remove("open");

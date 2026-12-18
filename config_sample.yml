@@ -1057,6 +1057,28 @@ web:
   # shorter list falls back to auto summaries for the remaining patterns.
   regex_descriptions: []
 
+  # Community model switching (default: true). Logged-in API-key users can
+  # propose a model switch once per vote_cooldown seconds from the landing
+  # page or /chat. If no other user is active it applies immediately;
+  # otherwise a vote opens and a strict majority of the active users must
+  # agree within vote_duration seconds. The admin console (/admin) can
+  # switch at any time without limits. Switches are on the fly (in-process
+  # unload + load, NO server restart); a failed load rolls back. Anonymous
+  # visitors can watch but never vote.
+  vote_enable: true
+
+  # A user counts as active for votes if their key made an API request within
+  # this many seconds (default: 600 = 10 minutes).
+  vote_active_window: 600
+
+  # How long a vote stays open before expiring, in seconds (default: 300 =
+  # 5 minutes). The proposer's cooldown still applies after an expiry.
+  vote_duration: 300
+
+  # Minimum seconds between model-switch proposals per API key (default:
+  # 3600 = 1 hour). Admin keys are exempt.
+  vote_cooldown: 3600
+
 # Default per-API-key abuse limits (0 = unlimited). Individual user keys can
 # override each value via POST /v1/auth/keys/limits (stored in api_tokens.yml).
 # The legacy api_key/admin_key are always exempt.

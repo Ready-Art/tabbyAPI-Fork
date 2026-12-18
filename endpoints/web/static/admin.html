@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin console · TabbyAPI</title>
 <script src="/web/static/theme.js?v=20261218a"></script>
-<link rel="stylesheet" href="/web/static/style.css?v=20261218a">
+<link rel="stylesheet" href="/web/static/style.css?v=20261218b">
 </head>
 <body>
 <div class="wrap">
@@ -33,6 +33,20 @@
 
   <!-- Console -->
   <div id="console" hidden>
+    <div class="card" id="panel-model">
+      <h2>Model switching <span class="dim small" id="model-current"></span></h2>
+      <p class="small dim">Switch at any time, no limits — in-flight requests are aborted and the
+      new model loads on the fly (no server restart). A failed load rolls back automatically.
+      Community votes are shown below; you can cancel them or override with an immediate switch.</p>
+      <div class="search-row">
+        <select id="model-select" aria-label="Model to load"></select>
+        <button type="button" id="model-switch-btn">Switch now</button>
+        <button type="button" class="secondary small" id="vote-cancel-btn" hidden>Cancel vote</button>
+      </div>
+      <div class="small dim" id="vote-admin-status" style="margin-top:8px"></div>
+      <div class="msg" id="model-msg"></div>
+    </div>
+
     <div class="tabs">
       <button type="button" id="tab-reg" class="active">Registrations</button>
       <button type="button" id="tab-keys">API keys &amp; usage</button>
@@ -99,6 +113,6 @@
 
   <footer class="page"><span class="dim">Admin actions are logged server-side. Keys are secrets — share them only with their owner.</span></footer>
 </div>
-<script src="/web/static/admin.js?v=20261210d"></script>
+<script src="/web/static/admin.js?v=20261218b"></script>
 </body>
 </html>

@@ -1732,6 +1732,42 @@ class WebConfig(BaseConfigModel):
             "shorter list falls back to auto summaries for the remaining patterns."
         ),
     )
+    vote_enable: Optional[bool] = Field(
+        True,
+        description=(
+            "Community model switching (default: True). Logged-in API-key users can\n"
+            "propose a model switch once per vote_cooldown seconds; if no other user\n"
+            "is active it applies immediately, otherwise a vote opens and a strict\n"
+            "majority of the active users must agree within vote_duration seconds.\n"
+            "The admin console can switch at any time without limits. The switch is\n"
+            "on the fly (unload + load in-process, no server restart). Anonymous\n"
+            "visitors can watch but never vote."
+        ),
+    )
+    vote_active_window: Optional[int] = Field(
+        600,
+        ge=10,
+        description=(
+            "A user counts as active for model-switch votes if their key made an\n"
+            "API request within this many seconds (default: 600 = 10 minutes)."
+        ),
+    )
+    vote_duration: Optional[int] = Field(
+        300,
+        ge=10,
+        description=(
+            "How long a model-switch vote stays open before expiring, in seconds\n"
+            "(default: 300 = 5 minutes). The proposer's cooldown still applies."
+        ),
+    )
+    vote_cooldown: Optional[int] = Field(
+        3600,
+        ge=0,
+        description=(
+            "Minimum seconds between model-switch proposals per API key\n"
+            "(default: 3600 = 1 hour). Admin keys are exempt."
+        ),
+    )
 
     @field_validator("accent_color")
     def accent_color_validator(cls, v):

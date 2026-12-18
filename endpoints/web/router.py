@@ -302,3 +302,103 @@ async def admin_usage():
             for f in key_limits._LIMIT_FIELDS
         },
     }
+
+
+# ---------------------------------------------------------------- model switch votes
+
+
+class VoteProposeRequest(BaseModel):
+    model: str = Field(..., min_length=1, max_length=128)
+
+
+class VoteCastRequest(BaseModel):
+    vote: str = Field(..., pattern="^(yes|no)$")
+
+
+def _vote_key_from_headers(request: Request) -> Optional[str]:
+    key = request.headers.get("x-api-key")
+    if not key:
+        authz = request.headers.get("authorization") or ""
+        if authz.lower().startswith("bearer "):
+            key = authz.split(" ", 1)[1]
+    return key
+
+
+@router.get("/v1/web/vote")
+async def web_vote(request: Request):
+    """Public model-switch state (current model, votable models, open vote,
+    switch progress, last result). With a valid API key header the response
+    also carries the caller's cooldown/eligibility. Verifying the key here
+    deliberately does NOT record usage -- polling must not keep users active."""
+    _web_enabled()
+    from common import model_vote
+
+    kid = None
+    key = _vote_key_from_headers(request)
+    if key and (auth.AUTH_KEYS is None or auth.AUTH_KEYS.verify_key(key, "api_key")):
+        kid = key_usage.key_id(key)
+    return model_vote.state(kid)
+
+
+def _vote_kid_required(request: Request) -> str:
+    """Voting ALWAYS needs a real key -- even when auth is disabled."""
+    key = _vote_key_from_headers(request)
+    if not key:
+        raise HTTPException(401, "Voting requires an API key.")
+    if auth.AUTH_KEYS is not None and not auth.AUTH_KEYS.verify_key(key, "api_key"):
+        raise HTTPException(401, "Invalid API key")
+    return key_usage.key_id(key)
+
+
+@router.post("/v1/web/vote/propose", dependencies=[Depends(auth.check_api_key)])
+async def web_vote_propose(request: Request, data: VoteProposeRequest):
+    """Propose a model switch (1/hour per key; alone -> instant win, else a
+    majority vote opens). Admin keys bypass the cooldown."""
+    _web_enabled()
+    from common import model_vote
+
+    kid = _vote_kid_required(request)
+    key = _vote_key_from_headers(request)
+    is_admin = auth.AUTH_KEYS is not None and auth.AUTH_KEYS.verify_key(key, "admin_key")
+    try:
+        return model_vote.propose(kid, data.model, is_admin=is_admin)
+    except model_vote.VoteError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
+@router.post("/v1/web/vote/cast", dependencies=[Depends(auth.check_api_key)])
+async def web_vote_cast(request: Request, data: VoteCastRequest):
+    """Vote yes/no on the open proposal (snapshot-active users only)."""
+    _web_enabled()
+    from common import model_vote
+
+    kid = _vote_kid_required(request)
+    try:
+        return model_vote.cast(kid, data.vote == "yes")
+    except model_vote.VoteError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
+@router.post("/v1/web/admin/switch", dependencies=[Depends(check_admin_key)])
+async def admin_switch_model(data: VoteProposeRequest):
+    """Unlimited on-the-fly admin switch: cancels any open vote, aborts
+    in-flight jobs, loads the target model in-process (no restart)."""
+    _web_enabled()
+    from common import model_vote
+
+    try:
+        return model_vote.admin_switch(data.model)
+    except model_vote.VoteError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
+@router.post("/v1/web/admin/vote/cancel", dependencies=[Depends(check_admin_key)])
+async def admin_cancel_vote():
+    """Cancel the open model-switch proposal."""
+    _web_enabled()
+    from common import model_vote
+
+    try:
+        return model_vote.admin_cancel()
+    except model_vote.VoteError as e:
+        raise HTTPException(e.status, str(e)) from e

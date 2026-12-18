@@ -131,6 +131,18 @@ header.page .admin-link { font-size: 13px; color: var(--fg-dim); }
   border-radius: var(--radius); padding: 10px 14px; margin-bottom: 16px; white-space: pre-wrap;
 }
 
+/* ---------- community model switch ---------- */
+.model-switch { margin-bottom: 18px; }
+.model-switch h2 .dim { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.ms-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.ms-row select, .ms-row input { flex: 1; min-width: 220px; width: auto; }
+.ms-row button { margin-top: 0; flex: none; }
+.ms-key-set { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+.ms-key-set button { margin: 0; }
+.vote-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.vote-banner .vb-text { flex: 1; min-width: 220px; }
+.vote-banner button { margin: 0; flex: none; }
+
 .grid { display: grid; gap: 14px; }
 .grid.cols2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
 .grid.cols3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }

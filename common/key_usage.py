@@ -107,6 +107,14 @@ def usage_for_key(key: str) -> Optional[dict]:
         return dict(rec) if rec else None
 
 
+def active_key_ids(window_s: float) -> Dict[str, float]:
+    """key_id -> last-use timestamp for keys active within the window.
+    Used by the community model-switch vote (common/model_vote.py)."""
+    cutoff = time.time() - max(0.0, window_s)
+    with _lock:
+        return {kid: rec["last"] for kid, rec in _usage.items() if rec["last"] >= cutoff}
+
+
 def sweep_expired(days: int) -> List[str]:
     """Remove user keys unused for `days` days. Returns the removed identifiers.
     Only touches user_keys -- never the legacy api_key/admin_key."""

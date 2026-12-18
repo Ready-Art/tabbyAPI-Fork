@@ -92,6 +92,7 @@ function enterConsole() {
   refreshRegs();
   refreshKeys();
   refreshLimits();
+  refreshVote();
 }
 
 /* ---------------------------------------------------------------- search */
@@ -364,6 +365,72 @@ async function doAddKey(ev) {
   }
 }
 
+/* ---------------------------------------------------------------- model switching */
+let lastVote = null;
+
+async function refreshVote() {
+  try {
+    lastVote = await api("/v1/web/vote");
+    renderModelPanel();
+  } catch (e) { /* keep last state */ }
+}
+
+function renderModelPanel() {
+  const v = lastVote;
+  if (!v) return;
+  $("model-current").textContent = v.current_model ? `· now serving: ${v.current_model}` : "· no model loaded";
+  const sel = $("model-select");
+  const prev = sel.value;
+  sel.textContent = "";
+  for (const m of v.models || []) {
+    const o = el("option", null, m + (m === v.current_model ? " (current)" : ""));
+    o.value = m;
+    if (m === v.current_model) o.disabled = true;
+    sel.appendChild(o);
+  }
+  if (prev && [...sel.options].some((o) => o.value === prev && !o.disabled)) sel.value = prev;
+  $("model-switch-btn").disabled = !!v.switching;
+  $("vote-cancel-btn").hidden = !v.proposal;
+  const st = $("vote-admin-status");
+  if (v.switching) {
+    const s = v.switching;
+    st.textContent = `⏳ Switching to ${s.target} — ${s.phase}${s.total ? ` (${s.loaded}/${s.total} modules)` : ""}…`;
+  } else if (v.proposal) {
+    const p = v.proposal;
+    st.textContent = `🗳 Community vote: switch to ${p.target} — ${p.yes}/${p.needed} yes, ${p.expires_in}s left, proposed by ${p.proposer}. Voters: ${(p.voters || []).join(", ")}.`;
+  } else if (v.last_result) {
+    const r = v.last_result;
+    st.textContent = `Last switch: ${r.kind} → ${r.target}${r.error ? " (" + r.error + ")" : ""}${r.rolled_back ? " [rolled back]" : ""} at ${fmtTime(r.at)}.`;
+  } else {
+    st.textContent = "";
+  }
+}
+
+async function doModelSwitch() {
+  const model = $("model-select").value;
+  if (!model) return;
+  if (!confirm(`Switch the server to "${model}" now? In-flight requests will be aborted.`)) return;
+  $("model-switch-btn").disabled = true;
+  try {
+    lastVote = await api("/v1/web/admin/switch", { method: "POST", body: JSON.stringify({ model }) });
+    renderModelPanel();
+    setMsg($("model-msg"), `Switch to ${model} started.`, true);
+  } catch (e) {
+    setMsg($("model-msg"), e.message, false);
+    refreshVote();
+  }
+}
+
+async function doVoteCancel() {
+  try {
+    lastVote = await api("/v1/web/admin/vote/cancel", { method: "POST" });
+    renderModelPanel();
+    setMsg($("model-msg"), "Vote cancelled.", true);
+  } catch (e) {
+    setMsg($("model-msg"), e.message, false);
+  }
+}
+
 /* ---------------------------------------------------------------- tabs/boot */
 function showTab(which) {
   $("tab-reg").classList.toggle("active", which === "reg");
@@ -383,8 +450,13 @@ $("keys-search").addEventListener("input", renderKeys);
 $("addkey-form").addEventListener("submit", doAddKey);
 $("limits-form").addEventListener("submit", doSaveLimits);
 $("limits-key").addEventListener("change", renderLimitFields);
+$("model-switch-btn").addEventListener("click", doModelSwitch);
+$("vote-cancel-btn").addEventListener("click", doVoteCancel);
 
 if (getKey()) enterConsole();
 setInterval(() => {
   if (!$("console").hidden && !$("panel-reg").hidden) refreshRegs();
 }, 15000);
+setInterval(() => {
+  if (!$("console").hidden) refreshVote();
+}, 3000);

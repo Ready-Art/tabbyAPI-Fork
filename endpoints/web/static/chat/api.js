@@ -58,6 +58,23 @@ export async function getLimits() {
   return resp.json();
 }
 
+// Community model-switch votes. State is public; the key (when set) only
+// adds the caller's cooldown/eligibility — polling never records usage.
+export async function getVote() {
+  const resp = await request("/v1/web/vote");
+  return resp.json();
+}
+
+export async function proposeVote(model) {
+  const resp = await request("/v1/web/vote/propose", { method: "POST", body: JSON.stringify({ model }) });
+  return resp.json();
+}
+
+export async function castVote(vote) {
+  const resp = await request("/v1/web/vote/cast", { method: "POST", body: JSON.stringify({ vote }) });
+  return resp.json();
+}
+
 // ---------------------------------------------------------------- chat SSE
 
 // Shared SSE reader for OpenAI-style chat streams (fork + BeaverNet).

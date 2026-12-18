@@ -698,11 +698,148 @@ async function doClaim(ev) {
   }
 }
 
+/* ---------------------------------------------------------------- community model switch */
+const VOTE_KEY_STORAGE = "readyart.voteKey";
+let voteResultSeen = 0;
+
+function voteKey() { return sessionStorage.getItem(VOTE_KEY_STORAGE) || ""; }
+
+async function voteApi(path, opts) {
+  opts = opts || {};
+  const headers = Object.assign({}, opts.headers);
+  const k = voteKey();
+  if (k) headers["Authorization"] = "Bearer " + k;
+  if (opts.body) headers["Content-Type"] = "application/json";
+  const resp = await fetch(path, Object.assign({}, opts, { headers }));
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const d = data && data.detail;
+    throw new Error(typeof d === "string" ? d : `Request failed (${resp.status})`);
+  }
+  return data;
+}
+
+function fmtCountdown(s) {
+  s = Math.max(0, Math.floor(s));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function renderVote(v) {
+  $("ms-current").textContent = v.current_model ? `· now serving: ${v.current_model}` : "· no model loaded";
+  const sel = $("ms-model");
+  const prev = sel.value;
+  sel.textContent = "";
+  for (const m of v.models || []) {
+    const o = el("option", null, m + (m === v.current_model ? " (current)" : ""));
+    o.value = m;
+    if (m === v.current_model) o.disabled = true;
+    sel.appendChild(o);
+  }
+  if (prev && [...sel.options].some((o) => o.value === prev && !o.disabled)) sel.value = prev;
+
+  const hasKey = !!voteKey();
+  $("ms-key-row").hidden = hasKey;
+  $("ms-key-set").hidden = !hasKey;
+  const you = v.you || {};
+  const busy = !!v.switching || !!v.proposal;
+  $("ms-propose").disabled = !v.enabled || busy || !hasKey || (you.cooldown_remaining || 0) > 0;
+  const msg = $("ms-msg");
+  if (!v.enabled) { msg.textContent = "Community switching is disabled on this server."; msg.className = "msg"; }
+  else if ((you.cooldown_remaining || 0) > 0) { msg.textContent = `You can propose again in ${fmtCountdown(you.cooldown_remaining)}.`; msg.className = "msg"; }
+  else if (!hasKey) { msg.textContent = "Add your API key above to propose a switch or vote."; msg.className = "msg"; }
+  else if (!msg.classList.contains("err") && !msg.classList.contains("ok")) { msg.textContent = ""; }
+
+  const banner = $("vote-banner");
+  banner.textContent = "";
+  banner.hidden = true;
+  if (v.switching) {
+    const s = v.switching;
+    const prog = s.total ? ` (${s.loaded}/${s.total} modules)` : "";
+    banner.hidden = false;
+    banner.appendChild(el("span", "vb-text", `⏳ Switching to ${s.target} — ${s.phase}${prog}…`));
+  } else if (v.proposal) {
+    const p = v.proposal;
+    banner.hidden = false;
+    banner.appendChild(el("span", "vb-text",
+      `🗳 Vote: switch to ${p.target}? ${p.yes}/${p.needed} yes · ${fmtCountdown(p.expires_in)} left · proposed by ${p.proposer}`));
+    if (hasKey && you.eligible && !you.voted) {
+      const yes = el("button", "small", "Yes");
+      const no = el("button", "secondary small", "No");
+      yes.addEventListener("click", () => castVote("yes"));
+      no.addEventListener("click", () => castVote("no"));
+      banner.appendChild(yes);
+      banner.appendChild(no);
+    } else if (you.voted) {
+      banner.appendChild(el("span", "dim small", "You voted."));
+    } else {
+      banner.appendChild(el("span", "dim small",
+        hasKey ? "Only users active when the vote opened can vote." : "Add your API key below to vote."));
+    }
+    banner.appendChild(el("span", "dim small", "Voters: " + (p.voters || []).join(", ")));
+  } else if (v.last_result && v.last_result.at > voteResultSeen) {
+    voteResultSeen = v.last_result.at;
+    const r = v.last_result;
+    let text;
+    if (r.kind === "won") text = `✓ Vote passed — switched to ${r.target}.`;
+    else if (r.kind === "admin") text = `✓ Admin switched to ${r.target}.`;
+    else if (r.kind === "expired") text = `Vote for ${r.target} expired (not enough yes votes).`;
+    else if (r.kind === "rejected") text = `Vote for ${r.target} rejected (majority unreachable).`;
+    else if (r.kind === "cancelled") text = `Vote for ${r.target} cancelled by admin.`;
+    else if (r.kind === "failed") text = `Switch to ${r.target} failed: ${r.error || "unknown error"}${r.rolled_back ? " — rolled back to the previous model." : ""}`;
+    else text = `Model switch: ${r.kind} (${r.target}).`;
+    banner.hidden = false;
+    banner.appendChild(el("span", "vb-text", text));
+  }
+}
+
+async function castVote(vote) {
+  try {
+    renderVote(await voteApi("/v1/web/vote/cast", { method: "POST", body: JSON.stringify({ vote }) }));
+  } catch (e) {
+    setMsg($("ms-msg"), e.message, false);
+  }
+}
+
+async function doPropose() {
+  const model = $("ms-model").value;
+  if (!model) return;
+  $("ms-propose").disabled = true;
+  try {
+    renderVote(await voteApi("/v1/web/vote/propose", { method: "POST", body: JSON.stringify({ model }) }));
+    setMsg($("ms-msg"), "Proposal submitted.", true);
+  } catch (e) {
+    setMsg($("ms-msg"), e.message, false);
+    pollVote();
+  }
+}
+
+async function pollVote() {
+  try { renderVote(await voteApi("/v1/web/vote")); } catch (e) { /* keep last state */ }
+}
+
+function wireVote() {
+  $("ms-propose").addEventListener("click", doPropose);
+  $("ms-key-save").addEventListener("click", () => {
+    const k = $("ms-key").value.trim();
+    if (!k) return;
+    sessionStorage.setItem(VOTE_KEY_STORAGE, k);
+    $("ms-key").value = "";
+    pollVote();
+  });
+  $("ms-key-change").addEventListener("click", () => {
+    sessionStorage.removeItem(VOTE_KEY_STORAGE);
+    pollVote();
+  });
+  pollVote();
+  setInterval(pollVote, 5000);
+}
+
 /* ---------------------------------------------------------------- boot */
 async function boot() {
   formShownAt = Date.now();
   $("reg-form").addEventListener("submit", doRegister);
   $("claim-form").addEventListener("submit", doClaim);
+  wireVote();
   try {
     const d = await api("/v1/web/info");
     renderInfo(d);
