@@ -51,6 +51,11 @@
 
 * { box-sizing: border-box; }
 
+/* The hidden attribute must win over author display rules (.vote-banner sets
+   display:flex, which would otherwise override the UA [hidden] style and
+   render an empty colored bar). */
+[hidden] { display: none !important; }
+
 html { scroll-behavior: smooth; }
 
 html, body {

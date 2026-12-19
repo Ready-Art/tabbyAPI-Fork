@@ -56,6 +56,10 @@ body.chat-body {
   font-size: 15px; line-height: 1.5; overflow: hidden;
 }
 .hidden { display: none !important; }
+/* The hidden attribute must win over author display rules (#vote-banner /
+   #compact-banner / #pending-roll set display:flex/inline-flex, which would
+   otherwise override the UA [hidden] style and render empty colored bars). */
+[hidden] { display: none !important; }
 .spacer { flex: 1; }
 .dim { color: var(--fg-dim); }
 .small { font-size: 12.5px; }
