@@ -62,7 +62,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219o");
+console.info("[chat] build v=20261219p");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -787,6 +787,9 @@ function renderAll() {
 
 function renderChatHeader() {
   $("chat-title").textContent = S.chat ? S.chat.title : "No chat selected";
+  const gt = $("btn-gen-title");
+  gt.hidden = !S.chat;
+  gt.disabled = !S.chat || S.streaming;
   renderEndpointBadge();
 }
 
@@ -1155,9 +1158,9 @@ function updateCtxMeter() {
   const banner = $("compact-banner");
   // Continuation mode uses the fixed 75% auto-run threshold; compaction mode
   // keeps the user's compactThreshold.
-  const bannerAt = (!isAssistant() && !S.chat.settings.compactEnabled)
+  const bannerAt = (!isAssistant() && S.chat && !S.chat.settings.compactEnabled)
     ? CONTINUE_AUTO_THRESHOLD
-    : (S.chat.settings.compactThreshold || 0.85);
+    : ((S.chat && S.chat.settings.compactThreshold) || 0.85);
   if (S.chat && used >= budget * bannerAt) {
     banner.hidden = false;
     if (!isAssistant() && !S.chat.settings.compactEnabled) {
@@ -1774,6 +1777,7 @@ function updateSendButton() {
   const b = $("btn-send");
   b.textContent = S.streaming ? "Stop" : "Send";
   b.classList.toggle("stop", S.streaming);
+  $("btn-gen-title").disabled = !S.chat || S.streaming;
 }
 
 async function regenerate() {
@@ -4685,6 +4689,74 @@ function newChatDialog() {
   });
 }
 
+// ---------------------------------------------------------------- generate title
+
+// Manual only: the topbar ✨ button opens this dialog and runs ONE title
+// generation against the active endpoint. Nothing fires on chat creation or
+// on replies, and the generated title is never applied without "Use title".
+function generateTitleDialog() {
+  const chat = S.chat;
+  if (!chat) return;
+  const { root, close } = modal(
+    `<h3>Generate a title</h3>
+     <div class="modal-body">
+      <label>Title</label><input id="gt-title" maxlength="100" placeholder="Generating…">
+      <p class="dim small">Reads this chat's transcript and asks the active endpoint (${remoteActive() ? h(remoteLabel()) : "Local"}) for a short title. Edit it before applying — the current title stays until you click <strong>Use title</strong>.</p>
+      <div id="gt-status" class="dim small"></div>
+     </div>
+     <div class="modal-actions">
+       <button class="secondary" data-close>Cancel</button>
+       <span class="spacer"></span>
+       <button class="secondary" id="gt-again" disabled>Regenerate</button>
+       <button class="primary" id="gt-use" disabled>Use title</button>
+     </div>`
+  );
+  const input = root.querySelector("#gt-title");
+  const status = root.querySelector("#gt-status");
+  const again = root.querySelector("#gt-again");
+  const use = root.querySelector("#gt-use");
+  let busy = false;
+  async function run() {
+    if (busy) return;
+    busy = true;
+    again.disabled = true; use.disabled = true;
+    status.textContent = "Generating…";
+    try {
+      const resp = await chatOnceAuto({
+        messages: CG.buildTitleMessages(chat),
+        max_tokens: genMaxTokens(64),
+        temperature: 0.7, top_p: 0.95,
+        seed: CG.randomSeedInt(),
+        reasoning_effort: "none",
+      });
+      const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+      const title = CG.cleanGenTitle(text);
+      if (!title) throw new Error("Empty title returned.");
+      input.value = title;
+      status.textContent = "";
+    } catch (e) {
+      status.textContent = "Generation failed: " + (remoteActive() ? remoteLabel() + ": " : "") + (e.message || api.featureNotice(e));
+    } finally {
+      busy = false;
+      again.disabled = false;
+      use.disabled = !input.value.trim();
+    }
+  }
+  input.addEventListener("input", () => { use.disabled = !input.value.trim(); });
+  again.addEventListener("click", run);
+  use.addEventListener("click", async () => {
+    const title = input.value.trim();
+    if (!title) { toast("Title is empty.", "warn"); return; }
+    chat.title = title.slice(0, 100);
+    await store.put("chats", chat);
+    close();
+    renderSidebar();
+    renderChatHeader();
+    toast("Title updated.", "ok");
+  });
+  run();
+}
+
 // ---------------------------------------------------------------- composer
 
 function autoGrow() {
@@ -4966,6 +5038,7 @@ function wire() {
   });
   $("btn-gallery").addEventListener("click", gallery);
   $("btn-vote").addEventListener("click", openVoteModal);
+  $("btn-gen-title").addEventListener("click", generateTitleDialog);
   $("btn-key").addEventListener("click", () => { S.panelTab = "advanced"; renderPanel(); $("panel").classList.add("open"); });
   pollVote();
   setInterval(pollVote, 5000);

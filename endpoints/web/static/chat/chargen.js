@@ -1102,3 +1102,63 @@ export function parseDirectorDecision(text) {
     returns: list(obj.returns, 2),
   };
 }
+
+// ---------------------------------------------------------------- chat titles
+
+// Manual "Generate title" (topbar ✨): one-shot title request built from a
+// chat's transcript. Pure logic — app.js owns the call, the preview dialog and
+// the apply; nothing here runs on chat creation or on replies. Only
+// user/assistant prose and story summaries enter the transcript (lore
+// injections, dice chips and tool traffic are noise for a title). Long chats
+// keep the opening + as many recent messages as fit the char budget, so the
+// request stays small on any endpoint.
+export function buildTitleMessages(chat, { maxChars = 6000, perMsg = 600 } = {}) {
+  const asst = (chat.mode || "roleplay") === "assistant";
+  const usable = (chat.messages || []).filter(
+    (m) => (m.role === "user" || m.role === "assistant") &&
+      (m.kind === "normal" || m.kind === "summary" || !m.kind) &&
+      typeof m.content === "string" && m.content.trim()
+  );
+  const line = (m) => {
+    const who = m.kind === "summary" ? "Summary" : m.role === "user" ? "User" : (m.name || "Assistant");
+    let c = m.content.trim().replace(/\s+/g, " ");
+    if (c.length > perMsg) c = c.slice(0, perMsg) + "…";
+    return `${who}: ${c}`;
+  };
+  const head = usable.slice(0, 2).map(line);
+  const tail = [];
+  let used = head.join("\n").length;
+  for (let i = usable.length - 1; i >= 2; i--) {
+    const l = line(usable[i]);
+    if (used + l.length + 1 > maxChars) break;
+    tail.unshift(l);
+    used += l.length + 1;
+  }
+  const transcript = [...head, ...tail].join("\n") || "(empty chat)";
+  const system = asst
+    ? "You write short titles for chat conversations. Read the transcript and write a specific title naming the main topic or task — at most 6 words. Reply with ONLY the title: no quotes, no trailing punctuation, no explanation."
+    : "You write short titles for roleplay stories. Read the transcript and invent an evocative title for the story — at most 6 words. Reply with ONLY the title: no quotes, no trailing punctuation, no explanation.";
+  return [
+    { role: "system", content: system },
+    { role: "user", content: "Transcript:\n" + transcript + "\n\nWrite the title now." },
+  ];
+}
+
+// Cleanup for a generated title: first non-empty line, strip markdown/quote
+// wrapping and trailing punctuation, collapse whitespace, cap on a word
+// boundary. Returns "" when nothing usable remains.
+export function cleanGenTitle(text, maxLen = 80) {
+  let t = String(text || "").split(/\r?\n/).map((s) => s.trim()).find(Boolean) || "";
+  t = t.replace(/^#+\s*/, "").replace(/^title\s*[:\-–]\s*/i, "");
+  t = t.replace(/^[*_`"“”‘’«»']+/, "").replace(/[*_`"“”‘’«»']+$/, "");
+  t = t.replace(/[.!?;:,–—-]+$/, "").replace(/\s+/g, " ").trim();
+  if (t.length > maxLen) {
+    const cut = t.slice(0, maxLen);
+    const sp = cut.lastIndexOf(" ");
+    // Cut mid-word → back off to the last space; already on a boundary (or one
+    // long word) → keep the full slice.
+    t = t[maxLen] === " " || sp < 0 ? cut : cut.slice(0, sp);
+    t = t.replace(/[.!?;:,–—-]+$/, "").trim();
+  }
+  return t;
+}
