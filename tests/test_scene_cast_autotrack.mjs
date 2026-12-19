@@ -210,6 +210,7 @@ eq(detect('**Ines**: "Hi." **Dani**: "Yo." **Rex**: "Hey." **Zed**: "Ho."'), ["I
   ok(msgs[1].content.includes("AVOID") && msgs[1].content.includes("Melody — a pilot"), "avoid-list injected");
   ok(msgs[0].content.includes("FROM THE SCENE CONTEXT"), "system demands scene grounding");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "system demands JSON only");
+  ok(msgs[0].content.includes("pronounceable"), "track system demands plausible invented names");
   ok(msgs[1].content.includes('"firstMessage": ""'), "schema forces empty firstMessage");
   const noCtx = CG.buildTrackMessages("Ines", {}, []);
   ok(!noCtx[1].content.includes("AVOID"), "empty avoid-list → no AVOID block");
@@ -246,6 +247,7 @@ eq(detect('**Ines**: "Hi." **Dani**: "Yo." **Rex**: "Hey." **Zed**: "Ho."'), ["I
   const msgs = CG.buildDirectorMessages(ctx);
   ok(msgs[0].content.includes("scene director"), "director system role");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "director demands JSON only");
+  ok(msgs[0].content.includes("pronounceable"), "director demands plausible names for introductions");
   ok(msgs[1].content.includes("Melody — present") && msgs[1].content.includes("Cole — exited"), "cast states included");
   ok(msgs[1].content.includes("Minimum characters present: 2"), "min_present included");
   ok(msgs[1].content.includes("last raider exploded"), "latest reply included");

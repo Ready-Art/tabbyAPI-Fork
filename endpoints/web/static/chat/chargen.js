@@ -3,10 +3,11 @@
 // BeaverNet — any endpoint). The hard part is UNIQUENESS: LLMs converge on the
 // same names/archetypes/phrases when asked to "be creative". We force variation
 // three ways, all client-side:
-//   1. A fresh random MANDATORY seed each call — a syllable-built unique name plus
-//      random concrete details (archetype+twist, object, habit, fear, secret, ...)
-//      drawn from large pools. The prompt itself differs every call, so the model
-//      cannot fall back to its favourite defaults.
+//   1. A fresh random MANDATORY seed each call — a unique name drawn from large
+//      curated first-name/surname pools (always plausible, pronounceable people,
+//      never random syllable mashups) plus random concrete details (archetype+twist,
+//      object, habit, fear, secret, ...) drawn from large pools. The prompt itself
+//      differs every call, so the model cannot fall back to its favourite defaults.
 //   2. An AVOID-LIST of recent generations (per user, localStorage) injected as
 //      "do not reuse these names / core concepts".
 //   3. Elevated sampling (temperature + frequency/presence penalties) and a random
@@ -14,11 +15,57 @@
 
 // ---------------------------------------------------------------- pools
 
-const ONSETS = ["b", "d", "f", "g", "h", "j", "k", "l", "m", "n", "p", "r", "s", "t", "v", "z",
-  "br", "dr", "fr", "gr", "kr", "pr", "tr", "vr", "bl", "fl", "gl", "kl", "pl", "sl",
-  "thr", "shr", "ch", "sh", "th", "wh", "st", "sk", "sm", "sn", "sw", "tw", "dw", "gw"];
-const NUCLEI = ["a", "e", "i", "o", "u", "ae", "ai", "ao", "ea", "ei", "ia", "io", "ou", "ua", "ue", "y"];
-const CODAS = ["", "", "", "n", "m", "r", "l", "s", "th", "n", "r", "l", "nd", "rn", "lm", "sk", "nt"];
+// Curated real-world name pools (many cultures, both given-name styles). Every
+// combination is a plausible, pronounceable person — the old syllable-mashup
+// generator produced gibberish like "Thraesknd" that the prompt then forced on
+// the model verbatim. First × surname keeps the combinatorial space huge (~40k)
+// so the uniqueness engine still works. No stock fantasy names (Elara, Kael, ...).
+const FIRST_NAMES = [
+  "Ada", "Agnes", "Alden", "Amara", "Anika", "Anton", "Arjun", "Arun", "Asha", "Astrid",
+  "Beatrice", "Bruno", "Carmen", "Cedric", "Clara", "Dalia", "Daphne", "Desmond", "Diego", "Dmitri",
+  "Edgar", "Edith", "Emil", "Erik", "Esme", "Felix", "Florence", "Franklin", "Freya", "Greta",
+  "Gilbert", "Gwendolyn", "Harriet", "Hassan", "Hana", "Haruto", "Horace", "Ibrahim", "Imogen", "Ines",
+  "Ingrid", "Isaac", "Ivan", "Jasper", "Jiwon", "Josephine", "Jun", "Kaito", "Karim", "Kathleen",
+  "Kenji", "Kenneth", "Kiran", "Laila", "Lakshmi", "Lars", "Leila", "Leonard", "Lillian", "Lin",
+  "Lukas", "Mabel", "Marcus", "Marek", "Martin", "Mateo", "Mei", "Meera", "Milan", "Min",
+  "Ming", "Mira", "Nadia", "Nalini", "Naomi", "Neville", "Noor", "Nora", "Oliver", "Opal",
+  "Oscar", "Otto", "Pavel", "Percival", "Petra", "Philippa", "Priya", "Quentin", "Quinton", "Rafael",
+  "Rania", "Ren", "Rohan", "Rosa", "Rosalind", "Rowena", "Samir", "Sanjay", "Sana", "Seoyeon",
+  "Silas", "Simon", "Sora", "Sven", "Tabitha", "Talia", "Taro", "Theodora", "Tomas", "Ursula",
+  "Vera", "Vernon", "Viktor", "Vivian", "Walter", "Wei", "Winifred", "Xavier", "Ximena", "Yasmin",
+  "Yolanda", "Yuki", "Yusuf", "Zachary", "Zora", "Zhen", "Lan", "Fang", "Hui", "Shan",
+  "Tao", "Yun", "Chao", "Fei", "Hong", "Jian", "Ning", "Peng", "Rong", "Ting",
+  "Xiang", "Yong", "Akira", "Emi", "Hanae", "Soojin", "Minjun", "Doyun", "Haeun", "Aisha",
+  "Bao", "Chen", "Dai", "Dev", "Gang", "Iman", "Joon", "Kang", "Liang", "Meng",
+  "Qiang", "Sheng", "Xiu", "Aldous", "Barnaby", "Cordelia", "Dorian", "Elsie", "Fabian", "Gideon",
+  "Helena", "Idris", "Johanna", "Kasper", "Lorena", "Magnus", "Oren", "Paloma", "Rupert", "Anouk",
+  "Saskia", "Tobias", "Ulrika", "Valentin", "Wilhelmina", "Yara", "Zainab", "Amos", "Bianca", "Cyrus",
+  "Delia", "Elias", "Farah", "Gustav", "Hilde", "Ivo", "Janneke", "Kofi", "Leander", "Mirela",
+  "Nikos", "Orla", "Piotr", "Rasa", "Sander", "Tereza", "Umberto", "Vesna", "Wojtek", "Yevgenia",
+];
+const SURNAMES = [
+  "Abbott", "Abebe", "Alvarez", "Andersen", "Bakker", "Barros", "Bergstrom", "Bianchi", "Caldwell", "Carvalho",
+  "Castillo", "Costa", "Delgado", "Diallo", "Dominguez", "Duarte", "Eggers", "Eriksen", "Espinoza", "Farouk",
+  "Ferreira", "Fischer", "Fontaine", "Gallagher", "Gonzalez", "Gruber", "Gutierrez", "Haddad", "Halvorsen", "Hansen",
+  "Herrera", "Ibarra", "Ibrahim", "Iglesias", "Ishikawa", "Jansen", "Jimenez", "Johansson", "Jorgensen", "Keller",
+  "Kimura", "Kowalski", "Krause", "Larsen", "Lindqvist", "Lombardi", "Lopez", "Marchetti", "Mendez", "Morales",
+  "Moreau", "Nakamura", "Nasser", "Nielsen", "Novak", "Okafor", "Okonkwo", "Olsen", "Ortega", "Park",
+  "Pereira", "Petrov", "Popescu", "Quintero", "Quiroga", "Qureshi", "Rahman", "Ramirez", "Reyes", "Rossi",
+  "Sandoval", "Sato", "Silva", "Suzuki", "Takahashi", "Tanaka", "Thakur", "Torres", "Ueda", "Uddin",
+  "Urbina", "Vargas", "Vasquez", "Vega", "Volkov", "Wagner", "Watanabe", "Whitlock", "Wojcik", "Xu",
+  "Yamada", "Yamamoto", "Yilmaz", "Youssef", "Zaman", "Zapata", "Zhang", "Zhou", "Adler", "Baptiste",
+  "Baraka", "Beaumont", "Bergman", "Castellanos", "Chowdhury", "Cruz", "Dabrowski", "Devi", "Egede", "Escobar",
+  "Farkas", "Fuentes", "Gamage", "Guerrero", "Halim", "Horvat", "Huynh", "Ivanova", "Jensen", "Kaur",
+  "Kovacs", "Lindgren", "Machado", "Mensah", "Molina", "Nakagawa", "Navarro", "Nguyen", "Oliveira", "Paredes",
+  "Pham", "Pinto", "Radic", "Rios", "Salazar", "Santos", "Sharma", "Sokolov", "Sorensen", "Tran",
+  "Valdez", "Villanueva", "Yoshida", "Zielinski", "Abara", "Bello", "Chandra", "Dlamini", "Eze", "Fonseca",
+  "Ginting", "Hakim", "Iyer", "Jurado", "Kone", "Lestari", "Mbeki", "Ncube", "Ochoa", "Perera",
+  "Rahimi", "Sesay", "Tadesse", "Umar", "Wijaya", "Yeboah", "Zewde", "Almeida", "Bravo", "Cabrera",
+  "Dantas", "Esteves", "Fialho", "Gomes", "Horta", "Inacio", "Jardim", "Lacerda", "Macedo", "Nogueira",
+  "Osorio", "Pinheiro", "Queiroz", "Ribeiro", "Sampaio", "Tavares", "Vieira", "Xavier", "Abiodun", "Balogun",
+  "Chukwu", "Diop", "Emeka", "Fofana", "Gueye", "Keita", "Mwangi", "Ndiaye", "Okeke", "Sarr",
+  "Traore", "Achebe", "Adeyemi", "Banda", "Chirwa", "Dube", "Gondo", "Moyo", "Nkomo", "Sibanda",
+];
 
 const ARCHETYPES = [
   "a reluctant healer", "a disgraced scholar", "a retired soldier", "a wandering merchant",
@@ -112,15 +159,20 @@ const APPEARANCE = [
 
 function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
-// A syllable-built name: huge combinatorial space, so names rarely repeat.
+// A curated first-name + surname draw: huge combinatorial space (~40k), so names
+// rarely repeat — and every result is a plausible, pronounceable person.
 export function randomName() {
-  const syllables = 2 + Math.floor(Math.random() * 2); // 2-3
-  let name = "";
-  for (let i = 0; i < syllables; i++) {
-    name += pick(ONSETS) + pick(NUCLEI) + pick(CODAS);
-  }
-  return name.charAt(0).toUpperCase() + name.slice(1);
+  return pick(FIRST_NAMES) + " " + pick(SURNAMES);
 }
+
+// Naming-quality rule appended to EVERY generator's system prompt. The mandatory
+// seed name is already a real name; this governs any OTHER names the model invents
+// (lorebook NPCs/places, scenario briefs, relationships, director introductions).
+const NAME_RULE =
+  " Every personal name you invent must be a plausible, pronounceable human name " +
+  "(real-world style, any culture, or lightly stylized) — never random letter strings, " +
+  "unpronounceable syllable mashups, or keyboard-mash names. Place, faction and title " +
+  "names must likewise be pronounceable words, not letter salad.";
 
 // Draw the mandatory creative seed for one generation.
 export function drawSeed() {
@@ -151,7 +203,7 @@ export function randomSeedInt() {
 // fingerprints ("Name — core concept") the model must not reuse.
 export function buildGenMessages(userPrompt, seed, avoid = []) {
   const idea = (userPrompt || "").trim();
-  const system = idea
+  const system = (idea
     ? "You are a character designer for interactive roleplay. You invent vivid, specific, " +
       "believable characters. The user's CORE CONCEPT is mandatory: the character must BE that " +
       "concept, never a different one. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, " +
@@ -161,7 +213,7 @@ export function buildGenMessages(userPrompt, seed, avoid = []) {
       "believable characters. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, " +
       "Seraphina, etc.) or generic archetypes. You always incorporate the REQUIRED elements " +
       "exactly, and you avoid anything on the AVOID list. You output ONLY a single JSON object, " +
-      "no prose, no code fences.";
+      "no prose, no code fences.") + NAME_RULE;
   const details =
     `- ${idea ? "Archetype hint" : "Core concept"}: ${seed.archetype} ${seed.twist}.\n` +
     `- They carry/keep: ${seed.object}.\n` +
@@ -344,7 +396,8 @@ export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
       "plays — their identity in the story, which the narrator must never speak, act or decide for. " +
       "The user's CORE CONCEPT is mandatory: the persona must BE that character, never a different " +
       "one. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, Seraphina, etc.). You " +
-      "avoid anything on the AVOID list. You output ONLY a single JSON object, no prose, no code fences.";
+      "avoid anything on the AVOID list. You output ONLY a single JSON object, no prose, no code fences." +
+      NAME_RULE;
     const user =
       `CORE CONCEPT (mandatory — the persona MUST be this):\n${idea}\n\n` +
       `- Name: use exactly "${seed.name}".\n` +
@@ -370,7 +423,7 @@ export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
     "plays — their identity in the story, which the narrator must never speak, act or decide for. " +
     "You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, Seraphina, etc.) or generic " +
     "archetypes. You always incorporate the REQUIRED elements exactly, and you avoid anything on " +
-    "the AVOID list. You output ONLY a single JSON object, no prose, no code fences.";
+    "the AVOID list. You output ONLY a single JSON object, no prose, no code fences." + NAME_RULE;
   const required =
     `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
     `- Name: use exactly "${seed.name}".\n` +
@@ -424,7 +477,8 @@ export function buildTrackMessages(name, ctx, avoid = []) {
     "appeared in the scene (or is about to enter it). Build their full profile FROM THE SCENE CONTEXT: " +
     "faithful to what the transcript shows, consistent with the story, the world and the other characters, " +
     "never contradicting what was already written. Invent only details that fit naturally and stay " +
-    "plausible for this world. You output ONLY a single JSON object, no prose, no code fences.";
+    "plausible for this world. You output ONLY a single JSON object, no prose, no code fences." +
+    NAME_RULE;
   const parts = [`CHARACTER TO PROFILE: "${name}" — use this name exactly.`];
   if (ctx.universe) parts.push(`WORLD / UNIVERSE:\n${ctx.universe}`);
   if (ctx.scene) parts.push(`CURRENT SCENE: ${ctx.scene}`);
@@ -574,7 +628,7 @@ export function drawBookSeed() {
 // recent book fingerprints ("Name — core concept") the model must not reuse.
 export function buildBookGenMessages(userPrompt, seed, avoid = []) {
   const idea = (userPrompt || "").trim();
-  const system = idea
+  const system = (idea
     ? "You are a worldbuilder for interactive roleplay. You design lorebooks: sets of concrete " +
       "world facts a narrator draws on mid-scene. The user's CORE CONCEPT is mandatory: the setting " +
       "must BE that concept, never a different one. You NEVER reuse stock fantasy kingdoms " +
@@ -584,7 +638,7 @@ export function buildBookGenMessages(userPrompt, seed, avoid = []) {
       "world facts a narrator draws on mid-scene. You NEVER reuse stock fantasy kingdoms " +
       "(Eldoria, Valoria, etc.) or generic lore. You always incorporate the REQUIRED elements " +
       "exactly, and you avoid anything on the AVOID list. You output ONLY a single JSON object, " +
-      "no prose, no code fences.";
+      "no prose, no code fences.") + NAME_RULE;
   const details =
     `- Genre: ${seed.genre}.\n` +
     `- Era: ${seed.era}.\n` +
@@ -742,7 +796,7 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
     "scenario from the user's idea: a vivid, concrete world, an opening situation, and (when asked) " +
     "a small cast of distinct characters. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, " +
     "Thorne, Seraphina, etc.) or generic settings. You avoid anything on the AVOID lists. You output " +
-    "ONLY a single JSON object, no prose, no code fences.";
+    "ONLY a single JSON object, no prose, no code fences." + NAME_RULE;
   const parts = [];
   parts.push(idea
     ? `The user's scenario idea (build on it faithfully): ${idea}`
@@ -782,7 +836,7 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
     `  "scene": "4-8 sentences: the OPENING situation — where the user is right now, the time, atmosphere, sensory detail, what is happening and the hook that draws them in",\n` +
     `  "opening": "120-250 words of in-world opening narration that sets the scene and ends at a natural point for the user to act or speak; third person; never speak, act or decide for the user; NPC dialogue may appear formatted **Name**: \\"...\\"",\n` +
     `  "characters": [\n` +
-    `    {"name": "a unique name (not a stock fantasy name)", "role": "who they are in one line", "concept": "2-4 sentences: who they are, what they want, and how they connect to the user and the opening scene"}\n` +
+    `    {"name": "a unique, plausible, pronounceable personal name (real-world style, any culture; not a stock fantasy name, never a random letter string)", "role": "who they are in one line", "concept": "2-4 sentences: who they are, what they want, and how they connect to the user and the opening scene"}\n` +
     `  ]\n` +
     `}\n` +
     `Rules:\n` +
@@ -879,7 +933,8 @@ export function buildScenarioBookMessages(scenario, userPrompt, avoid = []) {
     "You are a worldbuilder for interactive roleplay. You design a detailed lorebook for an " +
     "ALREADY-DEFINED scenario: sets of concrete world facts a narrator draws on mid-scene. Stay " +
     "faithful to the given world — never invent a different setting or contradict it. You avoid " +
-    "anything on the AVOID list. You output ONLY a single JSON object, no prose, no code fences.";
+    "anything on the AVOID list. You output ONLY a single JSON object, no prose, no code fences." +
+    NAME_RULE;
   const parts = [`SCENARIO TITLE: ${scenario.title}`];
   parts.push(`WORLD / UNIVERSE (stay faithful to this):\n${scenario.universe}`);
   if (scenario.scene) parts.push(`OPENING SCENE: ${scenario.scene}`);
@@ -928,7 +983,7 @@ export function buildScenarioCharMessages(brief, scenario, ctx = {}, avoid = [])
     "You are a character designer for an interactive roleplay scenario that is being set up. Build a " +
     "full, detailed character grounded in the GIVEN world and opening scene — faithful to the scenario, " +
     "consistent with the other characters, never contradicting the world. You avoid anything on the AVOID " +
-    "list. You output ONLY a single JSON object, no prose, no code fences.";
+    "list. You output ONLY a single JSON object, no prose, no code fences." + NAME_RULE;
   const parts = [`CHARACTER TO BUILD: "${brief.name}" — use this name exactly.`];
   if (brief.role) parts.push(`Their role in the scenario: ${brief.role}`);
   if (brief.concept) parts.push(`Core concept (build on it, keep it consistent): ${brief.concept}`);
@@ -982,7 +1037,7 @@ export function buildDirectorMessages(ctx) {
     "When the scene shifts (location, time, activity — e.g. a battle ends, the party moves to a new " +
     "place), characters tied to the old scene should leave and characters who belong in the new scene " +
     "should enter. Every move must fit the story: concrete, plausible, never arbitrary. " +
-    "You output ONLY a single JSON object, no prose, no code fences.";
+    "You output ONLY a single JSON object, no prose, no code fences." + NAME_RULE;
   const parts = [];
   if (ctx.universe) parts.push(`WORLD / UNIVERSE:\n${ctx.universe}`);
   parts.push(`CURRENT SCENE (your last summary): ${ctx.scene || "(not established yet)"}`);

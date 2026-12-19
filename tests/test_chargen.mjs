@@ -16,6 +16,15 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   const n = CG.randomName();
   ok(n.length >= 3 && n[0] === n[0].toUpperCase(), "name capitalized, non-trivial");
   ok(!/^(Elara|Kael|Lyra|Thorne|Seraphina)$/.test(n), "not a stock fantasy name");
+  // Names must be plausible people: curated first + surname, never syllable mashups.
+  let allPlausible = true, allHaveVowels = true;
+  for (let i = 0; i < 500; i++) {
+    const nm = CG.randomName();
+    if (!/^[A-Z][a-z]* [A-Z][a-z]*$/.test(nm)) allPlausible = false;
+    if (!/[aeiou]/.test(nm.split(" ")[0]) || !/[aeiou]/.test(nm.split(" ")[1])) allHaveVowels = false;
+  }
+  ok(allPlausible, "every name is a capitalized first + surname pair (no gibberish syllables)");
+  ok(allHaveVowels, "every name part contains vowels (pronounceable)");
 }
 
 // ---------------------------------------------------------------- seed
@@ -48,6 +57,7 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(msgs[1].content.includes("150-300 words"), "firstMessage length guidance");
   ok(msgs[1].content.includes("4-6 short <START> exchanges"), "exampleDialogue range guidance");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "system demands JSON only");
+  ok(msgs[0].content.includes("pronounceable") && msgs[0].content.includes("never random letter strings"), "system demands plausible invented names");
   ok(msgs[1].content.startsWith("CORE CONCEPT (mandatory"), "idea-first: core concept leads the prompt");
   ok(msgs[1].content.indexOf("a grumpy dwarf") < msgs[1].content.indexOf(seed.object), "idea precedes the random flavor details");
   ok(msgs[1].content.includes("FLAVOR DETAILS") && msgs[1].content.includes("adapt or drop"), "flavor details may yield to the idea");
@@ -59,6 +69,7 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(!noIdea[1].content.includes("AVOID"), "empty avoid-list → no AVOID block");
   ok(noIdea[1].content.includes("REQUIRED ELEMENTS (incorporate ALL of them, naturally)"), "no-idea path keeps the mandatory-seed engine");
   ok(noIdea[0].content.includes("always incorporate the REQUIRED elements exactly"), "no-idea system unchanged");
+  ok(noIdea[0].content.includes("pronounceable"), "no-idea system demands plausible invented names");
   ok(!noIdea[1].content.includes("CORE CONCEPT"), "no-idea path has no core-concept block");
 }
 
@@ -111,6 +122,7 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
     universe: "A fog-bound coast.", scene: "The ferry landing.",
     transcript: "Narrator: Maren stepped off the boat.", knownNames: ["Vexmora"],
   }, []);
+  ok(msgs[0].content.includes("pronounceable"), "track system demands plausible invented names");
   ok(msgs[1].content.includes('"backstory"') && msgs[1].content.includes('"speechStyle"') &&
      msgs[1].content.includes('"relationships"'), "track schema requests the new detail fields");
   ok(msgs[1].content.includes("grounded in the transcript"), "track schema stays scene-grounded");
@@ -145,6 +157,7 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(msgs.length === 2 && msgs[0].role === "system" && msgs[1].role === "user", "persona system + user messages");
   ok(msgs[0].content.includes("the character the USER plays"), "system frames the user's persona");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "persona system demands JSON only");
+  ok(msgs[0].content.includes("pronounceable"), "persona system demands plausible invented names");
   ok(msgs[1].content.includes(`use exactly "${seed.name}"`), "persona mandatory name injected");
   ok(msgs[1].content.includes(seed.origin) && msgs[1].content.includes(seed.hook), "persona details injected");
   ok(msgs[1].content.includes("a retired ship's cook"), "persona user idea included");
@@ -162,6 +175,7 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(noIdea[1].content.includes("invent freely"), "persona empty idea → invent freely");
   ok(!noIdea[1].content.includes("AVOID"), "persona empty avoid-list → no AVOID block");
   ok(noIdea[1].content.includes("REQUIRED ELEMENTS (incorporate ALL of them, naturally)"), "persona no-idea keeps mandatory-seed engine");
+  ok(noIdea[0].content.includes("pronounceable"), "persona no-idea system demands plausible invented names");
   ok(!noIdea[1].content.includes("CORE CONCEPT"), "persona no-idea has no core-concept block");
 }
 

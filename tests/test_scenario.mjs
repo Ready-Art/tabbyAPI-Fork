@@ -14,6 +14,8 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
     ["Kael — a stock hero"], ["Eldoria — a stock kingdom"]);
   ok(msgs.length === 2 && msgs[0].role === "system" && msgs[1].role === "user", "system + user messages");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "system demands JSON only");
+  ok(msgs[0].content.includes("pronounceable") && msgs[0].content.includes("never random letter strings"), "system demands plausible cast names");
+  ok(msgs[1].content.includes("plausible, pronounceable personal name"), "brief schema demands a real-style name");
   ok(msgs[1].content.includes("a heist on a floating casino"), "user idea included");
   ok(msgs[1].content.startsWith("The user's scenario idea (build on it faithfully)"), "scenario: idea leads the prompt");
   ok(!msgs[1].content.includes("REQUIRED ELEMENTS") && !msgs[1].content.includes("keep ALL required elements"), "scenario: no mandatory random seed over the idea");
@@ -127,6 +129,7 @@ const SCENARIO = {
   ok(msgs.length === 2 && msgs[0].role === "system" && msgs[1].role === "user", "book: system + user");
   ok(msgs[0].content.includes("ALREADY-DEFINED scenario"), "book: grounded system");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "book: JSON only");
+  ok(msgs[0].content.includes("pronounceable"), "book: system demands plausible NPC/place names");
   ok(msgs[1].content.includes(s.universe), "book: universe injected");
   ok(msgs[1].content.includes(s.scene), "book: scene injected");
   ok(msgs[1].content.includes("The Drowned Casino"), "book: title injected");
@@ -160,6 +163,7 @@ const SCENARIO = {
   ok(primary.length === 2 && primary[0].role === "system" && primary[1].role === "user", "char: system + user");
   ok(primary[0].content.includes("ONLY a single JSON object"), "char: JSON only");
   ok(primary[0].content.includes("grounded in the GIVEN world"), "char: scenario-grounded system");
+  ok(primary[0].content.includes("pronounceable"), "char: system demands plausible invented names");
   ok(!primary[1].content.includes("REQUIRED ELEMENTS"), "char: no mandatory random seed");
   ok(primary[1].content.includes('"Vessa" — use this name exactly'), "char: fixed name");
   ok(primary[1].content.includes("croupier"), "char: role injected");
