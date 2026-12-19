@@ -456,9 +456,45 @@ export function buildBookGenMessages(userPrompt, seed, avoid = []) {
   ];
 }
 
+// Recover a usable book from a reply truncated mid-JSON (hit max_tokens):
+// the name plus every COMPLETE entry object. String-aware brace scan so
+// braces/quotes inside content don't confuse it. Null if nothing usable.
+function salvageBook(s) {
+  const nm = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(s);
+  if (!nm) return null;
+  let name;
+  try { name = JSON.parse('"' + nm[1] + '"'); } catch { return null; }
+  const ei = s.indexOf('"entries"');
+  if (ei < 0) return null;
+  const start = s.indexOf("[", ei);
+  if (start < 0) return null;
+  const entries = [];
+  let depth = 0, objStart = -1, inStr = false, esc = false;
+  for (let i = start + 1; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === "{") { if (depth === 0) objStart = i; depth++; }
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0 && objStart >= 0) {
+        try { entries.push(JSON.parse(s.slice(objStart, i + 1))); } catch { /* incomplete */ }
+        objStart = -1;
+      }
+    } else if (ch === "]" && depth === 0) break;
+  }
+  return entries.length ? { name, entries, partial: true } : null;
+}
+
 // Parse a generated lorebook. Entries come back WITHOUT ids (the caller
 // assigns store uids); keys are split/trimmed, content capped, and entries
-// lacking content or keys are dropped.
+// lacking content or keys are dropped. A truncated reply is salvaged into
+// its complete entries (partial: true) rather than failing outright.
 export function parseGenBook(text) {
   let s = String(text || "").trim();
   s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
@@ -467,7 +503,10 @@ export function parseGenBook(text) {
   if (start < 0 || end <= start) throw new Error("No JSON object in the reply.");
   let obj;
   try { obj = JSON.parse(s.slice(start, end + 1)); }
-  catch { throw new Error("The reply was not valid JSON."); }
+  catch {
+    obj = salvageBook(s);
+    if (!obj) throw new Error("The reply was not valid JSON.");
+  }
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
   const keysOf = (v, max) => String(v == null ? "" : v).split(",").map((k) => k.trim()).filter(Boolean).slice(0, max);
   const name = str(obj.name, 80);
@@ -488,7 +527,7 @@ export function parseGenBook(text) {
     };
   }).filter((e) => e.content && e.keys.length);
   if (!entries.length) throw new Error("The generated lorebook has no usable entries.");
-  return { name, entries };
+  return { name, entries, partial: !!obj.partial };
 }
 
 // A short fingerprint for the book avoid-list: name + the first entry's core.

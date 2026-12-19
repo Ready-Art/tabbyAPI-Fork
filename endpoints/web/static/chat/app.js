@@ -1271,7 +1271,7 @@ async function generateTrackedProfile(name, chat, { excerpt = "", role = "" }) {
     excerpt,
   };
   const messages = CG.buildTrackMessages(name, ctx, chars.map((c) => CG.fingerprint(c)));
-  const req = { messages, max_tokens: genMaxTokens(2000), temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt() };
+  const req = { messages, max_tokens: genMaxTokens(2000), temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt(), reasoning_effort: "none" };
   const resp = await llmOnce(req);
   const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
   if (!text || !text.trim()) throw new Error("Empty profile reply.");
@@ -1357,7 +1357,7 @@ async function runSceneDirector(chat, sc) {
       cast: cast().map((c) => ({ name: c.name, state: (chat.cast && chat.cast.states[c.name]) || "present" })),
       reply: reply.content.slice(0, 3500),
     };
-    const req = { messages: CG.buildDirectorMessages(ctx), max_tokens: 500, temperature: 0.3 };
+    const req = { messages: CG.buildDirectorMessages(ctx), max_tokens: 500, temperature: 0.3, reasoning_effort: "none" };
     const resp = await llmOnce(req);
     const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
     if (!text || !text.trim()) return;
@@ -1574,6 +1574,15 @@ async function speakMessage(m) {
 
 // ---------------------------------------------------------------- images
 
+// Active style mode for ALL image generations. Chats saved before the style
+// option existed have no imgStyle → fall to the line-art default.
+function imgStyle() {
+  return (S.chat && S.chat.settings.imgStyle) || "lineart";
+}
+function styledImgPrompt(prompt) {
+  return M.applyImageStyle(prompt, imgStyle());
+}
+
 function sceneHint() {
   if (!S.chat) return "";
   const recent = S.chat.messages
@@ -1641,7 +1650,7 @@ function startReplyImage(chat) {
   S.imgQueue = S.imgQueue.then(async () => {
     try {
       const blob = await M.generateImage({
-        prompt: prompt.slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
+        prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
         width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
       }, () => {});
       const asset = {
@@ -1680,13 +1689,14 @@ async function imageDialog(kind, character, emotion) {
        <div><label>Height</label><input id="img-h" type="number" step="8" value="${preset.height}"></div>
      </div>
      <label class="check"><input type="checkbox" id="img-bg" ${kind === "background" ? "checked" : ""}> Set as chat background</label>
+     <div class="dim small">Style: ${imgStyle() === "lineart" ? "line art" : "illustration (color)"} — change in the Images panel. Applied on top of the prompt above.</div>
      <div class="modal-actions"><button class="secondary" data-close>Cancel</button><button class="primary" id="img-go">Generate</button></div>
      <div class="dim small" id="img-status"></div>`,
     { wide: true }
   );
   root.querySelector("#img-go").addEventListener("click", async () => {
     const opts = {
-      prompt: root.querySelector("#img-prompt").value.slice(0, 6000),
+      prompt: styledImgPrompt(root.querySelector("#img-prompt").value).slice(0, 6000),
       model: root.querySelector("#img-model").value.trim(),
       steps: Math.max(1, Math.min(50, parseInt(root.querySelector("#img-steps").value, 10) || 8)),
       width: parseInt(root.querySelector("#img-w").value, 10) || preset.width,
@@ -1743,7 +1753,7 @@ async function queueAutoImage(kind, character, emotion, prompt) {
   S.imgQueue = S.imgQueue.then(async () => {
     try {
       const blob = await M.generateImage({
-        prompt: prompt.slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
+        prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
         width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
       }, () => {});
       await store.putAsset(S.ns, {
@@ -1772,7 +1782,7 @@ function queueAutoAvatar(c, persona = false) {
   S.imgQueue = S.imgQueue.then(async () => {
     try {
       const blob = await M.generateImage({
-        prompt: prompt.slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
+        prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
         width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
       }, () => {});
       await store.putAsset(S.ns, {
@@ -2132,6 +2142,10 @@ function panelImages() {
     }).join("")}
     <h4>Settings</h4>
     <div class="grid2">
+      <div><label>Style</label><select data-set="imgStyle">
+        <option value="lineart" ${imgStyle() === "lineart" ? "selected" : ""}>Line art (default)</option>
+        <option value="illustration" ${imgStyle() === "illustration" ? "selected" : ""}>Illustration (color)</option>
+      </select></div>
       <div><label>Model (unet)</label><input data-set="imgModel" value="${h(s.imgModel || "")}" placeholder="workflow default"></div>
       <div><label>Steps</label><input type="number" data-set="imgSteps" data-num="1" min="1" max="50" value="${s.imgSteps || 8}"></div>
     </div>
@@ -2139,7 +2153,7 @@ function panelImages() {
     <label class="check"><input type="checkbox" data-set="imgReplyScene" ${s.imgReplyScene ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Scene image on every reply — generation starts before the reply, from your action + the scene${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
     <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""}> Auto scene image every N turns</label>
     <div class="grid2"><div><label>N turns</label><input type="number" data-set="imgAutoSceneEvery" data-num="1" min="2" max="100" value="${s.imgAutoSceneEvery || 10}"></div></div>
-    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). New characters and personas get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. The per-reply scene image shows what is happening in the scene, appears above the reply when ready and never delays the text; it supersedes the every-N-turn option. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
+    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). The style mode applies to every image — portraits, scenes, backgrounds, avatars and per-reply images; line art is the default. New characters and personas get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. The per-reply scene image shows what is happening in the scene, appears above the reply when ready and never delays the text; it supersedes the every-N-turn option. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
     <button class="secondary small" id="img-gallery">Open gallery</button>`;
 }
 
@@ -2650,12 +2664,14 @@ function generateCharacterDialog() {
      </div>`
   );
   let last = null;
+  let cgFinish = null;
   const status = root.querySelector("#cg-status");
   const go = root.querySelector("#cg-go");
   const again = root.querySelector("#cg-again");
   const use = root.querySelector("#cg-use");
   async function run() {
     const idea = root.querySelector("#cg-prompt").value;
+    cgFinish = null;
     go.disabled = true; again.hidden = true; use.hidden = true;
     root.querySelector("#cg-result").hidden = true;
     status.textContent = "Generating…";
@@ -2663,12 +2679,16 @@ function generateCharacterDialog() {
       const seed = CG.drawSeed();
       const messages = CG.buildGenMessages(idea, seed, cgLoadAvoid());
       const req = {
-        messages, max_tokens: genMaxTokens(3000), temperature: 1.1, top_p: 0.95,
+        messages, max_tokens: genMaxTokens(4096), temperature: 1.1, top_p: 0.95,
         frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
+        // JSON-only call: keep the thought channel closed so the whole
+        // token budget goes to the character (see generateBookDialog).
+        reasoning_effort: "none",
       };
       const resp = bnetActive()
         ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
         : await api.chatOnce(req);
+      cgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
       const char = CG.parseGenCharacter(text);
@@ -2680,7 +2700,10 @@ function generateCharacterDialog() {
       status.textContent = "";
       again.hidden = false; use.hidden = false;
     } catch (e) {
-      status.textContent = "Generation failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e));
+      const limit = cgFinish === "length"
+        ? " — the reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
+        : "";
+      status.textContent = "Generation failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e)) + limit;
     } finally {
       go.disabled = false;
     }
@@ -2739,12 +2762,14 @@ function generateBookDialog() {
      </div>`
   );
   let last = null;
+  let finish = null;
   const status = root.querySelector("#bg-status");
   const go = root.querySelector("#bg-go");
   const again = root.querySelector("#bg-again");
   const use = root.querySelector("#bg-use");
   async function run() {
     const idea = root.querySelector("#bg-prompt").value;
+    finish = null;
     go.disabled = true; again.hidden = true; use.hidden = true;
     root.querySelector("#bg-result").hidden = true;
     status.textContent = "Generating…";
@@ -2752,12 +2777,16 @@ function generateBookDialog() {
       const seed = CG.drawBookSeed();
       const messages = CG.buildBookGenMessages(idea, seed, bgLoadAvoid());
       const req = {
-        messages, max_tokens: genMaxTokens(3000), temperature: 1.1, top_p: 0.95,
+        messages, max_tokens: genMaxTokens(4096), temperature: 1.1, top_p: 0.95,
         frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
+        // JSON-only call: a system-first prompt force-enables the Gemma-4
+        // thought channel, and thought tokens would eat the JSON's budget.
+        reasoning_effort: "none",
       };
       const resp = bnetActive()
         ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
         : await api.chatOnce(req);
+      finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
       const book = CG.parseGenBook(text);
@@ -2768,10 +2797,15 @@ function generateBookDialog() {
         `${book.entries.length} entries (${book.entries.filter((e) => e.constant).length} constant): ` +
         book.entries.slice(0, 6).map((e) => e.comment || e.keys[0]).join(" · ");
       root.querySelector("#bg-result").hidden = false;
-      status.textContent = "";
+      status.textContent = book.partial
+        ? "The reply hit the token limit — recovered the complete entries below. Review before saving."
+        : "";
       again.hidden = false; use.hidden = false;
     } catch (e) {
-      status.textContent = "Generation failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e));
+      const limit = finish === "length"
+        ? " — the reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
+        : "";
+      status.textContent = "Generation failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e)) + limit;
     } finally {
       go.disabled = false;
     }

@@ -33,6 +33,20 @@ export const IMAGE_PRESETS = {
   background: { width: 1344, height: 768, label: "Background 16:9" },
 };
 
+// Generation style modes. "lineart" is the default (user-ordered); the
+// directive is appended to EVERY image prompt (portraits, scenes,
+// backgrounds, avatars, per-reply images). "illustration" = the original
+// full-color behavior (no directive).
+export const IMAGE_STYLES = {
+  lineart: "Style: black-and-white line art, clean confident ink linework, cross-hatching for depth, no color, no grayscale wash, plain white background.",
+  illustration: "",
+};
+
+export function applyImageStyle(prompt, style) {
+  const suffix = IMAGE_STYLES[style] || "";
+  return suffix ? prompt + " " + suffix : prompt;
+}
+
 export function buildWorkflow({ prompt, model, width, height, steps, seed }) {
   const wf = JSON.parse(JSON.stringify(COMFY_TEMPLATE));
   wf["459:474"].inputs.switch = false;

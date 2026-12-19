@@ -101,6 +101,35 @@ const goodEntry = (over = {}) => ({
   ok(badOrder.entries[0].order === 100, "non-numeric order → 100");
 }
 
+// ---------------------------------------------------------------- truncation salvage
+
+{
+  const e1 = goodEntry({ comment: "One", constant: true, order: 10 });
+  const e2 = goodEntry({ comment: "Two" });
+  const full = JSON.stringify({ name: "The Salt Coast", entries: [e1, e2] });
+  // Cut mid-third-entry: name + 2 complete entries survive.
+  const cut = full.slice(0, full.length - 2) + ', {"comment": "Three", "keys": "x", "content": "half a sen';
+  const b = CG.parseGenBook(cut);
+  ok(b.name === "The Salt Coast" && b.entries.length === 2, "salvage keeps name + complete entries");
+  ok(b.partial === true, "salvaged book flagged partial");
+  ok(b.entries[0].comment === "One" && b.entries[1].comment === "Two", "salvaged entries intact");
+  // Cut inside the FIRST entry: nothing complete → throws.
+  let threw = false;
+  try { CG.parseGenBook('{"name": "X", "entries": [{"comment": "a", "content": "half'); } catch { threw = true; }
+  ok(threw, "no complete entries → throws");
+  // Braces and escaped quotes inside content must not confuse the scanner.
+  const tricky = goodEntry({ content: 'He said \\"stop {now}\\" and left.' });
+  const full2 = JSON.stringify({ name: "Tricky", entries: [tricky] });
+  const cut2 = full2.slice(0, full2.length - 2) + ', {"comment": "next", "content": "cut';
+  const b2 = CG.parseGenBook(cut2);
+  ok(b2.entries.length === 1 && b2.entries[0].content.includes('{now}'), "string-aware brace scan");
+  // Complete JSON is NOT flagged partial.
+  ok(CG.parseGenBook(full).partial === false, "complete book not partial");
+  // Salvage still normalizes keys/caps.
+  const b3 = CG.parseGenBook(cut);
+  ok(Array.isArray(b3.entries[0].keys) && b3.entries[0].enabled === true, "salvaged entries normalized");
+}
+
 // ---------------------------------------------------------------- fingerprint
 
 {

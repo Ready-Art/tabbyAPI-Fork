@@ -402,6 +402,7 @@ export function defaultChatSettings() {
     ttsSpeed: 1.0,
     imgModel: "",
     imgSteps: 8,
+    imgStyle: "lineart", // line art (default) | illustration (color)
     imgAutoScene: false,
     imgAutoSceneEvery: 10,
     imgReplyScene: false, // scene image on every reply, started before the reply text
