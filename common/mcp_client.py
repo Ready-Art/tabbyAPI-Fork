@@ -236,8 +236,23 @@ async def _read_capped(resp: aiohttp.ClientResponse) -> bytes:
     return body
 
 
+def _parse_sse_event(raw: bytes):
+    event, data_lines = "message", []
+    for line in raw.decode("utf8", "replace").split("\n"):
+        if line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+    if data_lines:
+        return event, "\n".join(data_lines)
+    return None
+
+
 async def _sse_events(resp: aiohttp.ClientResponse):
-    """Yield (event, data) pairs from an SSE byte stream, with a size cap."""
+    """Yield (event, data) pairs from an SSE byte stream, with a size cap.
+    Accepts LF, CRLF and lone-CR line endings — sse-starlette (fastmcp, and
+    most Python MCP servers) frames events with CRLF, so splitting on \\n\\n
+    alone never finds a boundary on a real server."""
     buf = b""
     total = 0
     async for chunk in resp.content.iter_any():
@@ -245,17 +260,23 @@ async def _sse_events(resp: aiohttp.ClientResponse):
         if total > _MAX_BODY_BYTES:
             raise McpError(502, "MCP server response too large (8 MB cap).")
         buf += chunk
+        # A trailing \r may be the first half of a \r\n split across chunks —
+        # hold it back until the next chunk arrives.
+        hold = b""
+        if buf.endswith(b"\r"):
+            buf, hold = buf[:-1], b"\r"
+        buf = buf.replace(b"\r\n", b"\n").replace(b"\r", b"\n") + hold
         while b"\n\n" in buf:
             raw, buf = buf.split(b"\n\n", 1)
-            event, data_lines = "message", []
-            for line in raw.decode("utf8", "replace").split("\n"):
-                line = line.rstrip("\r")
-                if line.startswith("event:"):
-                    event = line[6:].strip()
-                elif line.startswith("data:"):
-                    data_lines.append(line[5:].lstrip())
-            if data_lines:
-                yield event, "\n".join(data_lines)
+            parsed = _parse_sse_event(raw)
+            if parsed:
+                yield parsed
+    # Stream ended: flush a final event whose terminator included the held \r.
+    buf = buf.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if buf.strip():
+        parsed = _parse_sse_event(buf)
+        if parsed:
+            yield parsed
 
 
 async def _await_sse_response(resp: aiohttp.ClientResponse, rid: int, s: _Session):

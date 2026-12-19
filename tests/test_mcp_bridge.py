@@ -51,6 +51,8 @@ class MockMcp:
         self.init_count = 0
         self.calls = []
         self.auth_on = False
+        # Real Python MCP servers (fastmcp/sse-starlette) frame SSE with CRLF.
+        self.sep = b"\r\n"
         self.sse_queues = {}        # legacy sid -> asyncio.Queue
         self.app = web.Application()
         self.app.router.add_post("/mcp", self.streamable)
@@ -166,8 +168,9 @@ class MockMcp:
         })
         await out.prepare(request)
         # A notification first, then the response — clients must skip it.
-        await out.write(b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n")
-        await out.write(b"event: message\ndata: " + json.dumps(resp).encode() + b"\n\n")
+        s = self.sep
+        await out.write(b"event: message" + s + b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}" + s + s)
+        await out.write(b"event: message" + s + b"data: " + json.dumps(resp).encode() + s + s)
         await out.write_eof()
         return out
 
@@ -180,13 +183,14 @@ class MockMcp:
         self.sse_queues[sid] = q
         out = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await out.prepare(request)
-        await out.write(f"event: endpoint\ndata: /messages?sid={sid}\n\n".encode())
+        s = self.sep
+        await out.write(b"event: endpoint" + s + f"data: /messages?sid={sid}".encode() + s + s)
         try:
             while True:
                 item = await q.get()
                 if item is None:
                     break
-                await out.write(b"event: message\ndata: " + json.dumps(item).encode() + b"\n\n")
+                await out.write(b"event: message" + s + b"data: " + json.dumps(item).encode() + s + s)
         except (ConnectionResetError, asyncio.CancelledError):
             pass
         finally:
@@ -403,6 +407,46 @@ class TestMcpBridge(unittest.IsolatedAsyncioTestCase):
         resp = await self._call("key-a", url=self.mock.url("/mcp-sse"))
         self.assertEqual(resp.status, 200, await resp.text())
         self.assertEqual((await resp.json())["content"][0]["text"], "echo: hi")
+
+    async def test_lf_framing_still_supported(self):
+        self.mock.sep = b"\n"  # non-starlette servers may use plain LF
+        resp = await self._post("key-a", "/v1/web/mcp/test", {
+            "url": self.mock.url("/mcp-sse"), "headers": {},
+        })
+        self.assertEqual(resp.status, 200, await resp.text())
+        resp = await self._call("key-a", url=self.mock.url("/mcp-sse"))
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual((await resp.json())["content"][0]["text"], "echo: hi")
+
+    async def test_sse_parser_chunk_split_crlf(self):
+        # Drive the parser directly with adversarial chunk boundaries: CRLF
+        # pairs split across chunks, multi-line data, lone-CR endings, and a
+        # final event whose terminator straddles the stream end.
+        class FakeContent:
+            def __init__(self, chunks):
+                self.chunks = chunks
+
+            async def iter_any(self):
+                for c in self.chunks:
+                    yield c
+
+        class FakeResp:
+            def __init__(self, chunks):
+                self.content = FakeContent(chunks)
+
+        msg = {"jsonrpc": "2.0", "id": 7, "result": {"ok": True}}
+        payload = json.dumps(msg).encode()
+        chunks = [
+            b"event: message\r", b"\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"n\"}\r\n\r",
+            b"\nevent: message\r\ndata: ", payload[:10], payload[10:],
+            b"\r\n\r\nevent: message\rdata: multi\rdata: line\r\r",
+            b"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\r",
+        ]
+        events = [e async for e in mcp_client._sse_events(FakeResp(chunks))]
+        datas = [d for _, d in events]
+        self.assertIn(json.dumps(msg), datas)
+        self.assertIn("multi\nline", datas)
+        self.assertEqual(len(events), 4)  # notification + response + multiline + final
 
     async def test_legacy_sse_transport(self):
         resp = await self._post("key-a", "/v1/web/mcp/test", {
