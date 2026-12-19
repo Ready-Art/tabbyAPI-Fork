@@ -1,6 +1,6 @@
 // Web theme picker guards (theme.js, shared by landing / admin / chat) — pure
-// Node with a minimal DOM shim, no browser. Themes: winter (default), light,
-// dark; device-wide localStorage persistence; pre-paint application; graceful
+// Node with a minimal DOM shim, no browser. Themes: dark (default), light,
+// winter; device-wide localStorage persistence; pre-paint application; graceful
 // fallback when storage is blocked (Firefox strict privacy).
 //
 // Run: node tests/test_theme.mjs
@@ -63,9 +63,9 @@ function makeEnv({ stored = null, blocked = false, readyState = "loading", preSe
 
 {
   const env = makeEnv();
-  eq(env.theme(), "winter", "no saved choice → winter applied at load (pre-paint)");
-  eq(env.window.Theme.get(), "winter", "Theme.get() = winter");
-  eq(env.window.Theme.default, "winter", "default is winter");
+  eq(env.theme(), "dark", "no saved choice → dark applied at load (pre-paint)");
+  eq(env.window.Theme.get(), "dark", "Theme.get() = dark");
+  eq(env.window.Theme.default, "dark", "default is dark");
   eq(env.window.Theme.themes.map((t) => t.id), ["winter", "light", "dark"], "three themes, winter first");
 }
 {
@@ -74,7 +74,7 @@ function makeEnv({ stored = null, blocked = false, readyState = "loading", preSe
 }
 {
   const env = makeEnv({ stored: "neon" });
-  eq(env.theme(), "winter", "invalid saved value → winter");
+  eq(env.theme(), "dark", "invalid saved value → dark");
 }
 
 // ---------------------------------------------------------------- select binding
@@ -84,7 +84,7 @@ function makeEnv({ stored = null, blocked = false, readyState = "loading", preSe
   const sel = env.addSelect();
   env.domReady();
   ok(sel.innerHTML.includes('value="winter"') && sel.innerHTML.includes('value="light"') && sel.innerHTML.includes('value="dark"'), "select populated with all themes");
-  eq(sel.value, "winter", "select shows current theme");
+  eq(sel.value, "dark", "select shows current theme");
   sel.value = "light";
   sel.fire("change");
   eq(env.theme(), "light", "select change applies theme");
@@ -94,7 +94,7 @@ function makeEnv({ stored = null, blocked = false, readyState = "loading", preSe
 }
 {
   const env = makeEnv({ readyState: "complete", preSelects: 1 });
-  eq(env.selects[0].value, "winter", "late load (readyState complete) binds immediately");
+  eq(env.selects[0].value, "dark", "late load (readyState complete) binds immediately");
 }
 {
   const env = makeEnv();
@@ -116,14 +116,14 @@ function makeEnv({ stored = null, blocked = false, readyState = "loading", preSe
   eq(a.value, "dark", "select A synced");
   eq(b.value, "dark", "select B synced");
   env.window.Theme.set("bogus");
-  eq(env.theme(), "winter", "invalid set() falls back to winter");
+  eq(env.theme(), "dark", "invalid set() falls back to dark");
 }
 
 // ---------------------------------------------------------------- blocked storage
 
 {
   const env = makeEnv({ blocked: true });
-  eq(env.theme(), "winter", "blocked storage → winter default, no crash");
+  eq(env.theme(), "dark", "blocked storage → dark default, no crash");
   env.window.Theme.set("dark");
   eq(env.theme(), "dark", "blocked storage → session-only choice still works");
   eq(env.window.Theme.get(), "dark", "in-memory state is source of truth");

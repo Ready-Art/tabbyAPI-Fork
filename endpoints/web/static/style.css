@@ -13,7 +13,7 @@
   --radius: 14px;
 }
 
-/* ---------- themes (user-selectable via theme.js; winter is the default) ---------- */
+/* ---------- themes (user-selectable via theme.js; dark is the default) ---------- */
 :root[data-theme="light"] {
   --accent: #b97a1a;
   --bg: #f4f5f7;

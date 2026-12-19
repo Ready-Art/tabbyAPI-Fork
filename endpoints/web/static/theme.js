@@ -1,11 +1,11 @@
 /* ReadyArt web theme picker — shared by the landing page, admin console and
-   Roleplay Chat. Themes: winter (default), light, dark. The choice persists
+   Roleplay Chat. Themes: dark (default), light, winter. The choice persists
    per device (localStorage) and is applied before first paint (this file is
    loaded synchronously in <head>; CSP forbids inline scripts). */
 (function () {
   "use strict";
   var KEY = "readyart.theme";
-  var DEFAULT = "winter";
+  var DEFAULT = "dark";
   var THEMES = [
     { id: "winter", label: "Winter ❄" },
     { id: "light", label: "Light" },

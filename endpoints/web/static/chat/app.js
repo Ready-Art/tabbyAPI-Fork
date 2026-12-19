@@ -2126,7 +2126,7 @@ function panelAdvanced() {
     <h4>Appearance</h4>
     <label>Theme</label>
     <select data-theme-select aria-label="Color theme"></select>
-    <p class="dim small">Winter is the default. The choice applies to the landing page, admin console and chat on this device.</p>
+    <p class="dim small">Dark is the default. The choice applies to the landing page, admin console and chat on this device.</p>
     <h4>Reasoning / thinking</h4>
     <label>reasoning_effort</label>
     <select data-set="reasoningEffort">
