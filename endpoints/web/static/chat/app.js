@@ -62,7 +62,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219m");
+console.info("[chat] build v=20261219n");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -1153,12 +1153,17 @@ function updateCtxMeter() {
   $("ctx-bar").className = pct > 90 ? "bad" : pct > 75 ? "warn" : "";
   $("ctx-text").textContent = S.chat ? `~${used.toLocaleString()} / ${budget.toLocaleString()} tok` : "";
   const banner = $("compact-banner");
-  if (S.chat && used >= budget * (S.chat.settings.compactThreshold || 0.85)) {
+  // Continuation mode uses the fixed 75% auto-run threshold; compaction mode
+  // keeps the user's compactThreshold.
+  const bannerAt = (!isAssistant() && !S.chat.settings.compactEnabled)
+    ? CONTINUE_AUTO_THRESHOLD
+    : (S.chat.settings.compactThreshold || 0.85);
+  if (S.chat && used >= budget * bannerAt) {
     banner.hidden = false;
     if (!isAssistant() && !S.chat.settings.compactEnabled) {
       banner.innerHTML = `Context is ${pct}% full. <button class="primary small" id="banner-continue">Continue story</button>
         <span class="dim small">Summarizes the story into a new sub-chat (this chat stays untouched).</span>`;
-      banner.querySelector("#banner-continue").addEventListener("click", continueStory);
+      banner.querySelector("#banner-continue").addEventListener("click", () => continueStory());
     } else {
       banner.innerHTML = `Context is ${pct}% full. <button class="primary small" id="banner-compact">Compact chat</button>
         <span class="dim small">Summarizes older messages (one re-prefill).</span>`;
@@ -1758,8 +1763,11 @@ async function generate() {
   renderMessages();
   renderPanel();
   updateCtxMeter();
-  if (!errored && asst && asst.content && chat.settings.ttsAuto && S.feat.tts) speakMessage(asst);
-  if (!errored) autoImages();
+  // Auto story continuation at 75% context (compaction off). Runs BEFORE
+  // TTS/auto-images so those don't attach to a chat we just switched away from.
+  const continued = !errored && await maybeAutoContinue();
+  if (!errored && !continued && asst && asst.content && chat.settings.ttsAuto && S.feat.tts) speakMessage(asst);
+  if (!errored && !continued) autoImages();
 }
 
 function updateSendButton() {
@@ -2114,31 +2122,44 @@ async function compactChat() {
 // plus the last N messages. The original chat is never rewritten — the next
 // user prompt continues the story in the sub-chat with a fresh context.
 const CONTINUE_SUMMARY_TOKENS = 8000;
+// Auto-run: while compaction is off, continuation fires by itself once the
+// story reaches this fraction of the context budget (after a completed reply).
+const CONTINUE_AUTO_THRESHOLD = 0.75;
 
-async function continueStory() {
+async function continueStory(auto = false) {
   const chat = S.chat;
-  if (!chat || S.streaming || isAssistant()) return;
+  if (!chat || S.streaming || isAssistant()) return false;
   if (chat.settings.compactEnabled) {
-    toast("Story continuation is offered while prompt compaction is off (Scene tab).", "warn");
-    return;
+    if (!auto) toast("Story continuation is offered while prompt compaction is off (Scene tab).", "warn");
+    return false;
   }
-  if (chat.messages.length < 2) { toast("Nothing to continue yet — write a few messages first.", "warn"); return; }
+  if (chat.messages.length < 2) {
+    if (!auto) toast("Nothing to continue yet — write a few messages first.", "warn");
+    return false;
+  }
   const keep = chat.settings.compactKeep || 8;
   const chars = cast(), pers = persona(), books = chatBooks();
   const storyTokens = chat.messages.reduce((s, m) => s + P.estimateTokens(m.content, chat.calib), 0);
-  const ok = await confirmDlg(
-    "Continue story in a new chat",
-    `<p>Summarize the whole story (~${storyTokens.toLocaleString()} tokens) into a continuity summary of at most <strong>${CONTINUE_SUMMARY_TOKENS.toLocaleString()} tokens</strong>, then create a <strong>new sub-chat</strong> under “${h(chat.title)}” carrying the summary and the last <strong>${keep}</strong> messages.</p>
-     <p class="dim small">This chat stays untouched. The sub-chat appears indented under it, and your next message continues the story there (fresh context, one prefill). Lore entries may re-activate in the sub-chat.</p>`,
-    "Continue story"
-  );
-  if (!ok) return;
+  if (!auto) {
+    const ok = await confirmDlg(
+      "Continue story in a new chat",
+      `<p>Summarize the whole story (~${storyTokens.toLocaleString()} tokens) into a continuity summary of at most <strong>${CONTINUE_SUMMARY_TOKENS.toLocaleString()} tokens</strong>, then create a <strong>new sub-chat</strong> under “${h(chat.title)}” carrying the summary and the last <strong>${keep}</strong> messages.</p>
+       <p class="dim small">This chat stays untouched. The sub-chat appears indented under it, and your next message continues the story there (fresh context, one prefill). Lore entries may re-activate in the sub-chat.</p>`,
+      "Continue story"
+    );
+    if (!ok) return false;
+    if (S.streaming) return false; // a generation started while the dialog was open
+  }
+  // Block sends while the summary is in flight — a new message must not land
+  // in a chat we are about to switch away from.
+  S.streaming = true;
+  updateSendButton();
   const msgs = [
     { role: "system", content: P.buildSystem(chat, chars, pers, books) },
     ...chat.messages.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content || "" })),
     { role: "user", content: `Summarize the ENTIRE story so far into one comprehensive continuity summary that fits within ${CONTINUE_SUMMARY_TOKENS} tokens. Third person, plain prose, no preamble. Cover the full sequence of key events and revelations; every character's arc, relationships, emotional state and current goals; locations and world facts that matter; unresolved threads, promises, secrets and important items; and the exact current scene state (where everyone is, what just happened, what is pending). The story will continue from this summary plus the most recent replies — keep every fact that matters for continuing it seamlessly. Be dense but complete; never exceed ${CONTINUE_SUMMARY_TOKENS} tokens.` },
   ];
-  toast("Summarizing the story…");
+  toast(auto ? "Context reached 75% — summarizing the story into a continuation sub-chat…" : "Summarizing the story…");
   try {
     const resp = await chatOnceAuto({ messages: msgs, max_tokens: genMaxTokens(CONTINUE_SUMMARY_TOKENS), temperature: 0.3 });
     const summary = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
@@ -2169,10 +2190,36 @@ async function continueStory() {
     await store.put("chats", sub);
     S.chats.unshift(sub);
     await openChat(sub.id);
-    toast("Story continued — your next message picks up in the new sub-chat.", "ok", 6000);
+    // Loop guard: if the fresh sub-chat ALREADY sits at/above the auto-run
+    // threshold (tiny context budget), auto-continuing again would chain
+    // summaries forever — pause auto for it (manual continuation still works).
+    const fresh = ctxStats();
+    if (fresh.used >= fresh.budget * CONTINUE_AUTO_THRESHOLD) {
+      sub.autoContinueDisabled = true;
+      await saveChat();
+      toast("Story continued — but the sub-chat is already near the context limit, so automatic continuation is paused for it.", "warn", 8000);
+    } else {
+      toast("Story continued — your next message picks up in the new sub-chat.", "ok", 6000);
+    }
+    return true;
   } catch (e) {
     toast("Story continuation failed: " + (remoteActive() ? remoteLabel() + ": " : "") + api.featureNotice(e), "bad", 7000);
+    return false;
+  } finally {
+    S.streaming = false;
+    updateSendButton();
   }
+}
+
+// After a completed roleplay reply: auto-run story continuation once the
+// story reaches 75% of the context budget (only while compaction is off).
+async function maybeAutoContinue() {
+  const chat = S.chat;
+  if (!chat || isAssistant() || S.streaming) return false;
+  if (chat.settings.compactEnabled || chat.autoContinueDisabled) return false;
+  const { used, budget } = ctxStats();
+  if (used < budget * CONTINUE_AUTO_THRESHOLD) return false;
+  return continueStory(true);
 }
 
 // ---------------------------------------------------------------- TTS
@@ -2904,7 +2951,7 @@ function panelScene() {
     <p class="dim small">Off by default. When enabled, older messages can be summarized in place (one re-prefill).</p>
     <h4>Story continuation</h4>
     <button class="primary small" id="continue-story">Continue story in new chat</button>
-    <p class="dim small">Summarizes the whole story (≤8000 tokens) into a new sub-chat under this one, indented in the chat list, carrying the summary and the last ${s.compactKeep || 8} messages. This chat stays untouched — your next message continues the story in the sub-chat.</p>
+    <p class="dim small">Runs automatically when the story reaches <strong>75% of context</strong>, or on demand here. Summarizes the whole story (≤8000 tokens) into a new sub-chat under this one, indented in the chat list, carrying the summary and the last ${s.compactKeep || 8} messages. This chat stays untouched — your next message continues the story in the sub-chat.</p>
     `}`;
 }
 
@@ -3550,7 +3597,7 @@ function bindPanel(body) {
   }
   on("narration-reset", async () => { S.chat.narrationPrompt = ""; await saveChat(); renderPanel(); });
   on("compact-now", compactChat);
-  on("continue-story", continueStory);
+  on("continue-story", () => continueStory());
   on("cast-add", async () => {
     const id = body.querySelector("#cast-add-sel").value;
     if (!id) return;
