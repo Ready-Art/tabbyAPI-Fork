@@ -243,5 +243,104 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(rec.id && rec.enabled === true && rec.addedAt > 0, "server record defaults");
 }
 
+// ---------------------------------------------------------------- file viewer
+
+{
+  const sup = A.fileToolSupport([{ name: "list_files" }, { name: "read_file" }, { name: "display_file" }, { name: "run_command" }]);
+  ok(sup.list && sup.read && sup.display, "file tool support detected");
+  const none = A.fileToolSupport([{ name: "run_command" }]);
+  ok(!none.list && !none.read && !none.display, "non-file server unsupported");
+  ok(!A.fileToolSupport(null).list, "null tools safe");
+}
+
+{
+  // mcpJson — fastmcp wraps REST JSON in a text block (or text resource).
+  const obj = { dir: "/home/user", entries: [] };
+  ok(A.mcpJson([{ type: "text", text: JSON.stringify(obj) }]).dir === "/home/user", "JSON text block parsed");
+  ok(A.mcpJson([{ type: "resource", resource: { text: JSON.stringify(obj) } }]).dir === "/home/user", "JSON resource text parsed");
+  ok(A.mcpJson(JSON.stringify(obj)).dir === "/home/user", "string content parsed");
+  ok(A.mcpJson([{ type: "text", text: "not json" }]) === null, "non-JSON → null");
+  ok(A.mcpJson([{ type: "text", text: "[1,2]" }]) === null, "arrays rejected");
+  ok(A.mcpJson([{ type: "text", text: "{broken" }]) === null, "broken JSON → null");
+  ok(A.mcpJson(null) === null, "null safe");
+}
+
+{
+  // parseFileList — Open-Terminal list_files shape; directories first.
+  const listing = {
+    dir: "/home/user/proj", writable: true,
+    entries: [
+      { name: "z.txt", type: "file", size: 120, modified: 1700000000 },
+      { name: "src", type: "directory", size: 4096, modified: 1700000001 },
+      { name: "a.txt", type: "file", size: 0, modified: 0 },
+      { name: "docs", type: "directory", size: 4096, modified: 0 },
+      null,
+      { type: "file" }, // no name → dropped
+    ],
+  };
+  const p = A.parseFileList([{ type: "text", text: JSON.stringify(listing) }]);
+  ok(p && p.dir === "/home/user/proj", "list dir parsed");
+  ok(p.entries.length === 4, "invalid entries dropped");
+  ok(p.entries[0].name === "docs" && p.entries[1].name === "src", "directories first, name-sorted");
+  ok(p.entries[2].name === "a.txt" && p.entries[3].name === "z.txt", "files name-sorted");
+  ok(p.entries[3].size === 120 && p.entries[3].modified === 1700000000, "size/modified kept");
+  ok(A.parseFileList([{ type: "text", text: "Directory not found" }]) === null, "error text → null");
+  ok(A.parseFileList([{ type: "text", text: '{"dir":"/x"}' }]) === null, "missing entries → null");
+}
+
+{
+  // parseFileRead — text JSON, plain text, images.
+  const textRes = { path: "/home/user/a.py", content: "print('hi')\n", total_lines: 1 };
+  const r = A.parseFileRead([{ type: "text", text: JSON.stringify(textRes) }]);
+  ok(r.path === "/home/user/a.py" && r.text === "print('hi')\n" && r.totalLines === 1, "text JSON parsed");
+  const r2 = A.parseFileRead([{ type: "text", text: "line1\nline2\nline3" }]);
+  ok(r2.text === "line1\nline2\nline3" && r2.totalLines === 3, "plain text fallback + line count");
+  const big = "x".repeat(A.TOOL_RESULT_CAP + 5000);
+  ok(A.parseFileRead([{ type: "text", text: big }]).text.length === big.length, "viewer text NOT capped at 16k");
+  const r3 = A.parseFileRead([{ type: "image", mimeType: "image/png", data: "AAA" }]);
+  ok(r3.images.length === 1 && r3.images[0] === "data:image/png;base64,AAA" && r3.text === "", "image result");
+  const r4 = A.parseFileRead([{ type: "resource", resource: { uri: "file://x.png", mimeType: "image/png", blob: "BBB" } }]);
+  ok(r4.images.length === 1, "image resource blob");
+  const r5 = A.parseFileRead([{ type: "text", text: JSON.stringify({ path: "/x", content: "" }) }]);
+  ok(r5.text === "" && r5.totalLines === 1, "empty file content");
+}
+
+{
+  const d = A.parseFileDisplay([{ type: "text", text: JSON.stringify({ path: "/home/user/out.png", exists: true }) }]);
+  ok(d && d.path === "/home/user/out.png" && d.exists === true, "display_file parsed");
+  ok(A.parseFileDisplay([{ type: "text", text: JSON.stringify({ path: "/x", exists: false }) }]).exists === false, "exists=false kept");
+  ok(A.parseFileDisplay([{ type: "text", text: "nope" }]) === null, "non-JSON → null");
+  ok(A.parseFileDisplay([{ type: "text", text: '{"exists":true}' }]) === null, "missing path → null");
+}
+
+{
+  ok(A.langForPath("/a/b/main.py") === "python", "py → python");
+  ok(A.langForPath("x/app.tsx") === "typescript", "tsx → typescript");
+  ok(A.langForPath("README.md") === "markdown", "md → markdown");
+  ok(A.langForPath("a/b/script.sh") === "bash", "sh → bash");
+  ok(A.langForPath("Dockerfile") === "bash", "Dockerfile → bash");
+  ok(A.langForPath("proj/Makefile") === "bash", "Makefile → bash");
+  ok(A.langForPath("data.unknownext") === "plain", "unknown ext → plain");
+  ok(A.langForPath("noext") === "plain", "no extension → plain");
+  ok(A.langForPath("/a/b/photo.PNG") === "plain", "case-insensitive ext lookup");
+  ok(A.isImagePath("/a/b/photo.PNG") && A.isImagePath("x.svg") && !A.isImagePath("x.py"), "image path detection");
+}
+
+{
+  ok(A.joinPath("/home/user", "proj") === "/home/user/proj", "absolute join");
+  ok(A.joinPath("/home/user/", "proj") === "/home/user/proj", "trailing slash collapsed");
+  ok(A.joinPath(".", "proj") === "proj", "relative home join");
+  ok(A.joinPath("/", "etc") === "/etc", "root join");
+  ok(A.parentPath("/home/user/proj") === "/home/user", "parent absolute");
+  ok(A.parentPath("/home") === "/", "parent of top level → root");
+  ok(A.parentPath("/") === "/", "root stays root");
+  ok(A.parentPath("proj") === ".", "relative single → home");
+  ok(A.parentPath(".") === ".", "home stays home");
+  ok(A.fmtSize(0) === "0 B", "bytes");
+  ok(A.fmtSize(2048) === "2.0 KB", "KB");
+  ok(A.fmtSize(5 * 1024 * 1024) === "5.0 MB", "MB");
+  ok(A.fmtSize(1536) === "1.5 KB", "fractional");
+}
+
 console.log(`\nAssistant mode: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

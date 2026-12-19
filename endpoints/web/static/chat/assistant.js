@@ -31,7 +31,7 @@ export const DEFAULT_ASSISTANT_SYSTEM =
 export const CODING_ASSISTANT_SYSTEM =
   "You are a precise coding assistant working inside the user's Open-Terminal sandbox through MCP tools. " +
   "Typical tools: run_command, read_file, write_file, replace_file_content, grep_search, glob_search, " +
-  "list_files, manage_terminal, manage_browser, manage_desktop (names may carry the MCP server's prefix).\n\n" +
+  "list_files, display_file, manage_terminal, manage_browser, manage_desktop (names may carry the MCP server's prefix).\n\n" +
   "Workflow:\n" +
   "1. Inspect before changing: list and read the relevant files, check the project layout, language, " +
   "git status and test setup with small commands before editing anything.\n" +
@@ -41,7 +41,9 @@ export const CODING_ASSISTANT_SYSTEM =
   "read the actual output. Never claim success without seeing it pass.\n" +
   "4. For UI work, use manage_browser / manage_desktop screenshots to check results visually when " +
   "image results are available to you.\n" +
-  "5. On failure, diagnose from the real error output, fix forward and re-verify. Report plainly " +
+  "5. When delivering a file the user should SEE (report, image, generated artifact), call display_file " +
+  "with its path — it opens in the user's Files viewer.\n" +
+  "6. On failure, diagnose from the real error output, fix forward and re-verify. Report plainly " +
   "what worked and what did not.\n\n" +
   "Style: state the plan briefly before acting; show important code as fenced blocks with a language " +
   "tag; keep answers concise and technical. Never fabricate file contents or command output — read " +
@@ -235,6 +237,142 @@ export function toolResultImages(content) {
     }
   }
   return urls;
+}
+
+// ---------------------------------------------------------------- file viewer
+// Open-Terminal-style MCP file tools (list_files / read_file / display_file)
+// behind the assistant Files panel. Pure parsing + path helpers; no DOM.
+
+export const FILE_PAGE_LINES = 2000;
+
+export function fileToolSupport(tools) {
+  const names = new Set((Array.isArray(tools) ? tools : []).map((t) => t && t.name).filter(Boolean));
+  return { list: names.has("list_files"), read: names.has("read_file"), display: names.has("display_file") };
+}
+
+// First JSON object in an MCP result — fastmcp serializes REST JSON responses
+// into a text block (or an embedded text resource). Null when nothing parses.
+export function mcpJson(content) {
+  const blocks = typeof content === "string" ? [{ type: "text", text: content }]
+    : Array.isArray(content) ? content : [];
+  for (const b of blocks) {
+    let text = null;
+    if (b && typeof b === "object") {
+      if (b.type === "text" && typeof b.text === "string") text = b.text;
+      else if (b.type === "resource" && b.resource && typeof b.resource.text === "string") text = b.resource.text;
+    }
+    if (!text) continue;
+    const t = text.trim();
+    if (!t.startsWith("{")) continue;
+    try {
+      const v = JSON.parse(t);
+      if (v && typeof v === "object" && !Array.isArray(v)) return v;
+    } catch { /* not JSON */ }
+  }
+  return null;
+}
+
+// Full text of an MCP result (NO 16k model cap — the viewer shows everything).
+function mcpRawText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return content == null ? "" : JSON.stringify(content);
+  return content.map((b) => {
+    if (!b || typeof b !== "object") return String(b ?? "");
+    if (b.type === "text") return b.text || "";
+    if (b.type === "resource" && b.resource && typeof b.resource.text === "string") return b.resource.text;
+    return "";
+  }).join("\n");
+}
+
+// list_files result → {dir, entries} (directories first, then names).
+export function parseFileList(content) {
+  const v = mcpJson(content);
+  if (!v || typeof v.dir !== "string" || !Array.isArray(v.entries)) return null;
+  const entries = v.entries
+    .filter((e) => e && typeof e.name === "string")
+    .map((e) => ({
+      name: e.name,
+      type: e.type === "directory" ? "directory" : "file",
+      size: Number(e.size) || 0,
+      modified: Number(e.modified) || 0,
+    }));
+  entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "directory" ? -1 : 1));
+  return { dir: v.dir, entries };
+}
+
+// read_file result → {path, text, totalLines, images}. Text files arrive as
+// JSON {path, content, total_lines}; images as image blocks / resource blobs.
+export function parseFileRead(content) {
+  const images = toolResultImages(content);
+  const v = mcpJson(content);
+  if (v && typeof v.content === "string") {
+    return {
+      path: typeof v.path === "string" ? v.path : "",
+      text: v.content,
+      totalLines: Number(v.total_lines) > 0 ? Number(v.total_lines) : v.content.split("\n").length,
+      images,
+    };
+  }
+  if (images.length) return { path: "", text: "", totalLines: 0, images };
+  const text = mcpRawText(content);
+  return { path: "", text, totalLines: text ? text.split("\n").length : 0, images };
+}
+
+// display_file result → {path, exists} (the client opens its own viewer).
+export function parseFileDisplay(content) {
+  const v = mcpJson(content);
+  if (!v || typeof v.path !== "string" || !v.path) return null;
+  return { path: v.path, exists: !!v.exists };
+}
+
+const EXT_LANG = {
+  py: "python", js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "javascript",
+  ts: "typescript", tsx: "typescript", c: "c", h: "c", cpp: "cpp", cc: "cpp", cxx: "cpp", hpp: "cpp",
+  cs: "csharp", rs: "rust", go: "go", java: "java", kt: "kotlin", kts: "kotlin", swift: "swift",
+  rb: "ruby", php: "php", sql: "sql", sh: "bash", bash: "bash", zsh: "bash",
+  yml: "yaml", yaml: "yaml", json: "json", md: "markdown", markdown: "markdown",
+  html: "markup", htm: "markup", xml: "markup", svg: "markup", vue: "markup",
+  css: "css", scss: "css", less: "css", txt: "plain", text: "plain", log: "plain",
+  toml: "yaml", ini: "yaml", cfg: "yaml", conf: "yaml", properties: "yaml",
+};
+
+export function langForPath(path) {
+  const name = String(path || "").split("/").pop().toLowerCase();
+  if (name === "dockerfile" || name.endsWith(".dockerfile")) return "bash";
+  if (name === "makefile" || name === "gnumakefile") return "bash";
+  const dot = name.lastIndexOf(".");
+  return EXT_LANG[dot >= 0 ? name.slice(dot + 1) : ""] || "plain";
+}
+
+export function isImagePath(path) {
+  return /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(String(path || ""));
+}
+
+// POSIX join for sandbox paths (the server resolves relative paths against
+// its home). Never produces a trailing slash except for root.
+export function joinPath(dir, name) {
+  const d = String(dir || ".");
+  const n = String(name || "");
+  if (!d || d === ".") return n;
+  return d.replace(/\/+$/, "") + "/" + n;
+}
+
+export function parentPath(path) {
+  const p = String(path || "");
+  if (!p || p === ".") return ".";
+  if (p === "/") return "/";
+  const i = p.lastIndexOf("/");
+  if (i < 0) return ".";
+  return i === 0 ? "/" : p.slice(0, i);
+}
+
+export function fmtSize(n) {
+  const b = Number(n) || 0;
+  if (b < 1024) return b + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = b / 1024, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (v >= 100 ? Math.round(v) : v.toFixed(1)) + " " + units[i];
 }
 
 // ---------------------------------------------------------------- server config

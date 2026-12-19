@@ -467,6 +467,38 @@ ul.plain li { padding: 2px 0; }
 .mcp-tools ul { margin: 4px 0; padding-left: 18px; max-height: 200px; overflow-y: auto; }
 .mcp-tools li { margin: 2px 0; }
 
+/* ---------- Files panel (assistant file viewer) ---------- */
+.file-pathrow { display: flex; gap: 4px; align-items: center; margin: 6px 0; }
+.file-pathrow input { flex: 1; min-width: 0; font-size: 12.5px; padding: 6px 8px; min-height: 32px; }
+.file-pathrow .icon-btn { min-height: 32px; padding: 2px 7px; flex: 0 0 auto; }
+.file-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 6px 0; font-size: 12px; }
+.file-crumb { background: none; border: none; padding: 2px 5px; min-height: 24px; font-size: 12px; color: var(--accent); cursor: pointer; border-radius: 5px; font-family: ui-monospace, monospace; }
+.file-crumb:hover { background: var(--bg3); }
+.file-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; border: 1px solid transparent; }
+.file-row:hover { background: var(--bg3); border-color: var(--border); }
+.file-icon { flex: 0 0 auto; }
+.file-row .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { flex: 0 0 auto; }
+.file-date { flex: 0 0 auto; }
+@media (max-width: 900px) { .file-date { display: none; } }
+.file-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
+.file-title { font-weight: 600; overflow-wrap: anywhere; }
+.file-code-wrap {
+  display: flex; align-items: flex-start; overflow: auto; max-height: 60vh;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--bg); margin: 6px 0;
+}
+.file-gutter {
+  position: sticky; left: 0; flex: 0 0 auto; margin: 0; padding: 8px 6px 8px 10px;
+  text-align: right; color: var(--fg-dim); background: var(--bg2);
+  border-right: 1px solid var(--border); user-select: none;
+  font-size: 12px; line-height: 1.5; font-family: ui-monospace, monospace;
+}
+.file-code { margin: 0; padding: 8px 10px; flex: 1; font-size: 12px; line-height: 1.5; font-family: ui-monospace, monospace; white-space: pre; }
+.file-pager { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.file-imgs { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.file-imgs img { max-width: 100%; max-height: 320px; cursor: zoom-in; border: 1px solid var(--border); border-radius: 6px; }
+.file-md { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 10px 12px; margin: 6px 0; max-height: 60vh; overflow-y: auto; }
+
 /* ---------- PWA / standalone (iOS notch + home indicator) ---------- */
 #topbar { padding-top: calc(6px + env(safe-area-inset-top)); }
 @media (display-mode: standalone) {

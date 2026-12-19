@@ -13,6 +13,7 @@ import * as D from "./dice.js";
 import * as A from "./assistant.js";
 import * as T from "./transcript.js";
 import { mdAssistant } from "./markdown.js";
+import { highlight } from "./highlight.js";
 
 const $ = (id) => document.getElementById(id);
 const h = P.esc;
@@ -28,6 +29,9 @@ const S = {
   mode: "roleplay", // "roleplay" | "assistant" (topbar switch; per-user pref)
   mcpServers: [], // user-provided MCP servers (browser-only kv pref)
   mcpTools: {}, // serverId -> {tools, ts, error} runtime cache (not persisted)
+  // Files panel (assistant file viewer over MCP list_files/read_file).
+  // Runtime-only state; seq guards against out-of-order responses.
+  files: { serverId: null, path: ".", dir: null, file: null, loading: false, error: "", shown: A.FILE_PAGE_LINES, mdPreview: false, seq: 0 },
   sideTab: "chats",
   panelTab: "scene",
   streaming: false, abort: null,
@@ -58,7 +62,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219h");
+console.info("[chat] build v=20261219i");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -740,6 +744,7 @@ function renderAll() {
   const asst = isAssistant();
   $("btn-dice").hidden = asst;
   $("btn-gallery").hidden = asst;
+  $("btn-files").hidden = !asst;
   $("reply-as").hidden = asst;
   $("input").placeholder = asst
     ? "Ask anything — questions, code, agentic tasks…"
@@ -810,11 +815,14 @@ function toolCardHtml(m) {
   const images = m.images && m.images.length
     ? `<div class="msg-images tool-images">${m.images.map((u) => `<img src="${h(u)}" alt="tool image" title="Click to enlarge">`).join("")}</div>`
     : "";
+  const baseTool = String(m.name || "").split("__").pop();
+  const fileBtn = (baseTool === "read_file" || baseTool === "display_file") && status === "ok"
+    ? `<button class="icon-btn act-file" data-id="${m.id}" title="Open in Files viewer">📂</button>` : "";
   return `<div class="msg tool" data-id="${m.id}">
     <div class="tool-card st-${status}">
       <div class="tool-head">🔧 <span class="tool-name">${h(m.name || "tool")}</span> ${badge}
         <span class="spacer"></span>
-        <button class="icon-btn act-del" data-id="${m.id}" title="Delete result">🗑</button></div>
+        ${fileBtn}<button class="icon-btn act-del" data-id="${m.id}" title="Delete result">🗑</button></div>
       <details class="tool-args"><summary>Arguments</summary><pre>${h(args)}</pre></details>
       <details class="tool-result" ${status !== "ok" ? "open" : ""}><summary>Result${m.isError ? " (error)" : ""}</summary><pre>${h(result)}</pre></details>
       ${images}
@@ -1016,6 +1024,18 @@ function bindMessageActions(box) {
        <div class="modal-actions"><button class="secondary" data-close>Close</button></div></div>`,
       { wide: true }
     );
+  }));
+  box.querySelectorAll(".act-file").forEach((b) => b.addEventListener("click", () => {
+    const m = S.chat.messages.find((x) => x.id === b.dataset.id);
+    if (!m) return;
+    const { map } = A.mcpToolDefs(S.mcpServers, S.mcpTools);
+    const target = map[m.name];
+    if (!target) { toast("Server removed or tools stale — refresh in ⚙ → Tools.", "warn"); return; }
+    const disp = A.parseFileDisplay(m.content);
+    const args = toolCallArgs(S.chat, m.toolCallId);
+    const path = (disp && disp.path) || (typeof args.path === "string" ? args.path : "");
+    if (!path) { toast("No file path in this tool result.", "warn"); return; }
+    openInFiles(target.serverId, path);
   }));
 }
 
@@ -1411,6 +1431,12 @@ async function generateAssistant() {
             if (imgs.length) rec.images = imgs;
             rec.isError = !!result.isError;
             rec.status = rec.isError ? "error" : "ok";
+            // Open-Terminal display_file contract: the client presents the
+            // file in its own viewer (the tool returns only path + exists).
+            if (target.tool === "display_file" && !rec.isError) {
+              const disp = A.parseFileDisplay(result.content);
+              if (disp && disp.exists) openInFiles(srv.id, disp.path);
+            }
           } catch (e) {
             if (e.name === "AbortError") {
               rec.content = "(cancelled)";
@@ -2375,7 +2401,7 @@ const PANEL_TABS = [
 ];
 
 const ASSISTANT_PANEL_TABS = [
-  ["system", "System"], ["tools", "Tools"], ["samplers", "Samplers"],
+  ["system", "System"], ["tools", "Tools"], ["files", "Files"], ["samplers", "Samplers"],
   ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
@@ -2397,7 +2423,7 @@ function renderPanel() {
   const renderers = {
     scene: panelScene, cast: panelCast, samplers: panelSamplers, rules: panelRules,
     lore: panelLore, images: panelImages, voice: panelVoice, provider: panelProvider,
-    advanced: panelAdvanced, system: panelSystem, tools: panelTools,
+    advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
   };
   body.innerHTML = renderers[S.panelTab]();
   bindPanel(body);
@@ -2552,6 +2578,191 @@ function mcpServerDialog(existing) {
       if (S.panelTab === "tools") renderPanel();
     }
   });
+}
+
+// ---------------------------------------------------------------- file viewer
+// Assistant Files panel: browse + view files on a connected MCP server that
+// exposes Open-Terminal-style file tools (list_files / read_file). Read-only;
+// display_file tool calls and read_file tool cards open files here too.
+
+function fileServer() {
+  return S.mcpServers.find((s) => s.id === S.files.serverId) || null;
+}
+
+function fileCrumbsHtml(path) {
+  if (!path || path === "." || !path.startsWith("/")) return "";
+  const parts = path.split("/").filter(Boolean);
+  let acc = "";
+  const chips = parts.map((p) => {
+    acc += "/" + p;
+    return `<button class="file-crumb" data-path="${h(acc)}">${h(p)}</button>`;
+  });
+  return `<div class="file-crumbs"><button class="file-crumb" data-path="/">/</button>${chips.join('<span class="dim">/</span>')}</div>`;
+}
+
+function fileViewHtml(f) {
+  const name = f.path.split("/").pop() || f.path;
+  const lang = A.langForPath(f.path);
+  const isMd = lang === "markdown";
+  const actions = [];
+  if (isMd) actions.push(`<button class="secondary small" id="files-md">${S.files.mdPreview ? "Source" : "Preview"}</button>`);
+  if (f.text) {
+    actions.push(`<button class="secondary small" id="files-copy">⧉ Copy</button>`);
+    actions.push(`<button class="secondary small" id="files-dl">⬇ Download</button>`);
+  }
+  let body;
+  if (f.images && f.images.length) {
+    body = `<div class="file-imgs">${f.images.map((u) => `<img src="${h(u)}" alt="${h(name)}" title="Click to enlarge">`).join("")}</div>`;
+  } else if (!f.text) {
+    body = `<div class="empty">(empty file)</div>`;
+  } else if (isMd && S.files.mdPreview) {
+    body = `<div class="md md-assistant file-md">${mdAssistant(f.text)}</div>`;
+  } else {
+    const lines = f.text.split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    const shown = Math.min(S.files.shown, lines.length);
+    const chunk = lines.slice(0, shown).join("\n");
+    const gutter = Array.from({ length: shown }, (_, i) => i + 1).join("\n");
+    body = `<div class="file-code-wrap"><pre class="file-gutter">${gutter}</pre><pre class="file-code"><code>${highlight(chunk, lang)}</code></pre></div>`;
+    if (lines.length > shown) {
+      body += `<div class="file-pager dim small">Showing ${shown.toLocaleString()} of ${lines.length.toLocaleString()} lines
+        <button class="secondary small" id="files-more">Show next ${Math.min(A.FILE_PAGE_LINES, lines.length - shown).toLocaleString()}</button>
+        <button class="secondary small" id="files-all">Show all</button></div>`;
+    }
+  }
+  const meta = f.images && f.images.length ? "image"
+    : f.text ? `${f.totalLines.toLocaleString()} lines · ${A.fmtSize(f.text.length)}` : "";
+  return `
+    <div class="file-toolbar">
+      <button class="secondary small" id="files-back">← Back</button>
+      <span class="file-title mono small" title="${h(f.path)}">${h(name)}</span>
+      <span class="dim small">${h(meta)}</span>
+      <span class="spacer"></span>
+      ${actions.join("")}
+    </div>
+    ${fileCrumbsHtml(f.path)}
+    ${body}`;
+}
+
+function panelFiles() {
+  const f = S.files;
+  if (!mcpAvailable()) {
+    return `<h4>Files</h4>` + (S.bnetOnly
+      ? `<p class="cast-warning">The file viewer needs a TabbyAPI login (BeaverNet-only mode is text chat).</p>`
+      : S.feat && !S.feat.mcp
+        ? `<p class="cast-warning">The MCP bridge is disabled on this server (mcp.enable).</p>`
+        : `<p class="cast-warning">Your key lacks MCP access — an admin can grant it on the console's Keys tab (MCP column).</p>`);
+  }
+  const servers = S.mcpServers.filter((s) => s.enabled !== false);
+  if (!servers.length) {
+    return `<h4>Files</h4><div class="empty">No MCP servers connected.</div>
+      <p class="dim small">Add an Open-Terminal MCP server in the Tools tab — its files become browsable here.</p>
+      <button class="secondary small" id="files-goto-tools">Open Tools tab</button>`;
+  }
+  if (!f.serverId || !servers.some((s) => s.id === f.serverId)) f.serverId = servers[0].id;
+  const srv = fileServer();
+  const opts = servers.map((s) => `<option value="${s.id}" ${s.id === f.serverId ? "selected" : ""}>${h(s.name)}</option>`).join("");
+  const curPath = f.file ? f.file.path : f.dir ? f.dir.dir : f.path;
+  let body;
+  if (f.loading) body = `<div class="empty">Loading…</div>`;
+  else if (f.error) body = `<div class="cast-warning">${h(f.error)}</div>`;
+  else if (f.file) body = fileViewHtml(f.file);
+  else if (f.dir) {
+    const rows = f.dir.entries.map((e) => {
+      const icon = e.type === "directory" ? "📁" : A.isImagePath(e.name) ? "🖼" : "📄";
+      const full = A.joinPath(f.dir.dir, e.name);
+      return `<div class="file-row" data-path="${h(full)}" data-type="${e.type}" title="${h(full)}">
+        <span class="file-icon">${icon}</span>
+        <span class="file-name">${h(e.name)}${e.type === "directory" ? "/" : ""}</span>
+        <span class="file-size dim small">${e.type === "directory" ? "" : h(A.fmtSize(e.size))}</span>
+        <span class="file-date dim small">${e.modified ? h(fmtTime(e.modified * 1000)) : ""}</span>
+      </div>`;
+    }).join("");
+    body = fileCrumbsHtml(f.dir.dir) + (rows || `<div class="empty">(empty directory)</div>`);
+  } else body = `<div class="empty">Press Go to list the server's working directory.</div>`;
+  return `
+    <h4>Files</h4>
+    <p class="dim small">Browse and view files on the MCP server (Open-Terminal <span class="mono">list_files</span> / <span class="mono">read_file</span>). Read-only — the assistant's <span class="mono">display_file</span> calls open here automatically.</p>
+    <label>MCP server</label>
+    <select id="files-server">${opts}</select>
+    <div class="file-pathrow">
+      <input id="files-path" class="mono" value="${h(curPath)}" placeholder="path (relative to the server home)" spellcheck="false">
+      <button class="primary small" id="files-go">Go</button>
+      <button class="icon-btn" id="files-up" title="Parent directory">⬆</button>
+      <button class="icon-btn" id="files-home" title="Server home (working directory)">⌂</button>
+      <button class="icon-btn" id="files-refresh" title="Refresh">⟳</button>
+    </div>
+    ${body}`;
+}
+
+async function ensureFileTools(srv) {
+  const cached = S.mcpTools[srv.id];
+  if (cached && Array.isArray(cached.tools) && !cached.error) return cached.tools;
+  const res = await api.mcpTools(srv.url, srv.headers);
+  S.mcpTools[srv.id] = { tools: res.tools || [], ts: Date.now() };
+  return S.mcpTools[srv.id].tools;
+}
+
+function filesRender() {
+  if (isAssistant() && S.panelTab === "files") renderPanel();
+}
+
+async function loadFileDir(path) {
+  const f = S.files;
+  const srv = fileServer();
+  if (!srv) { f.error = "Select an MCP server first."; filesRender(); return; }
+  const seq = ++f.seq;
+  f.loading = true; f.error = ""; f.file = null;
+  filesRender();
+  try {
+    const tools = await ensureFileTools(srv);
+    const sup = A.fileToolSupport(tools);
+    if (!sup.list || !sup.read) throw new Error(`"${srv.name}" does not expose list_files/read_file (Open-Terminal file tools).`);
+    const res = await api.mcpCall(srv.url, srv.headers, "list_files", { directory: path || "." });
+    if (seq !== f.seq) return;
+    if (res.isError) throw new Error(A.toolResultText(res.content).slice(0, 300));
+    const parsed = A.parseFileList(res.content);
+    if (!parsed) throw new Error("Unexpected list_files result: " + A.toolResultText(res.content).slice(0, 200));
+    f.dir = parsed; f.path = parsed.dir; f.loading = false;
+  } catch (e) {
+    if (seq !== f.seq) return;
+    f.loading = false; f.dir = null; f.error = api.featureNotice(e);
+  }
+  filesRender();
+}
+
+async function openFilePath(path) {
+  const f = S.files;
+  const srv = fileServer();
+  if (!srv) { f.error = "Select an MCP server first."; filesRender(); return; }
+  const seq = ++f.seq;
+  f.loading = true; f.error = "";
+  filesRender();
+  try {
+    const res = await api.mcpCall(srv.url, srv.headers, "read_file", { path });
+    if (seq !== f.seq) return;
+    if (res.isError) throw new Error(A.toolResultText(res.content).slice(0, 300));
+    const parsed = A.parseFileRead(res.content);
+    f.file = { path: parsed.path || path, text: parsed.text, totalLines: parsed.totalLines, images: parsed.images };
+    f.path = f.file.path;
+    f.shown = A.FILE_PAGE_LINES; f.mdPreview = false; f.loading = false;
+  } catch (e) {
+    if (seq !== f.seq) return;
+    f.loading = false; f.file = null; f.error = api.featureNotice(e);
+  }
+  filesRender();
+}
+
+// Open a file in the viewer from outside the panel (display_file tool call,
+// read_file tool card). Switches to the Files tab and reveals the panel.
+function openInFiles(serverId, path) {
+  if (!serverId || !path) return;
+  S.files.serverId = serverId;
+  S.files.path = path;
+  S.panelTab = "files";
+  $("panel").classList.add("open");
+  renderPanel();
+  void openFilePath(path);
 }
 
 function panelScene() {
@@ -3465,6 +3676,60 @@ function bindPanel(body) {
     }
     b.disabled = false;
     if (S.panelTab === "tools") renderPanel();
+  }));
+  // Files panel (assistant file viewer)
+  const filesServerSel = body.querySelector("#files-server");
+  if (filesServerSel) filesServerSel.addEventListener("change", () => {
+    S.files.serverId = filesServerSel.value;
+    S.files.dir = null; S.files.file = null; S.files.error = ""; S.files.path = ".";
+    void loadFileDir(".");
+  });
+  const filesPath = body.querySelector("#files-path");
+  if (filesPath) filesPath.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); void loadFileDir(filesPath.value.trim() || "."); }
+  });
+  on("files-go", () => void loadFileDir(($("files-path").value || "").trim() || "."));
+  on("files-up", () => {
+    const cur = S.files.file ? S.files.file.path : S.files.dir ? S.files.dir.dir : S.files.path;
+    void loadFileDir(A.parentPath(cur));
+  });
+  on("files-home", () => void loadFileDir("."));
+  on("files-refresh", () => {
+    if (S.files.file) void openFilePath(S.files.file.path);
+    else void loadFileDir(S.files.dir ? S.files.dir.dir : S.files.path);
+  });
+  on("files-goto-tools", () => { S.panelTab = "tools"; renderPanel(); });
+  on("files-back", () => {
+    const fp = S.files.file ? S.files.file.path : null;
+    S.files.file = null; S.files.error = "";
+    if (S.files.dir) filesRender();
+    else void loadFileDir(A.parentPath(fp || S.files.path));
+  });
+  on("files-md", () => { S.files.mdPreview = !S.files.mdPreview; filesRender(); });
+  on("files-more", () => { S.files.shown += A.FILE_PAGE_LINES; filesRender(); });
+  on("files-all", () => { S.files.shown = Number.MAX_SAFE_INTEGER; filesRender(); });
+  on("files-copy", () => {
+    const f = S.files.file;
+    if (f) navigator.clipboard.writeText(f.text).then(() => toast("File copied."));
+  });
+  on("files-dl", () => {
+    const f = S.files.file;
+    if (!f) return;
+    const name = f.path.split("/").pop() || "file.txt";
+    download(name, new Blob([f.text], { type: "text/plain;charset=utf-8" }));
+  });
+  body.querySelectorAll(".file-row").forEach((row) => row.addEventListener("click", () => {
+    const p = row.dataset.path;
+    if (row.dataset.type === "directory") void loadFileDir(p);
+    else void openFilePath(p);
+  }));
+  body.querySelectorAll(".file-crumb").forEach((b) => b.addEventListener("click", () => void loadFileDir(b.dataset.path)));
+  body.querySelectorAll(".file-imgs img").forEach((img) => img.addEventListener("click", () => {
+    modal(
+      `<div class="tool-img-view"><img src="${h(img.src)}" alt="file image">
+       <div class="modal-actions"><button class="secondary" data-close>Close</button></div></div>`,
+      { wide: true }
+    );
   }));
   // Cast sprites (async fill)
   fillCastSprites();
@@ -4424,6 +4689,11 @@ function wire() {
   });
   $("btn-sidebar").addEventListener("click", () => $("sidebar").classList.toggle("open"));
   $("btn-panel").addEventListener("click", () => $("panel").classList.toggle("open"));
+  $("btn-files").addEventListener("click", () => {
+    S.panelTab = "files";
+    $("panel").classList.add("open");
+    renderPanel();
+  });
   $("btn-gallery").addEventListener("click", gallery);
   $("btn-vote").addEventListener("click", openVoteModal);
   $("btn-key").addEventListener("click", () => { S.panelTab = "advanced"; renderPanel(); $("panel").classList.add("open"); });
