@@ -62,7 +62,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219i");
+console.info("[chat] build v=20261219j");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -578,8 +578,9 @@ function renderSidebar() {
   });
   const list = $("side-list");
   const newBtn = $("side-new");
-  $("side-gen").hidden = asst || (S.sideTab !== "characters" && S.sideTab !== "books");
-  $("side-gen").textContent = S.sideTab === "books" ? "✨ Generate lorebook" : "✨ Generate character";
+  $("side-gen").hidden = asst || !["characters", "books", "personas"].includes(S.sideTab);
+  $("side-gen").textContent = S.sideTab === "books" ? "✨ Generate lorebook"
+    : S.sideTab === "personas" ? "✨ Generate persona" : "✨ Generate character";
   $("side-scenario").hidden = asst || S.sideTab !== "chats";
   $("btn-import-card").hidden = asst;
   $("btn-import-book").hidden = asst;
@@ -3847,6 +3848,97 @@ function generateCharacterDialog() {
   });
 }
 
+// ---------------------------------------------------------------- generate persona
+
+// Recent-persona fingerprints (per user) injected as an avoid-list, mirroring
+// the character generator's uniqueness mechanism.
+function pgAvoidKey() { return "rpchat.persongen.avoid." + (S.ns || "anon"); }
+function pgLoadAvoid() {
+  try { const a = JSON.parse(localStorage.getItem(pgAvoidKey()) || "[]"); return Array.isArray(a) ? a : []; }
+  catch { return []; }
+}
+function pgPushAvoid(fp) {
+  const a = pgLoadAvoid();
+  a.unshift(fp);
+  try { localStorage.setItem(pgAvoidKey(), JSON.stringify(a.slice(0, 12))); } catch { /* storage full */ }
+}
+
+function generatePersonaDialog() {
+  const { root, close } = modal(
+    `<h3>Generate persona</h3>
+     <div class="modal-body">
+      <label>Your idea (optional)</label>
+      <textarea id="pg-prompt" rows="3" placeholder="e.g. a retired ship's cook looking for the vessel that sank with her savings"></textarea>
+      <p class="dim small">Invents the character YOU play ({{user}} / {{persona}} in prompts). Each generation draws a fresh random seed (a unique name + concrete details) and avoids your recent personas, so results stay distinct. Uses the active chat endpoint (local server or BeaverNet).</p>
+      <div id="pg-status" class="dim small"></div>
+      <div id="pg-result" hidden>
+        <div class="cg-preview"><strong id="pg-name"></strong><p id="pg-desc" class="dim small"></p></div>
+      </div>
+     </div>
+     <div class="modal-actions">
+       <button class="secondary" data-close>Cancel</button>
+       <span class="spacer"></span>
+       <button class="secondary" id="pg-again" hidden>Regenerate</button>
+       <button class="secondary" id="pg-use" hidden>Edit &amp; save</button>
+       <button class="primary" id="pg-go">Generate</button>
+     </div>`
+  );
+  let last = null;
+  let pgFinish = null;
+  const status = root.querySelector("#pg-status");
+  const go = root.querySelector("#pg-go");
+  const again = root.querySelector("#pg-again");
+  const use = root.querySelector("#pg-use");
+  async function run() {
+    const idea = root.querySelector("#pg-prompt").value;
+    pgFinish = null;
+    go.disabled = true; again.hidden = true; use.hidden = true;
+    root.querySelector("#pg-result").hidden = true;
+    status.textContent = "Generating…";
+    try {
+      const seed = CG.drawPersonaSeed();
+      const messages = CG.buildPersonaGenMessages(idea, seed, pgLoadAvoid());
+      const req = {
+        messages, max_tokens: genMaxTokens(2048), temperature: 1.1, top_p: 0.95,
+        frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
+        // JSON-only call: keep the thought channel closed so the whole
+        // token budget goes to the persona (see generateCharacterDialog).
+        reasoning_effort: "none",
+      };
+      const resp = await chatOnceAuto(req);
+      pgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
+      const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+      if (!text || !text.trim()) throw new Error("Empty reply returned.");
+      const persona = CG.parseGenPersona(text);
+      last = persona;
+      pgPushAvoid(CG.personaFingerprint(persona));
+      root.querySelector("#pg-name").textContent = persona.name;
+      root.querySelector("#pg-desc").textContent = persona.description.slice(0, 240);
+      root.querySelector("#pg-result").hidden = false;
+      status.textContent = "";
+      again.hidden = false; use.hidden = false;
+    } catch (e) {
+      const limit = pgFinish === "length"
+        ? " — the reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
+        : "";
+      status.textContent = "Generation failed: " + (remoteActive() ? remoteLabel() + ": " : "") + (e.message || api.featureNotice(e)) + limit;
+    } finally {
+      go.disabled = false;
+    }
+  }
+  go.addEventListener("click", run);
+  again.addEventListener("click", run);
+  use.addEventListener("click", () => {
+    if (!last) return;
+    close();
+    personaEditor({
+      id: store.uid(), ns: S.ns,
+      name: last.name, description: last.description,
+      avatar: null, createdAt: Date.now(),
+    });
+  });
+}
+
 // ---------------------------------------------------------------- generate lorebook
 
 // Recent-book fingerprints (per user) injected as an avoid-list, mirroring
@@ -4660,7 +4752,8 @@ function wire() {
     else personaEditor(null);
   });
   $("side-gen").addEventListener("click", () =>
-    S.sideTab === "books" ? generateBookDialog() : generateCharacterDialog());
+    S.sideTab === "books" ? generateBookDialog()
+      : S.sideTab === "personas" ? generatePersonaDialog() : generateCharacterDialog());
   $("side-scenario").addEventListener("click", scenarioDialog);
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }

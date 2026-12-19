@@ -120,5 +120,60 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(fp.length < 120, "fingerprint short");
 }
 
+// ---------------------------------------------------------------- persona generation
+
+{
+  const s = CG.drawPersonaSeed();
+  for (const k of ["name", "origin", "trait", "skill", "habit", "fear", "secret", "voice", "flaw", "motivation", "appearance", "hook"]) {
+    ok(typeof s[k] === "string" && s[k].length > 0, `persona seed has ${k}`);
+  }
+  ok(JSON.stringify(CG.drawPersonaSeed()) !== JSON.stringify(CG.drawPersonaSeed()), "two persona seeds differ");
+}
+
+{
+  const seed = CG.drawPersonaSeed();
+  const msgs = CG.buildPersonaGenMessages("a retired ship's cook", seed, ["Elara — a mysterious healer"]);
+  ok(msgs.length === 2 && msgs[0].role === "system" && msgs[1].role === "user", "persona system + user messages");
+  ok(msgs[0].content.includes("the character the USER plays"), "system frames the user's persona");
+  ok(msgs[0].content.includes("ONLY a single JSON object"), "persona system demands JSON only");
+  ok(msgs[1].content.includes(`use exactly "${seed.name}"`), "persona mandatory name injected");
+  ok(msgs[1].content.includes(seed.origin) && msgs[1].content.includes(seed.hook), "persona details injected");
+  ok(msgs[1].content.includes("a retired ship's cook"), "persona user idea included");
+  ok(msgs[1].content.includes("AVOID") && msgs[1].content.includes("Elara — a mysterious healer"), "persona avoid-list injected");
+  ok(msgs[1].content.includes('"description"'), "persona schema requests description");
+  ok(!msgs[1].content.includes('"firstMessage"'), "persona schema has no character-only fields");
+  ok(msgs[1].content.includes("5-8 sentences"), "persona description length guidance");
+  const noIdea = CG.buildPersonaGenMessages("", seed, []);
+  ok(noIdea[1].content.includes("invent freely"), "persona empty idea → invent freely");
+  ok(!noIdea[1].content.includes("AVOID"), "persona empty avoid-list → no AVOID block");
+}
+
+{
+  const good = JSON.stringify({ name: "Brannoc", description: "A ferry hand saving for a boat of her own." });
+  const p = CG.parseGenPersona(good);
+  ok(p.name === "Brannoc" && p.description === "A ferry hand saving for a boat of her own.", "persona parse");
+  ok(Object.keys(p).length === 2, "persona result has only name + description");
+  const fenced = "Sure:\n```json\n" + good + "\n```";
+  ok(CG.parseGenPersona(fenced).name === "Brannoc", "persona parse through fences + preamble");
+  let threw = false;
+  try { CG.parseGenPersona(JSON.stringify({ description: "x" })); } catch { threw = true; }
+  ok(threw, "persona missing name throws");
+  threw = false;
+  try { CG.parseGenPersona("not json"); } catch { threw = true; }
+  ok(threw, "persona no JSON throws");
+  threw = false;
+  try { CG.parseGenPersona("{broken"); } catch { threw = true; }
+  ok(threw, "persona malformed JSON throws");
+  const big = CG.parseGenPersona(JSON.stringify({ name: "X", description: "a".repeat(30000) }));
+  ok(big.description.length <= 20000, "persona description truncated");
+  ok(CG.parseGenPersona(JSON.stringify({ name: "X" })).description === "", "persona absent description → empty");
+}
+
+{
+  const fp = CG.personaFingerprint({ name: "Brannoc", description: "A ferry hand saving for a boat of her own and counting the tides." });
+  ok(fp.startsWith("Brannoc — "), "persona fingerprint starts with name");
+  ok(fp.length < 120, "persona fingerprint short");
+}
+
 console.log(`\nGenerate Character: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -242,6 +242,131 @@ export function fingerprint(char) {
   return `${char.name} — ${core}`;
 }
 
+// ---------------------------------------------------------------- persona generation
+
+// The persona is the character the USER plays ({{user}} / {{persona}}). Same
+// uniqueness engine as character generation: a fresh mandatory seed + an
+// avoid-list of recent personas. Human-detail pools (habit/fear/secret/voice/
+// flaw/motivation/appearance) are shared with character generation.
+
+const PERSONA_ORIGINS = [
+  "a ship's cook between voyages", "an apprentice cartographer far from home",
+  "a retired town guard", "a traveling apothecary", "a dockside bookkeeper",
+  "an orchard keeper's youngest child", "a former seminary student",
+  "a miller's widow who took over the mill", "a courier who knows every back road",
+  "a lighthouse keeper's daughter", "a bankrupt innkeeper", "a self-taught bone-setter",
+  "a ferry hand saving for a boat of their own", "an archive clerk who reads too much",
+  "a shepherd who walked to the city", "a clockmaker's runaway apprentice",
+];
+const PERSONA_TRAITS = [
+  "dryly funny and slow to trust", "earnest and easily embarrassed",
+  "calm in a crisis, restless in peace", "proud of their competence, bad at asking help",
+  "warm to strangers, guarded about themselves", "observant and quietly stubborn",
+  "cheerful on the surface, tired underneath", "blunt, fair, and allergic to flattery",
+  "curious to a fault, cautious with their heart", "polite, precise, and secretly reckless",
+];
+const PERSONA_SKILLS = [
+  "can mend almost anything mechanical", "reads people faster than they read books",
+  "knows the local history nobody wrote down", "cooks a meal out of nothing",
+  "navigates by stars and landmarks", "speaks three trade languages badly but fluently enough",
+  "keeps accounts that always balance", "knows which officials can be trusted and which cannot",
+  "can calm a frightened animal or person", "remembers every face they have ever seen",
+];
+const PERSONA_HOOKS = [
+  "they came here following a rumor about someone they lost",
+  "they are delivering something they were told not to open",
+  "they fled a debt and the debt found them anyway",
+  "they answered a letter that was not meant for them",
+  "they are the only witness to something important",
+  "they came to buy back what their family sold",
+  "they are looking for work that does not exist anymore",
+  "they promised a dying friend they would finish one task",
+];
+
+export function drawPersonaSeed() {
+  return {
+    name: randomName(),
+    origin: pick(PERSONA_ORIGINS),
+    trait: pick(PERSONA_TRAITS),
+    skill: pick(PERSONA_SKILLS),
+    habit: pick(HABITS),
+    fear: pick(FEARS),
+    secret: pick(SECRETS),
+    voice: pick(VOICES),
+    flaw: pick(FLAWS),
+    motivation: pick(MOTIVATIONS),
+    appearance: pick(APPEARANCE),
+    hook: pick(PERSONA_HOOKS),
+  };
+}
+
+// Build the chat messages for one persona generation. `avoid` is a list of
+// recent persona fingerprints ("Name — core concept") the model must not reuse.
+export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
+  const idea = (userPrompt || "").trim();
+  const system =
+    "You are a persona designer for interactive roleplay. You invent the character the USER " +
+    "plays — their identity in the story, which the narrator must never speak, act or decide for. " +
+    "You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, Seraphina, etc.) or generic " +
+    "archetypes. You always incorporate the REQUIRED elements exactly, and you avoid anything on " +
+    "the AVOID list. You output ONLY a single JSON object, no prose, no code fences.";
+  const required =
+    `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
+    `- Name: use exactly "${seed.name}".\n` +
+    `- Background: ${seed.origin}.\n` +
+    `- Core temperament: ${seed.trait}.\n` +
+    `- A practical skill: ${seed.skill}.\n` +
+    `- A habit: ${seed.habit}.\n` +
+    `- A private fear: ${seed.fear}.\n` +
+    `- A secret: ${seed.secret}.\n` +
+    `- A flaw: ${seed.flaw}.\n` +
+    `- A driving motivation: ${seed.motivation}.\n` +
+    `- Manner of speech: ${seed.voice}.\n` +
+    `- A physical detail: ${seed.appearance}.\n` +
+    `- What brings them into the story: ${seed.hook}.\n`;
+  const avoidBlock = avoid.length
+    ? `\nAVOID — do NOT reuse these names or core concepts from recent personas:\n` +
+      avoid.map((a) => `- ${a}`).join("\n") + "\n"
+    : "";
+  const userIdea = idea
+    ? `\nThe user's idea (build on it, but keep ALL required elements): ${idea}\n`
+    : `\nNo specific idea was given — invent freely around the required elements.\n`;
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these string fields:\n` +
+    `{\n` +
+    `  "name": "${seed.name}",\n` +
+    `  "description": "5-8 sentences in third person: who the user's character is NOW — background and current situation, temperament and how they come across, speech manner, the physical detail; weave in the habit, fear, secret, flaw, skill and motivation; end with what brings them into the story. This text is shown to the narrator as the user's identity, so write a profile, not instructions and not an opening scene"\n` +
+    `}\n` +
+    `Keep it specific and concrete; no clichés, no purple prose. The secret and fear should ` +
+    `genuinely complicate the outward temperament, not just decorate it.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: required + avoidBlock + userIdea + schema },
+  ];
+}
+
+// Extract the persona JSON from a model reply (tolerates code fences/preamble).
+export function parseGenPersona(text) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  const end = s.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("No JSON object in the reply.");
+  s = s.slice(start, end + 1);
+  let obj;
+  try { obj = JSON.parse(s); }
+  catch (e) { throw new Error("The reply was not valid JSON."); }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const name = str(obj.name, 80);
+  if (!name) throw new Error("The generated persona has no name.");
+  return { name, description: str(obj.description, 20000) };
+}
+
+export function personaFingerprint(p) {
+  const core = (p.description || "").replace(/\s+/g, " ").slice(0, 90);
+  return `${p.name} — ${core}`;
+}
+
 // ---------------------------------------------------------------- scene-context tracking
 
 // Profile a character the narrator just introduced (or the scene director wants
