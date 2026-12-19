@@ -21,6 +21,9 @@ class KeyAddRequest(BaseModel):
     allow_comfyui: bool = Field(
         default=False, description="Allow this key to use the ComfyUI proxy (/v1/comfyui/*)"
     )
+    allow_mcp: bool = Field(
+        default=False, description="Allow this key to use the MCP bridge (/v1/web/mcp/*)"
+    )
 
 
 class KeyRemoveRequest(BaseModel):
@@ -57,6 +60,11 @@ class KeyComfyuiRequest(BaseModel):
     allowed: bool = True
 
 
+class KeyMcpRequest(BaseModel):
+    key: str
+    allowed: bool = True
+
+
 class KeyLimitsRequest(BaseModel):
     key: str
     limits: dict = Field(
@@ -79,6 +87,7 @@ class KeyInfo(BaseModel):
     allow_vision: bool = False
     allow_tts: bool = False
     allow_comfyui: bool = False
+    allow_mcp: bool = False
     ip: Optional[str] = None
     max_tokens: Optional[int] = None
     max_prompt_tokens: Optional[int] = None

@@ -66,8 +66,9 @@ class UserKey(BaseModel):
 
     ``allow_embeddings`` gates the /v1/embeddings endpoint, ``allow_rerank``
     gates /rerank + /v1/rerank, ``allow_vision`` gates image input on chat
-    completions, ``allow_tts`` gates the /v1/audio/speech TTS proxy and
-    ``allow_comfyui`` gates the /v1/comfyui/* ComfyUI proxy for this key
+    completions, ``allow_tts`` gates the /v1/audio/speech TTS proxy,
+    ``allow_comfyui`` gates the /v1/comfyui/* ComfyUI proxy and ``allow_mcp``
+    gates the /v1/web/mcp/* MCP bridge for this key
     (opt-in per key; the legacy api_key/admin_key always have access).
 
     Per-key abuse limits (None = fall back to config ``limits:`` defaults;
@@ -87,6 +88,7 @@ class UserKey(BaseModel):
     allow_vision: bool = False
     allow_tts: bool = False
     allow_comfyui: bool = False
+    allow_mcp: bool = False
     max_tokens: Optional[int] = None
     max_prompt_tokens: Optional[int] = None
     token_budget_per_min: Optional[int] = None
@@ -325,6 +327,7 @@ def add_user_key(
     allow_vision: bool = False,
     allow_tts: bool = False,
     allow_comfyui: bool = False,
+    allow_mcp: bool = False,
     ip: Optional[str] = None,
     limits: Optional[dict] = None,
 ) -> UserKey:
@@ -347,7 +350,7 @@ def add_user_key(
             key=key, user=user or "", banned=False,
             allow_embeddings=allow_embeddings, allow_rerank=allow_rerank,
             allow_vision=allow_vision, allow_tts=allow_tts,
-            allow_comfyui=allow_comfyui, ip=ip, **limit_fields,
+            allow_comfyui=allow_comfyui, allow_mcp=allow_mcp, ip=ip, **limit_fields,
         )
         AUTH_KEYS.user_keys = AUTH_KEYS.user_keys + [uk]
         _persist_keys()
@@ -665,4 +668,52 @@ async def check_comfyui_permission():
             403,
             "This API key is not allowed to use ComfyUI. "
             "An admin can grant access via POST /v1/auth/keys/comfyui.",
+        )
+
+
+def set_user_key_mcp(key: str, allowed: bool) -> bool:
+    """Grant/revoke MCP-bridge access (/v1/web/mcp/*) for a user key. Returns
+    False if not found. Persists; effective on the next request (no restart)."""
+    if AUTH_KEYS is None:
+        return False
+    with _key_lock:
+        found = False
+        new_list = []
+        for uk in AUTH_KEYS.user_keys:
+            if uk.key == key:
+                uk = uk.model_copy(update={"allow_mcp": allowed})
+                found = True
+            new_list.append(uk)
+        if not found:
+            return False
+        AUTH_KEYS.user_keys = new_list
+        _persist_keys()
+    return True
+
+
+def mcp_allowed_for_key(test_key: Optional[str]) -> bool:
+    """Whether a key may use the MCP bridge. Auth disabled -> everyone; the
+    legacy api_key/admin_key always may; user keys need allow_mcp."""
+    if DISABLE_AUTH or AUTH_KEYS is None:
+        return True
+    if test_key is None:
+        return False
+    if test_key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
+        return True
+    for uk in AUTH_KEYS.user_keys:
+        if uk.key == test_key:
+            return uk.allow_mcp and not uk.banned
+    return False
+
+
+async def check_mcp_permission():
+    """FastAPI dependency gating the MCP bridge per API key. Runs AFTER
+    check_api_key (which records the request's key in current_api_key)."""
+    if DISABLE_AUTH:
+        return
+    if not mcp_allowed_for_key(current_api_key.get()):
+        raise HTTPException(
+            403,
+            "This API key is not allowed to use MCP servers. "
+            "An admin can grant access via POST /v1/auth/keys/mcp.",
         )

@@ -480,6 +480,10 @@ function renderInfo(d) {
   if (a.prompt_cache_v2) fg.appendChild(featureCard("💾", "Persistent conversation memory",
     "Cached conversations survive restarts and reboots — lookup metadata on SSD, K/V on a fast HDD array (no RAM cache). Continuing a chat skips re-processing."));
   if (a.tool_format) fg.appendChild(featureCard("🛠️", "Tool calling", `Function/tool use with the ${a.tool_format} format.`));
+  fg.appendChild(featureCard("🤖", "Built-in chat — roleplay & assistant",
+    "Two modes at /chat: story roleplay with characters and lorebooks, plus an assistant for general questions, code and agentic tasks. Installable as an app on Android and iOS (PWA)."));
+  if (a.mcp) fg.appendChild(featureCard("🔌", "MCP servers",
+    "Connect your own MCP servers in the chat assistant — their tools become callable by the model (Open Terminal, file systems, APIs…). Per-key access: ask an admin."));
 
   // Friendly policies
   const pf = $("policy-friendly");

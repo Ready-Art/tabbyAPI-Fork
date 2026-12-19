@@ -28,6 +28,11 @@ from common.tabby_config import config
 
 router = APIRouter()
 
+# MCP bridge for the chat assistant (per-key gated; mcp.enable config).
+from endpoints.web.mcp import router as _mcp_router
+
+router.include_router(_mcp_router)
+
 _STATIC_DIR = pathlib.Path(__file__).parent / "static"
 
 _CSP = (
@@ -88,6 +93,19 @@ async def chat_page():
     # BeaverNet is an optional external chat endpoint the browser calls
     # directly (text only); allow just that origin, and only on /chat.
     return _page("chat.html", extra_connect_src="https://net.beaverai.org")
+
+
+@router.get("/sw.js", include_in_schema=False)
+async def service_worker():
+    """PWA service worker for /chat. Served at the root so its scope can
+    cover /chat (Service-Worker-Allowed lifts the /web/static/ path limit).
+    The worker never intercepts API requests — only the page/static shell."""
+    _web_enabled()
+    headers = dict(_SECURITY_HEADERS)
+    headers["Service-Worker-Allowed"] = "/"
+    return FileResponse(
+        _STATIC_DIR / "sw.js", media_type="application/javascript", headers=headers
+    )
 
 
 # ---------------------------------------------------------------- public info
@@ -287,6 +305,7 @@ async def admin_usage():
             "allow_vision": uk.allow_vision,
             "allow_tts": uk.allow_tts,
             "allow_comfyui": uk.allow_comfyui,
+            "allow_mcp": uk.allow_mcp,
             "ip": uk.ip,
             "limits": key_limits.limits_for_key(uk.key),
             "window_usage": key_limits.usage_snapshot(uk.key),

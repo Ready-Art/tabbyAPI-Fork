@@ -3,16 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Roleplay Chat</title>
-<script src="/web/static/theme.js?v=20261219a"></script>
-<link rel="stylesheet" href="/web/static/chat.css?v=20261219c">
+<title>ReadyArt Chat</title>
+<meta name="description" content="Roleplay and assistant chat for the ReadyArt ExLlamaV2 fork — local-first, agentic tools, MCP servers.">
+<meta name="theme-color" content="#14161a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ReadyArt Chat">
+<link rel="manifest" href="/web/static/manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="/web/static/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/web/static/icons/icon-180.png">
+<script src="/web/static/theme.js?v=20261219d"></script>
+<link rel="stylesheet" href="/web/static/chat.css?v=20261219d">
 </head>
 <body class="chat-body">
 
 <div id="app" class="hidden">
   <header id="topbar">
     <button id="btn-sidebar" class="icon-btn" title="Chats &amp; library" aria-label="Toggle sidebar">☰</button>
-    <span class="brand">Roleplay</span>
+    <div id="mode-switch" role="tablist" aria-label="Chat mode">
+      <button data-mode="roleplay" role="tab" class="active" title="Roleplay — characters, lorebooks, scenes">🎭 Roleplay</button>
+      <button data-mode="assistant" role="tab" title="Assistant — general questions, code, agentic tools">🤖 Assistant</button>
+    </div>
     <span id="chat-title" class="chat-title"></span>
     <span id="endpoint-badge" class="endpoint-badge" title="Active chat endpoint"></span>
     <div id="ctx-meter" title="Estimated context usage"><div id="ctx-bar"></div><span id="ctx-text"></span></div>
@@ -73,6 +85,7 @@
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261219c"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261219d"></script>
+<script src="/web/static/register-sw.js?v=20261219d" defer></script>
 </body>
 </html>

@@ -36,12 +36,14 @@ function makeEnv({ stored = null, blocked = false, readyState = "loading", preSe
   const docListeners = {}, winListeners = {};
   const selects = [];
   const events = [];
+  const themeMeta = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
   const document = {
     documentElement: { dataset: {} },
     readyState,
     addEventListener: (t, fn) => { (docListeners[t] ||= []).push(fn); },
     dispatchEvent: (ev) => { events.push(ev); (docListeners[ev.type] || []).forEach((fn) => fn(ev)); return true; },
     querySelectorAll: (sel) => (sel === "select[data-theme-select]" ? selects : []),
+    querySelector: (sel) => (sel === 'meta[name="theme-color"]' ? themeMeta : null),
   };
   const window = { addEventListener: (t, fn) => { (winListeners[t] ||= []).push(fn); } };
   const localStorage = {
@@ -52,11 +54,24 @@ function makeEnv({ stored = null, blocked = false, readyState = "loading", preSe
   for (let i = 0; i < preSelects; i++) addSelect();
   new Function("window", "document", "localStorage", "CustomEvent", SRC)(window, document, localStorage, CustomEventShim);
   return {
-    document, window, map, selects, events, addSelect,
+    document, window, map, selects, events, addSelect, themeMeta,
     domReady: () => (docListeners.DOMContentLoaded || []).forEach((fn) => fn()),
     storageEvent: (key) => (winListeners.storage || []).forEach((fn) => fn({ key })),
     theme: () => document.documentElement.dataset.theme,
   };
+}
+
+// ---------------------------------------------------------------- PWA theme-color
+
+{
+  const env = makeEnv();
+  eq(env.themeMeta.attrs.content, "#161922", "dark theme-color meta at load");
+  env.window.Theme.set("light");
+  eq(env.themeMeta.attrs.content, "#ffffff", "light theme-color meta");
+  env.window.Theme.set("winter");
+  eq(env.themeMeta.attrs.content, "#ffffff", "winter theme-color meta");
+  env.window.Theme.set("dark");
+  eq(env.themeMeta.attrs.content, "#161922", "back to dark theme-color meta");
 }
 
 // ---------------------------------------------------------------- default + pre-paint

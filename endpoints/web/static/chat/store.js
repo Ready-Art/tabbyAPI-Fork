@@ -361,7 +361,7 @@ export async function importBundle(ns, raw, { replace = false } = {}) {
   for (const p of raw.prefs || []) {
     if (!p || typeof p.name !== "string" || !p.name) continue;
     let value = p.value;
-    if (p.name === "activeChat" && value) value = remap(value);
+    if ((p.name === "activeChat" || p.name === "activeChatAssistant") && value) value = remap(value);
     await put("kv", { id: ns + ":" + p.name, ns, value });
     counts.prefs++;
   }
@@ -412,11 +412,53 @@ export function defaultChatSettings() {
   };
 }
 
+export function defaultAssistantSettings() {
+  return {
+    samplers: { temperature: 0.7, top_p: 0.95 },
+    maxTokens: 0, // 0 = server default; app.js sets 4096 when the key supports it
+    stop: [],
+    banRegex: [],
+    banPresets: [],
+    displayRules: [],
+    reasoningEffort: "medium",
+    reasoningBudget: 0,
+    logprobs: false,
+    topLogprobs: 3,
+    useTools: true,
+    toolRounds: 8,
+    compactThreshold: 0.85,
+    compactKeep: 8,
+  };
+}
+
+// Assistant-mode chat (general questions + agentic tool use). Lives in the
+// same "chats" store; mode separates the two sidebar lists. No characters /
+// books / personas / cast — just a system prompt, settings and messages.
+export function newAssistantChatRecord(ns, fields) {
+  const now = Date.now();
+  return {
+    id: uid(),
+    ns,
+    mode: "assistant",
+    title: fields.title || "New assistant chat",
+    createdAt: now,
+    updatedAt: now,
+    systemPrompt: fields.systemPrompt || "",
+    settings: { ...defaultAssistantSettings(), ...(fields.settings || {}) },
+    messages: [],
+    calib: 0,
+    lastCompactTs: 0,
+    lastCompactTokens: 0,
+    turnsSinceCompact: 0,
+  };
+}
+
 export function newChatRecord(ns, fields) {
   const now = Date.now();
   return {
     id: uid(),
     ns,
+    mode: "roleplay",
     title: fields.title || "New chat",
     createdAt: now,
     updatedAt: now,

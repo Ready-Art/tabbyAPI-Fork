@@ -10,6 +10,8 @@ import * as PB from "./persona.js";
 import * as CG from "./chargen.js";
 import * as PR from "./presets.js";
 import * as D from "./dice.js";
+import * as A from "./assistant.js";
+import { mdAssistant } from "./markdown.js";
 
 const $ = (id) => document.getElementById(id);
 const h = P.esc;
@@ -22,6 +24,9 @@ const S = {
   bnetOnly: false, // public BeaverNet-only mode: LLM chat only, no TabbyAPI login
   chats: [], characters: [], books: [], personas: [],
   chat: null,
+  mode: "roleplay", // "roleplay" | "assistant" (topbar switch; per-user pref)
+  mcpServers: [], // user-provided MCP servers (browser-only kv pref)
+  mcpTools: {}, // serverId -> {tools, ts, error} runtime cache (not persisted)
   sideTab: "chats",
   panelTab: "scene",
   streaming: false, abort: null,
@@ -50,7 +55,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261218g");
+console.info("[chat] build v=20261219d");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -130,7 +135,64 @@ const validColor = (c) => (typeof c === "string" && /^#[0-9a-fA-F]{3,8}$/.test(c
 
 function cast() {
   if (!S.chat) return [];
-  return S.chat.characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
+  return (S.chat.characterIds || []).map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
+}
+
+// ---------------------------------------------------------------- mode
+
+const isAssistant = () => S.mode === "assistant";
+const chatMode = (c) => c.mode || "roleplay";
+const modeChats = () => S.chats.filter((c) => chatMode(c) === S.mode);
+
+async function setMode(mode) {
+  if (mode !== "roleplay" && mode !== "assistant") return;
+  if (S.mode === mode) return;
+  S.mode = mode;
+  await store.setPref(S.ns, "chatMode", mode);
+  S.sideTab = "chats";
+  S.panelTab = mode === "assistant" ? "system" : "scene";
+  const list = modeChats();
+  const activeId = await store.getPref(S.ns, mode === "assistant" ? "activeChatAssistant" : "activeChat", null);
+  S.chat = list.find((c) => c.id === activeId) || list[0] || null;
+  renderAll();
+}
+
+function renderModeSwitch() {
+  document.querySelectorAll("#mode-switch button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.mode === S.mode)
+  );
+}
+
+// MCP servers are a per-user browser-only config (like BeaverNet). The
+// bridge itself needs a TabbyAPI login + allow_mcp grant.
+async function saveMcpServers() {
+  await store.setPref(S.ns, "mcpServers", S.mcpServers);
+}
+
+function mcpAvailable() {
+  return !!(S.feat && S.feat.mcp && S.feat.mcpGranted) && !S.bnetOnly;
+}
+
+// Tool definitions for the agent loop. Tools only run on the local fork
+// endpoint (BeaverNet is text-only here); missing tool lists are fetched
+// lazily, per-server failures degrade to "no tools from that server".
+async function assistantToolDefs(chat) {
+  if (chat.settings.useTools === false || bnetActive() || !mcpAvailable()) {
+    return { tools: [], map: {} };
+  }
+  const enabled = S.mcpServers.filter((s) => s.enabled !== false);
+  for (const srv of enabled) {
+    const cached = S.mcpTools[srv.id];
+    if (cached && Array.isArray(cached.tools) && !cached.error) continue;
+    try {
+      const res = await api.mcpTools(srv.url, srv.headers);
+      S.mcpTools[srv.id] = { tools: res.tools || [], ts: Date.now() };
+    } catch (e) {
+      S.mcpTools[srv.id] = { tools: [], ts: Date.now(), error: api.featureNotice(e) };
+      toast(`MCP "${srv.name}": ${api.featureNotice(e)}`, "warn", 6000);
+    }
+  }
+  return A.mcpToolDefs(S.mcpServers, S.mcpTools);
 }
 // 4096 only when the key/server can honor it; 0 = omit max_tokens and let
 // the server apply its own default (auto-filled lengths are clamped to the
@@ -254,7 +316,7 @@ async function enterBnetOnly(bnKey) {
   S.ns = (await store.sha256hex("bnet-only:" + (bnKey || "anonymous"))).slice(0, 32);
   store.setSessionBnet(bnKey, S.ns);
   S.limits = null;
-  S.feat = { embeddings: false, rerank: false, vision: false, tts: false, comfyui: false };
+  S.feat = { embeddings: false, rerank: false, vision: false, tts: false, comfyui: false, mcp: false, mcpGranted: false };
   S.voices = [];
   S.ttsDefaultVoice = "";
   $("login-overlay").classList.add("hidden");
@@ -281,8 +343,8 @@ function showLogin(remembered, error) {
     .join("");
   ov.innerHTML = `
     <div class="login-card">
-      <h1>Roleplay Chat</h1>
-      <p class="dim">Sign in with your API key. Chats, characters and lorebooks are stored
+      <h1 class="brand">ReadyArt Chat</h1>
+      <p class="dim">Sign in with your API key. Roleplay and assistant chats, characters and lorebooks are stored
       <strong>only in this browser</strong>, private to your key. Nothing is saved on the server.</p>
       ${error ? `<div class="msg bad">${h(error)}</div>` : ""}
       ${list ? `<div class="key-list">${list}</div>` : ""}
@@ -367,8 +429,14 @@ async function loadData() {
   S.samplerPresets = (await store.getPref(S.ns, "samplerPresets", {})) || {};
   S.bnet = { enabled: false, key: "", model: "beaverlite", custom: "", ...((await store.getPref(S.ns, "bnet", {})) || {}) };
   S.autoAvatar = (await store.getPref(S.ns, "autoAvatar", true)) !== false;
-  const activeId = await store.getPref(S.ns, "activeChat", null);
-  S.chat = S.chats.find((c) => c.id === activeId) || S.chats[0] || null;
+  S.mcpServers = (await store.getPref(S.ns, "mcpServers", [])) || [];
+  S.mcpTools = {};
+  const savedMode = await store.getPref(S.ns, "chatMode", "roleplay");
+  S.mode = savedMode === "assistant" ? "assistant" : "roleplay";
+  S.panelTab = S.mode === "assistant" ? "system" : "scene";
+  const activeId = await store.getPref(S.ns, S.mode === "assistant" ? "activeChatAssistant" : "activeChat", null);
+  const list = modeChats();
+  S.chat = list.find((c) => c.id === activeId) || list[0] || null;
 }
 
 async function probeFeatures() {
@@ -398,6 +466,19 @@ async function probeFeatures() {
       if (e.status === 401 || e.status === 403) S.feat.comfyui = false;
     }
   }
+  // MCP bridge: server flag from public info, per-key grant via a probe.
+  S.feat.mcp = !!(S.info && S.info.api && S.info.api.mcp);
+  S.feat.mcpGranted = false;
+  if (S.feat.mcp) {
+    try {
+      await api.mcpStatus();
+      S.feat.mcpGranted = true;
+    } catch (e) {
+      if (e.status === 404) S.feat.mcp = false;
+      else if (e.status === 401 || e.status === 403) S.feat.mcpGranted = false;
+      else S.feat.mcpGranted = true; // transient — surface real errors at use
+    }
+  }
 }
 
 function logout() {
@@ -411,27 +492,36 @@ function logout() {
 // ---------------------------------------------------------------- sidebar
 
 function renderSidebar() {
-  document.querySelectorAll("#side-tabs button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.tab === S.sideTab)
-  );
+  const asst = isAssistant();
+  document.querySelectorAll("#side-tabs button").forEach((b) => {
+    b.hidden = asst && b.dataset.tab !== "chats";
+    b.classList.toggle("active", b.dataset.tab === S.sideTab);
+  });
   const list = $("side-list");
   const newBtn = $("side-new");
-  $("side-gen").hidden = S.sideTab !== "characters" && S.sideTab !== "books";
+  $("side-gen").hidden = asst || (S.sideTab !== "characters" && S.sideTab !== "books");
   $("side-gen").textContent = S.sideTab === "books" ? "✨ Generate lorebook" : "✨ Generate character";
+  $("btn-import-card").hidden = asst;
+  $("btn-import-book").hidden = asst;
   if (S.sideTab === "chats") {
-    newBtn.textContent = "+ New chat";
-    list.innerHTML = S.chats.length
-      ? S.chats
+    const chats = modeChats();
+    newBtn.textContent = asst ? "+ New assistant chat" : "+ New chat";
+    list.innerHTML = chats.length
+      ? chats
           .map(
             (c) =>
               `<div class="side-item${S.chat && c.id === S.chat.id ? " active" : ""}" data-id="${c.id}">
-                <div class="si-main"><div class="si-title">${h(c.title)}</div>
-                <div class="si-sub">${c.characterIds.length} character${c.characterIds.length === 1 ? "" : "s"} · ${fmtTime(c.updatedAt)}</div></div>
+                <div class="si-main"><div class="si-title">${asst ? "🤖 " : ""}${h(c.title)}</div>
+                <div class="si-sub">${asst
+                  ? `${(c.messages || []).filter((m) => m.role === "user" && m.kind !== "summary").length} messages · ${fmtTime(c.updatedAt)}`
+                  : `${(c.characterIds || []).length} character${(c.characterIds || []).length === 1 ? "" : "s"} · ${fmtTime(c.updatedAt)}`}</div></div>
                 <button class="icon-btn si-del" data-id="${c.id}" title="Delete chat">🗑</button>
               </div>`
           )
           .join("")
-      : `<div class="empty">No chats yet. Create one to start roleplaying.</div>`;
+      : asst
+        ? `<div class="empty">No assistant chats yet. Create one for general questions and agentic tasks (code, tools, MCP servers).</div>`
+        : `<div class="empty">No chats yet. Create one to start roleplaying.</div>`;
     list.querySelectorAll(".side-item").forEach((el) =>
       el.addEventListener("click", (e) => {
         if (e.target.closest(".si-del")) return;
@@ -446,7 +536,7 @@ function renderSidebar() {
         if (!(await confirmDlg("Delete chat", `<p>Delete <strong>${h(c.title)}</strong> and its messages? This cannot be undone.</p>`, "Delete"))) return;
         await store.del("chats", c.id);
         S.chats = S.chats.filter((x) => x.id !== c.id);
-        if (S.chat && S.chat.id === c.id) S.chat = S.chats[0] || null;
+        if (S.chat && S.chat.id === c.id) S.chat = modeChats()[0] || null;
         renderAll();
       })
     );
@@ -558,11 +648,12 @@ function avatarHtml(entity, size) {
 
 async function openChat(id) {
   S.chat = S.chats.find((c) => c.id === id) || null;
-  await store.setPref(S.ns, "activeChat", id);
+  await store.setPref(S.ns, isAssistant() ? "activeChatAssistant" : "activeChat", id);
   renderAll();
 }
 
 function renderAll() {
+  renderModeSwitch();
   renderSidebar();
   renderChatHeader();
   renderMessages();
@@ -570,7 +661,18 @@ function renderAll() {
   renderComposerOpts();
   renderPendingRoll();
   renderDiceAutoBadge();
-  if (S.diceTrayOpen) {
+  const asst = isAssistant();
+  $("btn-dice").hidden = asst;
+  $("btn-gallery").hidden = asst;
+  $("reply-as").hidden = asst;
+  $("input").placeholder = asst
+    ? "Ask anything — questions, code, agentic tasks…"
+    : "Write your action or dialogue…";
+  if (asst) {
+    S.diceTrayOpen = false;
+    $("dice-tray").hidden = true;
+    $("pending-roll").hidden = true;
+  } else if (S.diceTrayOpen) {
     if (S.chat) renderDiceTray();
     else { S.diceTrayOpen = false; $("dice-tray").hidden = true; }
   }
@@ -608,7 +710,82 @@ function renderComposerOpts() {
   $("think-label").textContent = effort === "auto" ? "Thinking: auto" : "Thinking: " + effort;
 }
 
+// ---------------------------------------------------------------- assistant rendering
+
+function toolCallArgs(chat, toolCallId) {
+  for (const m of chat.messages) {
+    if (m.role === "assistant" && m.toolCalls) {
+      const tc = m.toolCalls.find((t) => t.id === toolCallId);
+      if (tc) return tc.arguments || {};
+    }
+  }
+  return {};
+}
+
+function toolCardHtml(m) {
+  const status = m.status || (m.isError ? "error" : "ok");
+  const badge = status === "running" ? '<span class="tool-status running">running…</span>'
+    : status === "error" ? '<span class="tool-status error">✗ failed</span>'
+    : '<span class="tool-status ok">✓ done</span>';
+  const args = JSON.stringify(toolCallArgs(S.chat, m.toolCallId), null, 2);
+  const result = m.content || (status === "running" ? "…" : "(empty result)");
+  return `<div class="msg tool" data-id="${m.id}">
+    <div class="tool-card st-${status}">
+      <div class="tool-head">🔧 <span class="tool-name">${h(m.name || "tool")}</span> ${badge}
+        <span class="spacer"></span>
+        <button class="icon-btn act-del" data-id="${m.id}" title="Delete result">🗑</button></div>
+      <details class="tool-args"><summary>Arguments</summary><pre>${h(args)}</pre></details>
+      <details class="tool-result" ${status !== "ok" ? "open" : ""}><summary>Result${m.isError ? " (error)" : ""}</summary><pre>${h(result)}</pre></details>
+    </div>
+  </div>`;
+}
+
+function assistantMsgHtml(m, isLastAssistant) {
+  if (m.role === "tool") return toolCardHtml(m);
+  if (m.kind === "summary") {
+    return `<div class="summary-msg"><details><summary>📜 Conversation summary (compacted)</summary><div class="md">${mdAssistant(m.content)}</div></details></div>`;
+  }
+  const isUser = m.role === "user";
+  const name = isUser ? "You" : "Assistant";
+  const rules = S.chat ? S.chat.settings.displayRules : [];
+  let bodyHtml = `<div class="md md-assistant">${mdAssistant(P.applyDisplayRules(m.content || "", rules))}</div>`;
+  if (isUser && m.images && m.images.length) {
+    bodyHtml += `<div class="msg-images">${m.images.map((u) => `<img src="${h(u)}" alt="attachment">`).join("")}</div>`;
+  }
+  if (!isUser && m.toolCalls && m.toolCalls.length) {
+    bodyHtml += `<div class="tool-chips">${m.toolCalls.map((tc) => {
+      const res = S.chat.messages.find((x) => x.role === "tool" && x.toolCallId === tc.id);
+      const st = res ? (res.status || (res.isError ? "error" : "ok")) : "running";
+      return `<span class="tool-chip st-${st}" title="${h(tc.name)}">🔧 ${h(tc.name)} ${st === "ok" ? "✓" : st === "error" ? "✗" : "…"}</span>`;
+    }).join("")}</div>`;
+  }
+  const thinking = m.reasoning
+    ? `<details class="thought"><summary>💭 Thinking</summary><div class="md">${mdAssistant(m.reasoning)}</div></details>`
+    : "";
+  const usage = m.usage
+    ? `<span class="dim small">${m.usage.completion_tokens || 0} tok${m.usage.completion_tokens_per_sec ? " · " + Number(m.usage.completion_tokens_per_sec).toFixed(1) + " t/s" : ""}${m.bnetModel ? " · via " + h(m.bnetModel) : ""}</span>`
+    : m.bnetModel ? `<span class="dim small">via ${h(m.bnetModel)}</span>` : "";
+  const actions = isUser
+    ? `<div class="msg-actions">
+        <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
+        <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
+      </div>`
+    : `<div class="msg-actions">
+        ${S.feat && S.feat.tts ? `<button class="icon-btn act-tts" data-id="${m.id}" title="Read aloud">🔊</button>` : ""}
+        ${m.logprobs && m.logprobs.length ? `<button class="icon-btn act-lp" data-id="${m.id}" title="Token logprobs">📊</button>` : ""}
+        <button class="icon-btn act-copy" data-id="${m.id}" title="Copy">⧉</button>
+        <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
+        <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
+        ${isLastAssistant && !S.streaming ? `<button class="icon-btn act-regen" data-id="${m.id}" title="Regenerate">↻</button>` : ""}
+      </div>`;
+  return `<div class="msg ${m.role}" data-id="${m.id}">
+    <div class="msg-head"><span class="msg-name">${h(name)}</span>${usage}</div>
+    ${thinking}<div class="msg-body">${bodyHtml || '<span class="dim">…</span>'}</div>${actions}
+  </div>`;
+}
+
 function msgHtml(m, isLastAssistant) {
+  if (isAssistant()) return assistantMsgHtml(m, isLastAssistant);
   if (m.kind === "lore") {
     return `<div class="lore-chip" title="${h(m.content)}">📖 ${h(m.title || m.name || "lore")} <span class="dim small">injected</span></div>`;
   }
@@ -701,7 +878,9 @@ function renderAssistantHtml(content) {
 function renderMessages() {
   const box = $("messages");
   if (!S.chat) {
-    box.innerHTML = `<div class="empty big">Create a chat from the sidebar to begin.<br><span class="dim small">Characters, lorebooks and personas are managed there too.</span></div>`;
+    box.innerHTML = isAssistant()
+      ? `<div class="empty big">Create an assistant chat from the sidebar to begin.<br><span class="dim small">General questions, code, and agentic tasks with MCP tools (⚙ → Tools).</span></div>`
+      : `<div class="empty big">Create a chat from the sidebar to begin.<br><span class="dim small">Characters, lorebooks and personas are managed there too.</span></div>`;
     return;
   }
   const msgs = S.chat.messages;
@@ -755,6 +934,25 @@ function updateStreamingNode(m) {
   const box = $("messages");
   const node = box.querySelector(`.msg[data-id="${m.id}"] .msg-body`);
   if (!node) { renderMessages(); return; }
+  if (isAssistant()) {
+    const rules = S.chat ? S.chat.settings.displayRules : [];
+    node.innerHTML = m.content
+      ? `<div class="md md-assistant">${mdAssistant(P.applyDisplayRules(m.content, rules))}</div>`
+      : `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
+    if (m.reasoning) {
+      let thought = box.querySelector(`.msg[data-id="${m.id}"] .thought`);
+      if (!thought) {
+        thought = document.createElement("details");
+        thought.className = "thought";
+        thought.open = true;
+        thought.innerHTML = "<summary>💭 Thinking</summary><div class='md'></div>";
+        node.parentNode.insertBefore(thought, node);
+      }
+      thought.querySelector(".md").innerHTML = mdAssistant(m.reasoning);
+    }
+    box.scrollTop = box.scrollHeight;
+    return;
+  }
   node.innerHTML = assistantBodyHtml(m) || `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
   if (m.reasoning) {
     let thought = box.querySelector(`.msg[data-id="${m.id}"] .thought`);
@@ -794,6 +992,12 @@ async function applyBackground() {
 
 function ctxStats() {
   if (!S.chat) return { used: 0, budget: 1 };
+  if (isAssistant()) {
+    return {
+      used: A.assistantTokenEstimate(S.chat),
+      budget: P.contextBudget(S.info, S.chat, activeContextLen()),
+    };
+  }
   let used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks());
   const slot = C.assistantReplyCount(S.chat) + 1;
   if (castActive(S.chat) && S.chat.cast) {
@@ -902,6 +1106,7 @@ async function runLore(chat, chars, pers, pendingText) {
 async function send() {
   if (S.streaming) return;
   if (!S.chat) { toast("Create a chat first.", "warn"); return; }
+  if (isAssistant()) return sendAssistant();
   const text = $("input").value.trim();
   let pending = S.pendingRoll && S.pendingRoll.chatId === S.chat.id ? S.pendingRoll : null;
   if (!text && !S.attachments.length && !pending) return;
@@ -951,6 +1156,216 @@ async function send() {
   await saveChat();
   renderMessages();
   await generate();
+}
+
+// ---------------------------------------------------------------- assistant generation
+
+async function sendAssistant() {
+  const chat = S.chat;
+  const text = $("input").value.trim();
+  if (!text && !S.attachments.length) return;
+  if (S.attachments.length && !S.feat.vision) {
+    toast("No vision model is loaded on this server — remove the attachments.", "bad");
+    return;
+  }
+  const { used, budget } = ctxStats();
+  if (used + P.estimateTokens(text, chat.calib) > budget * 0.98) {
+    toast("Context is full — compact the chat first (System tab).", "bad");
+    return;
+  }
+  chat.messages.push({
+    id: store.uid(), role: "user", kind: "normal",
+    content: text, images: S.attachments.splice(0), ts: Date.now(),
+  });
+  chat.turnsSinceCompact = (chat.turnsSinceCompact || 0) + 1;
+  $("input").value = "";
+  autoGrow();
+  renderAttachments();
+  await saveChat();
+  renderMessages();
+  await generateAssistant();
+}
+
+function buildAssistantRequest(chat, tools) {
+  const s = chat.settings;
+  const body = { messages: A.buildAssistantMessages(chat) };
+  if (s.maxTokens > 0) body.max_tokens = s.maxTokens;
+  for (const [k, v] of Object.entries(s.samplers || {})) {
+    if (v !== null && v !== undefined && v !== "") body[k] = v;
+  }
+  if (s.stop && s.stop.length) body.stop = [...s.stop];
+  const bans = PR.mergedBanRegex(s);
+  if (bans.length) body.ban_regex = bans;
+  if (s.reasoningEffort && s.reasoningEffort !== "auto") body.reasoning_effort = s.reasoningEffort;
+  if (s.reasoningBudget > 0) body.reasoning_budget_tokens = s.reasoningBudget;
+  if (s.logprobs) {
+    body.logprobs = Math.max(1, s.topLogprobs || 3);
+    body.top_logprobs = Math.max(1, s.topLogprobs || 3);
+  }
+  if (tools && tools.length) {
+    body.tools = tools;
+    body.tool_choice = "auto";
+  }
+  return body;
+}
+
+function parseToolArgs(raw) {
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+// Agentic loop: stream a reply; when the model emits tool calls, execute
+// them through the MCP bridge, append role:"tool" results and continue.
+// History stays append-only (cache-safe): assistant tool_calls + tool
+// results are permanent records replayed verbatim on the next turn.
+async function generateAssistant() {
+  const chat = S.chat;
+  S.streaming = true;
+  S.abort = new AbortController();
+  updateSendButton();
+  const maxRounds = Math.min(A.MAX_TOOL_ROUNDS, Math.max(0, Math.round(chat.settings.toolRounds ?? A.DEFAULT_TOOL_ROUNDS)));
+  let errored = false;
+  let asst = null;
+
+  try {
+    for (let round = 0; ; round++) {
+      const { tools, map } = await assistantToolDefs(chat);
+      const body = buildAssistantRequest(chat, tools);
+      // Build the request BEFORE pushing the streaming placeholder (the
+      // empty assistant turn must not appear in its own prompt).
+      asst = {
+        id: store.uid(), role: "assistant", kind: "normal",
+        content: "", reasoning: "", logprobs: [], ts: Date.now(),
+      };
+      chat.messages.push(asst);
+      renderMessages();
+      let lastPaint = 0;
+      const paint = () => {
+        const now = performance.now();
+        if (now - lastPaint > 90) { lastPaint = now; updateStreamingNode(asst); }
+      };
+      const cb = {
+        onContent: (t) => { asst.queue = null; asst.content += t; paint(); },
+        onReasoning: (t) => { asst.queue = null; asst.reasoning += t; paint(); },
+        onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
+        onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
+        onQueue: (info) => {
+          if (asst.content || asst.reasoning) return;
+          asst.queue = info.type === "queue" ? `Waiting in BeaverNet queue — position ${info.position}…`
+            : info.type === "processing" ? "BeaverNet is processing the prompt…" : null;
+          paint();
+        },
+      };
+      const hasImages = body.messages.some((m) => Array.isArray(m.content));
+      const viaBnet = bnetActive() && !hasImages;
+      if (bnetActive() && hasImages) toast("Images in context — this reply uses the local server (BeaverNet is text-only).");
+      let res;
+      if (viaBnet) {
+        res = await api.bnetChatStream(api.bnetBody(body, bnetModel()), S.bnet.key, cb, S.abort.signal, S.bnetPrefer);
+        if (res && res.model) {
+          asst.bnetModel = res.model;
+          const asked = bnetModel();
+          if (asked === "beaverlite" || asked.startsWith("@")) S.bnetPrefer = res.model;
+        }
+      } else {
+        res = await api.chatStream(body, cb, S.abort.signal);
+      }
+      if (asst.usage && asst.usage.prompt_tokens) {
+        let charsTotal = 0;
+        for (const m of body.messages) {
+          if (typeof m.content === "string") charsTotal += m.content.length;
+          else if (Array.isArray(m.content)) {
+            for (const part of m.content) if (part.type === "text") charsTotal += (part.text || "").length;
+          }
+        }
+        if (charsTotal > 0) chat.calib = asst.usage.prompt_tokens / charsTotal;
+      }
+
+      const calls = (res && res.toolCalls) || [];
+      if (!calls.length) {
+        if (!asst.content && !asst.reasoning) asst.content = "(empty reply)";
+        break;
+      }
+      asst.toolCalls = calls.map((tc) => ({
+        id: tc.id || "call_" + store.uid(),
+        name: tc.name,
+        arguments: parseToolArgs(tc.arguments),
+      }));
+      await saveChat();
+      renderMessages();
+      if (round >= maxRounds) {
+        for (const tc of asst.toolCalls) {
+          chat.messages.push({
+            id: store.uid(), role: "tool", kind: "tool_result", toolCallId: tc.id,
+            name: tc.name, content: "(not executed — tool round limit reached)",
+            isError: true, status: "error", ts: Date.now(),
+          });
+        }
+        toast(`Tool round limit (${maxRounds}) reached — raise it in ⚙ → Tools.`, "warn", 6000);
+        break;
+      }
+      for (const tc of asst.toolCalls) {
+        const rec = {
+          id: store.uid(), role: "tool", kind: "tool_result", toolCallId: tc.id,
+          name: tc.name, content: "", isError: false, status: "running", ts: Date.now(),
+        };
+        chat.messages.push(rec);
+        renderMessages();
+        const target = map[tc.name];
+        const srv = target && S.mcpServers.find((s) => s.id === target.serverId);
+        if (!srv) {
+          rec.content = "Unknown tool: " + tc.name + " (server removed or tools stale — refresh in ⚙ → Tools).";
+          rec.isError = true;
+          rec.status = "error";
+        } else {
+          try {
+            const result = await api.mcpCall(srv.url, srv.headers, target.tool, tc.arguments, S.abort.signal);
+            rec.content = A.toolResultText(result.content);
+            rec.isError = !!result.isError;
+            rec.status = rec.isError ? "error" : "ok";
+          } catch (e) {
+            if (e.name === "AbortError") {
+              rec.content = "(cancelled)";
+              rec.isError = true;
+              rec.status = "error";
+              await saveChat();
+              throw e;
+            }
+            rec.content = "Tool call failed: " + api.featureNotice(e);
+            rec.isError = true;
+            rec.status = "error";
+          }
+        }
+        await saveChat();
+        renderMessages();
+      }
+      // Next round: the model sees the tool results and continues.
+    }
+  } catch (e) {
+    errored = true;
+    if (e.name === "AbortError") {
+      toast("Generation stopped.");
+    } else {
+      if (asst && !asst.content && !asst.reasoning && !asst.toolCalls) {
+        const i = chat.messages.indexOf(asst);
+        if (i >= 0) chat.messages.splice(i, 1);
+      }
+      toast((bnetActive() ? "BeaverNet: " : "") + api.featureNotice(e), "bad", 7000);
+    }
+  }
+
+  S.streaming = false;
+  S.abort = null;
+  updateSendButton();
+  await saveChat();
+  renderMessages();
+  renderPanel();
+  updateCtxMeter();
 }
 
 // ---------------------------------------------------------------- dice tool
@@ -1219,6 +1634,15 @@ function updateSendButton() {
 async function regenerate() {
   if (S.streaming || !S.chat) return;
   const msgs = S.chat.messages;
+  if (isAssistant()) {
+    // Rewind the whole last agent turn (assistant replies + tool results).
+    while (msgs.length && (msgs[msgs.length - 1].role === "assistant" || msgs[msgs.length - 1].role === "tool")) msgs.pop();
+    if (!msgs.length) { toast("Nothing to regenerate.", "warn"); return; }
+    await saveChat();
+    renderMessages();
+    await generateAssistant();
+    return;
+  }
   while (msgs.length && msgs[msgs.length - 1].role === "assistant") msgs.pop();
   if (!msgs.length) { toast("Nothing to regenerate.", "warn"); return; }
   await saveChat();
@@ -1486,7 +1910,9 @@ async function compactChat() {
     toast("Compaction cooldown — wait a few minutes (anti-abuse).", "warn");
     return;
   }
-  const newTokens = P.chatTokenEstimate(chat, cast(), persona(), chatBooks()) - (chat.lastCompactTokens || 0);
+  const asst = isAssistant();
+  const estimate = asst ? A.assistantTokenEstimate(chat) : P.chatTokenEstimate(chat, cast(), persona(), chatBooks());
+  const newTokens = estimate - (chat.lastCompactTokens || 0);
   if (chat.lastCompactTs && newTokens < 2000) {
     toast("Not enough new content since the last compaction (2000-token minimum).", "warn");
     return;
@@ -1496,17 +1922,25 @@ async function compactChat() {
   const compactTokens = toCompact.reduce((s, m) => s + P.estimateTokens(m.content, chat.calib), 0);
   const ok = await confirmDlg(
     "Compact chat",
-    `<p>Summarize the first <strong>${toCompact.length}</strong> messages (~${compactTokens.toLocaleString()} tokens) into a story summary, keeping the last <strong>${keep}</strong> messages verbatim.</p>
-     <p class="dim small">The next generation re-prefills the new prompt once (unavoidable when history is rewritten). Lore entries may re-activate afterwards.</p>`,
+    `<p>Summarize the first <strong>${toCompact.length}</strong> messages (~${compactTokens.toLocaleString()} tokens) into a ${asst ? "conversation" : "story"} summary, keeping the last <strong>${keep}</strong> messages verbatim.</p>
+     <p class="dim small">The next generation re-prefills the new prompt once (unavoidable when history is rewritten).${asst ? "" : " Lore entries may re-activate afterwards."}</p>`,
     "Compact"
   );
   if (!ok) return;
   const chars = cast(), pers = persona(), books = chatBooks();
-  const msgs = [
-    { role: "system", content: P.buildSystem(chat, chars, pers, books) },
-    ...toCompact.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content || "" })),
-    { role: "user", content: "Summarize the story so far into a dense continuity summary: key events, revelations, relationships, emotional states, locations, unresolved threads and important items. Third person, plain prose, no preamble. Keep every fact that matters for continuing the story." },
-  ];
+  const msgs = asst
+    ? [
+        { role: "system", content: A.assistantSystem(chat) },
+        ...toCompact
+          .filter((m) => m.role !== "tool")
+          .map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content || "" })),
+        { role: "user", content: "Summarize the conversation so far into a dense working summary: the user's goals, key facts and decisions, code snippets or file paths that matter, tool results worth remembering, and the current task state. Plain prose, no preamble. Keep every fact that matters for continuing the work." },
+      ]
+    : [
+        { role: "system", content: P.buildSystem(chat, chars, pers, books) },
+        ...toCompact.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content || "" })),
+        { role: "user", content: "Summarize the story so far into a dense continuity summary: key events, revelations, relationships, emotional states, locations, unresolved threads and important items. Third person, plain prose, no preamble. Keep every fact that matters for continuing the story." },
+      ];
   toast("Compacting…");
   try {
     const summaryReq = { messages: msgs, max_tokens: 800, temperature: 0.3 };
@@ -1517,12 +1951,12 @@ async function compactChat() {
     if (!summary || !summary.trim()) throw new Error("Empty summary returned.");
     const kept = chat.messages.slice(cut);
     chat.messages = [
-      { id: store.uid(), role: "user", kind: "summary", content: "[Story summary so far]\n" + summary.trim(), ts: Date.now() },
+      { id: store.uid(), role: "user", kind: "summary", content: (asst ? "[Conversation summary so far]\n" : "[Story summary so far]\n") + summary.trim(), ts: Date.now() },
       ...kept,
     ];
     chat.activated = [];
     chat.lastCompactTs = Date.now();
-    chat.lastCompactTokens = P.chatTokenEstimate(chat, chars, pers, books);
+    chat.lastCompactTokens = asst ? A.assistantTokenEstimate(chat) : P.chatTokenEstimate(chat, chars, pers, books);
     chat.turnsSinceCompact = 0;
     await saveChat();
     renderMessages();
@@ -1551,7 +1985,9 @@ async function speakMessage(m) {
   if (S.speakingMsg === m.id) { M.ttsStop(); S.speakingMsg = null; return; }
   M.ttsStop();
   S.speakingMsg = m.id;
-  const segments = P.parseSegments(m.content || "", cast().map((c) => c.name));
+  const segments = isAssistant()
+    ? [{ name: null, text: m.content || "" }]
+    : P.parseSegments(m.content || "", cast().map((c) => c.name));
   const speed = (S.chat && S.chat.settings.ttsSpeed) || 1;
   try {
     for (const seg of segments) {
@@ -1867,9 +2303,16 @@ const PANEL_TABS = [
   ["lore", "Lore"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
+const ASSISTANT_PANEL_TABS = [
+  ["system", "System"], ["tools", "Tools"], ["samplers", "Samplers"],
+  ["provider", "Provider"], ["advanced", "Advanced"],
+];
+
 function renderPanel() {
+  const tabs = isAssistant() ? ASSISTANT_PANEL_TABS : PANEL_TABS;
+  if (!tabs.some(([id]) => id === S.panelTab)) S.panelTab = tabs[0][0];
   const nav = $("panel-tabs");
-  nav.innerHTML = PANEL_TABS.map(([id, label]) =>
+  nav.innerHTML = tabs.map(([id, label]) =>
     `<button data-tab="${id}" class="${S.panelTab === id ? "active" : ""}">${label}</button>`
   ).join("");
   nav.querySelectorAll("button").forEach((b) =>
@@ -1880,9 +2323,154 @@ function renderPanel() {
     body.innerHTML = `<div class="empty">Open or create a chat to configure it.</div>`;
     return;
   }
-  const renderers = { scene: panelScene, cast: panelCast, samplers: panelSamplers, rules: panelRules, lore: panelLore, images: panelImages, voice: panelVoice, provider: panelProvider, advanced: panelAdvanced };
+  const renderers = {
+    scene: panelScene, cast: panelCast, samplers: panelSamplers, rules: panelRules,
+    lore: panelLore, images: panelImages, voice: panelVoice, provider: panelProvider,
+    advanced: panelAdvanced, system: panelSystem, tools: panelTools,
+  };
   body.innerHTML = renderers[S.panelTab]();
   bindPanel(body);
+}
+
+function panelSystem() {
+  return `
+    <h4>System prompt</h4>
+    <textarea data-set="systemPrompt" rows="12" placeholder="${h(A.DEFAULT_ASSISTANT_SYSTEM)}">${h(S.chat.systemPrompt || "")}</textarea>
+    <button class="secondary small" id="sys-reset">Reset to built-in prompt</button>
+    <p class="dim small">Empty = the built-in assistant prompt (markdown answers, tool use when available). Editing the system prompt re-prefills the conversation once.</p>
+    <h4>Compaction</h4>
+    <div class="grid2">
+      <div><label>Trigger at % of context</label><input type="number" data-set="compactThreshold" data-num="1" min="50" max="95" value="${Math.round((S.chat.settings.compactThreshold || 0.85) * 100)}"></div>
+      <div><label>Keep last N messages</label><input type="number" data-set="compactKeep" data-num="1" min="2" max="50" value="${S.chat.settings.compactKeep || 8}"></div>
+    </div>
+    <button class="primary small" id="compact-now">Compact now</button>
+    <p class="dim small">Guards: ≥10 messages, ≥2000 new tokens since last compaction, 10-min cooldown, confirmation required.</p>`;
+}
+
+function mcpServerRow(srv) {
+  const entry = S.mcpTools[srv.id];
+  const count = entry && Array.isArray(entry.tools) ? entry.tools.length : null;
+  const status = entry && entry.error
+    ? `<span class="mcp-status bad" title="${h(entry.error)}">✗ ${h(entry.error.slice(0, 60))}</span>`
+    : count !== null
+      ? `<span class="mcp-status ok">✓ ${count} tool${count === 1 ? "" : "s"}</span>`
+      : `<span class="mcp-status dim">not tested</span>`;
+  const toolList = entry && entry.tools && entry.tools.length
+    ? `<details class="mcp-tools"><summary>Tools (${entry.tools.length})</summary><ul>${
+        entry.tools.map((t) => `<li><span class="mono small">${h(t.name)}</span>${t.description ? ` <span class="dim small">— ${h(String(t.description).slice(0, 120))}</span>` : ""}</li>`).join("")
+      }</ul></details>`
+    : "";
+  return `<div class="mcp-row" data-id="${srv.id}">
+    <div class="mcp-main">
+      <div class="mcp-name">${h(srv.name)} ${status}</div>
+      <div class="mcp-url mono small dim" title="${h(srv.url)}">${h(srv.url)}</div>
+      ${toolList}
+    </div>
+    <div class="mcp-btns">
+      <label class="check" title="Use this server's tools in assistant chats"><input type="checkbox" data-mcp-enable="${srv.id}" ${srv.enabled !== false ? "checked" : ""}></label>
+      <button class="icon-btn mcp-test" data-id="${srv.id}" title="Test connection / refresh tools">🔌</button>
+      <button class="icon-btn mcp-edit" data-id="${srv.id}" title="Edit">✎</button>
+      <button class="icon-btn mcp-del" data-id="${srv.id}" title="Remove">🗑</button>
+    </div>
+  </div>`;
+}
+
+function panelTools() {
+  const s = S.chat.settings;
+  const rows = S.mcpServers.map(mcpServerRow).join("");
+  const gateNote = !mcpAvailable()
+    ? (S.bnetOnly
+        ? `<p class="cast-warning">MCP tools need a TabbyAPI login (BeaverNet-only mode is text chat).</p>`
+        : S.feat && !S.feat.mcp
+          ? `<p class="cast-warning">The MCP bridge is disabled on this server (mcp.enable).</p>`
+          : `<p class="cast-warning">Your key lacks MCP access — an admin can grant it on the console's Keys tab (MCP column).</p>`)
+    : "";
+  const bnetNote = bnetActive() && mcpAvailable()
+    ? `<p class="dim small">BeaverNet is the active chat endpoint — tools run only on the local server. Switch the Provider tab to Local to use them.</p>`
+    : "";
+  return `
+    <h4>MCP servers</h4>
+    <p class="dim small">Connect your own MCP servers (Streamable HTTP or legacy SSE). Their tools become available to the assistant, which calls them automatically while answering. Server configs live only in this browser; calls are proxied by this server (your MCP credentials pass through it).</p>
+    ${gateNote}${bnetNote}
+    ${rows || '<div class="empty">No MCP servers yet.</div>'}
+    <button class="secondary small" id="mcp-add">+ Add MCP server</button>
+    <h4>Agent</h4>
+    <label class="check"><input type="checkbox" data-set="useTools" ${s.useTools !== false ? "checked" : ""}> Use MCP tools in this chat</label>
+    <div class="grid2">
+      <div><label>Max tool rounds per reply</label><input type="number" data-set="toolRounds" data-num="1" min="0" max="${A.MAX_TOOL_ROUNDS}" value="${s.toolRounds ?? A.DEFAULT_TOOL_ROUNDS}"></div>
+    </div>
+    <p class="dim small">Each round = one model reply + its tool calls. 0 = tools listed but the loop stops after the first call batch. The Stop button cancels generation and pending calls.</p>`;
+}
+
+function mcpServerDialog(existing) {
+  const srv = existing || { name: "", url: "", headers: {} };
+  const { root, close } = modal(
+    `<h3>${existing ? "Edit" : "Add"} MCP server</h3>
+     <label>Name</label><input id="mcp-name" maxlength="60" value="${h(srv.name)}" placeholder="e.g. Open Terminal">
+     <label>URL (Streamable HTTP or SSE endpoint)</label><input id="mcp-url" maxlength="2048" value="${h(srv.url)}" placeholder="http://127.0.0.1:8001/mcp">
+     <label>Headers (one per line, "Name: value")</label>
+     <textarea id="mcp-headers" rows="3" placeholder="Authorization: Bearer …">${h(A.headersToText(srv.headers))}</textarea>
+     <div class="msg" id="mcp-test-status"></div>
+     <div class="modal-actions">
+       <button class="secondary" id="mcp-test-btn">Test connection</button>
+       <span class="spacer"></span>
+       <button class="secondary" data-close>Cancel</button>
+       <button class="primary" id="mcp-save">${existing ? "Save" : "Add"}</button>
+     </div>`,
+    { wide: true }
+  );
+  const readForm = () => ({
+    name: root.querySelector("#mcp-name").value.trim() || "MCP server",
+    url: root.querySelector("#mcp-url").value.trim(),
+    headers: A.parseHeaders(root.querySelector("#mcp-headers").value),
+  });
+  const setStatus = (text, ok) => {
+    const el = root.querySelector("#mcp-test-status");
+    el.textContent = text;
+    el.className = "msg " + (ok ? "ok" : "bad");
+  };
+  root.querySelector("#mcp-test-btn").addEventListener("click", async () => {
+    const f = readForm();
+    if (!f.url) { setStatus("Enter a URL first.", false); return; }
+    setStatus("Connecting…", true);
+    try {
+      const res = await api.mcpTest(f.url, f.headers);
+      const info = res.serverInfo ? `${res.serverInfo.name || "server"}${res.serverInfo.version ? " " + res.serverInfo.version : ""}` : "server";
+      setStatus(`✓ Connected (${info}, ${res.transport}) — ${(res.tools || []).length} tools.`, true);
+      if (existing) {
+        S.mcpTools[existing.id] = { tools: res.tools || [], ts: Date.now() };
+      }
+    } catch (e) {
+      setStatus(api.featureNotice(e), false);
+    }
+  });
+  root.querySelector("#mcp-save").addEventListener("click", async () => {
+    const f = readForm();
+    if (!f.url || !/^https?:\/\//i.test(f.url)) { setStatus("URL must be an http or https address.", false); return; }
+    if (existing) {
+      Object.assign(existing, f);
+      delete S.mcpTools[existing.id];
+    } else {
+      const rec = A.newServerRecord(f);
+      S.mcpServers.push(rec);
+    }
+    await saveMcpServers();
+    close();
+    renderPanel();
+    toast(existing ? "MCP server saved." : "MCP server added — testing…", "ok");
+    if (!existing) {
+      const rec = S.mcpServers[S.mcpServers.length - 1];
+      try {
+        const res = await api.mcpTest(rec.url, rec.headers);
+        S.mcpTools[rec.id] = { tools: res.tools || [], ts: Date.now() };
+        toast(`"${rec.name}": ${(res.tools || []).length} tools available.`, "ok");
+      } catch (e) {
+        S.mcpTools[rec.id] = { tools: [], ts: Date.now(), error: api.featureNotice(e) };
+        toast(`"${rec.name}": ${api.featureNotice(e)}`, "warn", 6000);
+      }
+      if (S.panelTab === "tools") renderPanel();
+    }
+  });
 }
 
 function panelScene() {
@@ -2308,7 +2896,7 @@ function bindPanel(body) {
       else if (inp.dataset.num) val = parseFloat(inp.value) || 0;
       else val = inp.value;
       if (key === "personaId") S.chat.personaId = val || null;
-      else if (key === "universe" || key === "narrationPrompt" || key === "systemOverride" || key === "narrationMode") S.chat[key] = val;
+      else if (key === "universe" || key === "narrationPrompt" || key === "systemOverride" || key === "narrationMode" || key === "systemPrompt") S.chat[key] = val;
       else if (key === "compactThreshold") S.chat.settings.compactThreshold = Math.min(0.95, Math.max(0.5, val / 100));
       else S.chat.settings[key] = val;
       if (key === "reasoningEffort") renderComposerOpts();
@@ -2608,6 +3196,40 @@ function bindPanel(body) {
   on("key-switch", () => { store.clearSessionKey(); showLogin(store.rememberedKeys()); });
   on("key-logout", logout);
   on("key-login-server", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
+  // Assistant: system prompt reset
+  on("sys-reset", async () => { S.chat.systemPrompt = ""; await saveChat(); renderPanel(); });
+  // Assistant: MCP server management
+  on("mcp-add", () => mcpServerDialog(null));
+  body.querySelectorAll(".mcp-edit").forEach((b) => b.addEventListener("click", () =>
+    mcpServerDialog(S.mcpServers.find((s) => s.id === b.dataset.id))));
+  body.querySelectorAll(".mcp-del").forEach((b) => b.addEventListener("click", async () => {
+    const srv = S.mcpServers.find((s) => s.id === b.dataset.id);
+    if (!srv) return;
+    if (!(await confirmDlg("Remove MCP server", `<p>Remove <strong>${h(srv.name)}</strong>? Past tool results stay in the chat history.</p>`, "Remove"))) return;
+    S.mcpServers = S.mcpServers.filter((s) => s.id !== srv.id);
+    delete S.mcpTools[srv.id];
+    await saveMcpServers();
+    renderPanel();
+  }));
+  body.querySelectorAll("[data-mcp-enable]").forEach((cb) => cb.addEventListener("change", async () => {
+    const srv = S.mcpServers.find((s) => s.id === cb.dataset.mcpEnable);
+    if (srv) { srv.enabled = cb.checked; await saveMcpServers(); }
+  }));
+  body.querySelectorAll(".mcp-test").forEach((b) => b.addEventListener("click", async () => {
+    const srv = S.mcpServers.find((s) => s.id === b.dataset.id);
+    if (!srv) return;
+    b.disabled = true;
+    try {
+      const res = await api.mcpTest(srv.url, srv.headers);
+      S.mcpTools[srv.id] = { tools: res.tools || [], ts: Date.now() };
+      toast(`"${srv.name}": ✓ ${(res.tools || []).length} tools.`, "ok");
+    } catch (e) {
+      S.mcpTools[srv.id] = { tools: [], ts: Date.now(), error: api.featureNotice(e) };
+      toast(`"${srv.name}": ${api.featureNotice(e)}`, "bad", 6000);
+    }
+    b.disabled = false;
+    if (S.panelTab === "tools") renderPanel();
+  }));
   // Cast sprites (async fill)
   fillCastSprites();
 }
@@ -3049,6 +3671,29 @@ function personaEditor(existing) {
 }
 
 function newChatDialog() {
+  if (isAssistant()) {
+    const { root, close } = modal(
+      `<h3>New assistant chat</h3>
+       <label>Title</label><input id="nc-title" maxlength="100" placeholder="e.g. Refactor the parser">
+       <label>System prompt (optional)</label>
+       <textarea id="nc-sys" rows="5" placeholder="Leave empty for the built-in assistant prompt."></textarea>
+       <p class="dim small">General questions, code and agentic tasks. MCP tools are managed in ⚙ → Tools.</p>
+       <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="nc-create">Create</button></div>`,
+      { wide: true }
+    );
+    root.querySelector("#nc-create").addEventListener("click", async () => {
+      const chat = store.newAssistantChatRecord(S.ns, {
+        title: root.querySelector("#nc-title").value.trim() || "New assistant chat",
+        systemPrompt: root.querySelector("#nc-sys").value,
+        settings: { maxTokens: maxTokensDefault() },
+      });
+      await store.put("chats", chat);
+      S.chats.unshift(chat);
+      close();
+      await openChat(chat.id);
+    });
+    return;
+  }
   const charChecks = S.characters.map((c) =>
     `<label class="check"><input type="checkbox" name="nc-char" value="${c.id}"> ${h(c.name)}</label>`
   ).join("");
@@ -3314,6 +3959,16 @@ function openVoteModal() {
 // ---------------------------------------------------------------- wiring
 
 function wire() {
+  document.querySelectorAll("#mode-switch button").forEach((b) =>
+    b.addEventListener("click", () => setMode(b.dataset.mode))
+  );
+  // Code-block copy buttons (assistant markdown) — delegated, survives re-renders.
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest(".code-copy");
+    if (!b) return;
+    const code = b.closest(".code-block") && b.closest(".code-block").querySelector("code");
+    if (code) navigator.clipboard.writeText(code.textContent).then(() => toast("Code copied"));
+  });
   document.querySelectorAll("#side-tabs button").forEach((b) =>
     b.addEventListener("click", () => { S.sideTab = b.dataset.tab; renderSidebar(); })
   );

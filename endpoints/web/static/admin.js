@@ -200,7 +200,7 @@ function renderKeys() {
   if (!keys.length) {
     const tr = el("tr");
     const td = el("td", "dim", q ? "No matches." : "No user keys.");
-    td.colSpan = 11;
+    td.colSpan = 12;
     tr.appendChild(td);
     tbody.appendChild(tr);
   }
@@ -235,6 +235,7 @@ function renderKeys() {
         ["allow_vision", "/v1/auth/keys/vision"],
         ["allow_tts", "/v1/auth/keys/tts"],
         ["allow_comfyui", "/v1/auth/keys/comfyui"],
+        ["allow_mcp", "/v1/auth/keys/mcp"],
       ]) {
         const td = el("td");
         const cb = el("input");

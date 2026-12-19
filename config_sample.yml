@@ -1179,3 +1179,29 @@ proxy:
     # and image generation can take a while; /view and /history polling are
     # fast regardless.
     timeout: 600
+
+# MCP bridge for the built-in chat's assistant mode (/v1/web/mcp/*).
+# Users register their own remote MCP servers (Streamable HTTP or legacy
+# HTTP+SSE) in the browser (Assistant -> Tools); tabbyAPI speaks the MCP
+# protocol on their behalf because browsers cannot call arbitrary MCP
+# servers directly (CORS). Server URLs/credentials live in the browser and
+# ride each request -- tabbyAPI stores nothing persistent. Per-key feature
+# gates and rate limits apply, like the service proxies above.
+mcp:
+  # Enable the MCP bridge (default: True). Requires an API key with MCP
+  # access (user keys: allow_mcp, granted via POST /v1/auth/keys/mcp or the
+  # admin console's Keys tab; legacy api/admin keys always have access).
+  # Per-key request rate limits apply.
+  enable: true
+
+  # Upstream MCP request timeout in seconds (default: 120). Tool calls can
+  # run long (shell commands, builds); list/status calls are fast.
+  timeout: 120
+
+  # Maximum distinct MCP server URLs one API key may keep live sessions to
+  # (default: 10). Oldest idle sessions are evicted beyond the cap.
+  max_servers_per_key: 10
+
+  # Seconds an MCP session may sit idle before it is dropped and
+  # re-initialized on next use (default: 600).
+  session_idle: 600

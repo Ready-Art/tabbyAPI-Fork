@@ -493,6 +493,7 @@ def _api_features():
         "kobold": "kobold" in servers,
         "tts": bool(config.proxy.tts.enable),
         "comfyui": bool(config.proxy.comfyui.enable),
+        "mcp": bool(config.mcp.enable),
         "samplers": _SAMPLER_GROUPS,
         "sampler_override_preset": sampling_mod.overrides_container.selected_preset,
         "structured_output": ["json_schema", "regex_pattern", "grammar_string (KBNF)"],

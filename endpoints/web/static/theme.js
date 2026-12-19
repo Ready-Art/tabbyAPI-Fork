@@ -25,7 +25,14 @@
     }
   }
 
-  function apply(t) { document.documentElement.dataset.theme = t; }
+  var THEME_COLORS = { dark: "#161922", light: "#ffffff", winter: "#ffffff" };
+
+  function apply(t) {
+    document.documentElement.dataset.theme = t;
+    // PWA / mobile browser chrome follows the theme (meta exists on /chat).
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", THEME_COLORS[t] || THEME_COLORS.dark);
+  }
 
   function emit(t) {
     try {

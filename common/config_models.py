@@ -1961,6 +1961,49 @@ class ComfyuiProxyConfig(BaseConfigModel):
     )
 
 
+class McpConfig(BaseConfigModel):
+    """MCP bridge for the built-in chat's assistant mode. Users register their
+    own remote MCP servers (Streamable HTTP or legacy HTTP+SSE) in the browser;
+    tabbyAPI speaks the MCP protocol on their behalf (browsers cannot call
+    arbitrary MCP servers directly — CORS). Server URLs/credentials live in the
+    browser and ride each request; tabbyAPI stores nothing persistent. Per-key
+    feature gates and rate limits apply, like the service proxies."""
+
+    enable: Optional[bool] = Field(
+        True,
+        description=(
+            "Enable the MCP bridge (default: True). Exposes /v1/web/mcp/* for the\n"
+            "chat assistant's tool loop. Requires an API key with MCP access (user\n"
+            "keys: allow_mcp, granted via POST /v1/auth/keys/mcp; legacy api/admin\n"
+            "keys always have access). Per-key request rate limits apply."
+        ),
+    )
+    timeout: Optional[int] = Field(
+        120,
+        ge=1,
+        description=(
+            "Upstream MCP request timeout in seconds (default: 120). Tool calls\n"
+            "can run long (shell commands, builds); list/status calls are fast."
+        ),
+    )
+    max_servers_per_key: Optional[int] = Field(
+        10,
+        ge=1,
+        description=(
+            "Maximum distinct MCP server URLs one API key may keep live sessions\n"
+            "to (default: 10). Oldest idle sessions are evicted beyond the cap."
+        ),
+    )
+    session_idle: Optional[int] = Field(
+        600,
+        ge=30,
+        description=(
+            "Seconds an MCP session may sit idle before it is dropped and\n"
+            "re-initialized on next use (default: 600)."
+        ),
+    )
+
+
 class ProxyConfig(BaseConfigModel):
     """Authenticated proxies for internal generation services (TTS, ComfyUI).
     End users always connect through tabbyAPI with their API key; the proxied
@@ -2024,6 +2067,9 @@ class TabbyConfigModel(BaseModel):
     )
     proxy: Optional[ProxyConfig] = Field(
         default_factory=ProxyConfig.model_construct,
+    )
+    mcp: Optional[McpConfig] = Field(
+        default_factory=McpConfig.model_construct,
     )
 
     model_config = ConfigDict(validate_assignment=True, protected_namespaces=())

@@ -88,6 +88,9 @@ async function readChatSse(resp, cb, onComment) {
   let usage = null;
   let finishReason = null;
   let model = null;
+  // OAI tool-call deltas accumulated per index. The fork parses complete
+  // calls into the final chunk; other servers may stream argument fragments.
+  const toolAcc = [];
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -126,13 +129,25 @@ async function readChatSse(resp, cb, onComment) {
       const reasoning = d.reasoning_content || d.reasoning;
       if (reasoning) cb.onReasoning && cb.onReasoning(reasoning);
       if (d.content) cb.onContent && cb.onContent(d.content);
+      if (Array.isArray(d.tool_calls)) {
+        for (const tc of d.tool_calls) {
+          const i = typeof tc.index === "number" ? tc.index : toolAcc.length;
+          if (!toolAcc[i]) toolAcc[i] = { id: "", name: "", arguments: "" };
+          if (tc.id) toolAcc[i].id = tc.id;
+          if (tc.function && tc.function.name) toolAcc[i].name = tc.function.name;
+          if (tc.function && typeof tc.function.arguments === "string") {
+            toolAcc[i].arguments += tc.function.arguments;
+          }
+        }
+      }
       if (choice.logprobs && choice.logprobs.content && cb.onLogprobs) {
         cb.onLogprobs(choice.logprobs.content);
       }
     }
   }
-  cb.onDone && cb.onDone({ usage, finishReason });
-  return { usage, finishReason, model };
+  const toolCalls = toolAcc.filter((t) => t && t.name);
+  cb.onDone && cb.onDone({ usage, finishReason, toolCalls });
+  return { usage, finishReason, model, toolCalls };
 }
 
 export async function chatStream(body, cb, signal) {
@@ -218,6 +233,41 @@ export async function bnetChatOnce(body, key, signal) {
   });
   if (!resp.ok) throw await parseError(resp);
   return resp.json();
+}
+
+// ---------------------------------------------------------------- MCP bridge
+// User-provided MCP servers are proxied by tabbyAPI (browsers can't call
+// arbitrary MCP servers directly — CORS). Server URL + headers ride each
+// request; the server stores nothing persistent. Requires allow_mcp.
+
+export async function mcpStatus() {
+  const resp = await request("/v1/web/mcp/status");
+  return resp.json(); // {ok, timeout, max_servers_per_key}
+}
+
+export async function mcpTest(url, headers) {
+  const resp = await request("/v1/web/mcp/test", {
+    method: "POST",
+    body: JSON.stringify({ url, headers }),
+  });
+  return resp.json(); // {ok, serverInfo, protocolVersion, transport, tools}
+}
+
+export async function mcpTools(url, headers) {
+  const resp = await request("/v1/web/mcp/tools", {
+    method: "POST",
+    body: JSON.stringify({ url, headers }),
+  });
+  return resp.json(); // {tools}
+}
+
+export async function mcpCall(url, headers, name, args, signal) {
+  const resp = await request("/v1/web/mcp/call", {
+    method: "POST",
+    body: JSON.stringify({ url, headers, name, arguments: args || {} }),
+    signal,
+  });
+  return resp.json(); // {content, isError}
 }
 
 // ---------------------------------------------------------------- aux models

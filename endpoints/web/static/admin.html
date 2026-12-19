@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin console · TabbyAPI</title>
-<script src="/web/static/theme.js?v=20261219a"></script>
+<script src="/web/static/theme.js?v=20261219d"></script>
 <link rel="stylesheet" href="/web/static/style.css?v=20261219a">
 </head>
 <body>
@@ -74,7 +74,7 @@
     <div class="card" id="panel-reg">
       <h2>Key registration requests</h2>
       <p class="small dim">Approving creates a <strong>text-only</strong> user key (embeddings,
-      rerank, vision, TTS and ComfyUI access stay off until granted on the Keys tab). The requester
+      rerank, vision, TTS, ComfyUI and MCP access stay off until granted on the Keys tab). The requester
       collects the key once with their claim token.</p>
       <div class="search-row">
         <input id="reg-search" type="search" placeholder="Search user, contact, IP, status…" autocomplete="off">
@@ -104,7 +104,7 @@
         <table>
           <thead><tr>
             <th>User</th><th>Registrant IP</th><th>Key</th><th>Requests</th><th>Last used</th>
-            <th>Embed</th><th>Rerank</th><th>Vision</th><th>TTS</th><th>Comfy</th><th>Actions</th>
+            <th>Embed</th><th>Rerank</th><th>Vision</th><th>TTS</th><th>Comfy</th><th>MCP</th><th>Actions</th>
           </tr></thead>
           <tbody id="keys-tbody"></tbody>
         </table>
@@ -132,6 +132,6 @@
 
   <footer class="page"><span class="dim">Admin actions are logged server-side. Keys are secrets — share them only with their owner.</span></footer>
 </div>
-<script src="/web/static/admin.js?v=20261218c"></script>
+<script src="/web/static/admin.js?v=20261219d"></script>
 </body>
 </html>
