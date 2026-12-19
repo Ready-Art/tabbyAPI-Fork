@@ -62,7 +62,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219l");
+console.info("[chat] build v=20261219m");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -587,15 +587,36 @@ function renderSidebar() {
   if (S.sideTab === "chats") {
     const chats = modeChats();
     newBtn.textContent = asst ? "+ New assistant chat" : "+ New chat";
-    list.innerHTML = chats.length
-      ? chats
+    // Story-continuation sub-chats render indented under their parent (which
+    // keeps its updatedAt order). Orphans — parent deleted or in another mode
+    // — fall back to top level. visited guards against imported parentId cycles.
+    const byId = new Map(chats.map((c) => [c.id, c]));
+    const kids = new Map();
+    const tops = [];
+    for (const c of chats) {
+      if (c.parentId && byId.has(c.parentId)) {
+        if (!kids.has(c.parentId)) kids.set(c.parentId, []);
+        kids.get(c.parentId).push(c);
+      } else tops.push(c);
+    }
+    const ordered = [];
+    const visited = new Set();
+    const walk = (c, depth) => {
+      if (visited.has(c.id)) return;
+      visited.add(c.id);
+      ordered.push({ c, depth });
+      for (const k of (kids.get(c.id) || []).slice().sort((a, b) => a.createdAt - b.createdAt)) walk(k, depth + 1);
+    };
+    for (const c of tops) walk(c, 0);
+    list.innerHTML = ordered.length
+      ? ordered
           .map(
-            (c) =>
-              `<div class="side-item${S.chat && c.id === S.chat.id ? " active" : ""}" data-id="${c.id}">
-                <div class="si-main"><div class="si-title">${asst ? "🤖 " : ""}${h(c.title)}</div>
+            ({ c, depth }) =>
+              `<div class="side-item${depth ? " sub-chat" : ""}${S.chat && c.id === S.chat.id ? " active" : ""}" data-id="${c.id}"${depth ? ` style="margin-left:${Math.min(depth, 3) * 16}px"` : ""}>
+                <div class="si-main"><div class="si-title">${asst ? "🤖 " : depth ? "↳ " : ""}${h(c.title)}</div>
                 <div class="si-sub">${asst
                   ? `${(c.messages || []).filter((m) => m.role === "user" && m.kind !== "summary").length} messages · ${fmtTime(c.updatedAt)}`
-                  : `${(c.characterIds || []).length} character${(c.characterIds || []).length === 1 ? "" : "s"} · ${fmtTime(c.updatedAt)}`}</div></div>
+                  : `${depth ? "continuation · " : ""}${(c.characterIds || []).length} character${(c.characterIds || []).length === 1 ? "" : "s"} · ${fmtTime(c.updatedAt)}`}</div></div>
                 <button class="icon-btn si-del" data-id="${c.id}" title="Delete chat">🗑</button>
               </div>`
           )
@@ -614,7 +635,9 @@ function renderSidebar() {
       b.addEventListener("click", async (e) => {
         e.stopPropagation();
         const c = S.chats.find((x) => x.id === b.dataset.id);
-        if (!(await confirmDlg("Delete chat", `<p>Delete <strong>${h(c.title)}</strong> and its messages? This cannot be undone.</p>`, "Delete"))) return;
+        const subs = S.chats.filter((x) => x.parentId === c.id).length;
+        if (!(await confirmDlg("Delete chat", `<p>Delete <strong>${h(c.title)}</strong> and its messages? This cannot be undone.</p>` +
+          (subs ? `<p class="dim small">Its ${subs} continuation sub-chat${subs === 1 ? "" : "s"} will be kept (moved to the top level).</p>` : ""), "Delete"))) return;
         await store.del("chats", c.id);
         S.chats = S.chats.filter((x) => x.id !== c.id);
         if (S.chat && S.chat.id === c.id) S.chat = modeChats()[0] || null;
@@ -885,7 +908,8 @@ function msgHtml(m, isLastAssistant) {
     return `<div class="dice-chip oc-${oc}" title="${h(m.content)}">🎲 ${h(D.chipLabel(m))}</div>`;
   }
   if (m.kind === "summary") {
-    return `<div class="summary-msg"><details><summary>📜 Story summary (compacted)</summary><div class="md">${P.md(m.content)}</div></details></div>`;
+    const label = S.chat && S.chat.parentId ? "Story summary (story continuation)" : "Story summary (compacted)";
+    return `<div class="summary-msg"><details><summary>📜 ${label}</summary><div class="md">${P.md(m.content)}</div></details></div>`;
   }
   const who = m.role === "user" ? persona() : null;
   const name = m.role === "user" ? (who ? who.name : "You") : (m.name || "Assistant");
@@ -1131,9 +1155,15 @@ function updateCtxMeter() {
   const banner = $("compact-banner");
   if (S.chat && used >= budget * (S.chat.settings.compactThreshold || 0.85)) {
     banner.hidden = false;
-    banner.innerHTML = `Context is ${pct}% full. <button class="primary small" id="banner-compact">Compact chat</button>
-      <span class="dim small">Summarizes older messages (one re-prefill).</span>`;
-    banner.querySelector("#banner-compact").addEventListener("click", compactChat);
+    if (!isAssistant() && !S.chat.settings.compactEnabled) {
+      banner.innerHTML = `Context is ${pct}% full. <button class="primary small" id="banner-continue">Continue story</button>
+        <span class="dim small">Summarizes the story into a new sub-chat (this chat stays untouched).</span>`;
+      banner.querySelector("#banner-continue").addEventListener("click", continueStory);
+    } else {
+      banner.innerHTML = `Context is ${pct}% full. <button class="primary small" id="banner-compact">Compact chat</button>
+        <span class="dim small">Summarizes older messages (one re-prefill).</span>`;
+      banner.querySelector("#banner-compact").addEventListener("click", compactChat);
+    }
   } else {
     banner.hidden = true;
   }
@@ -1245,7 +1275,9 @@ async function send() {
   const incoming = P.estimateTokens(text, chat.calib) +
     (diceMsg ? P.estimateTokens(diceMsg.content, chat.calib) : 0);
   if (used + incoming > budget * 0.98) {
-    toast("Context is full — compact the chat first (Scene tab).", "bad");
+    toast(chat.settings.compactEnabled
+      ? "Context is full — compact the chat first (Scene tab)."
+      : "Context is full — continue the story in a new sub-chat (Scene tab).", "bad");
     return;
   }
   await runLore(chat, chars, pers, text);
@@ -2005,6 +2037,12 @@ async function deleteMessage(id) {
 async function compactChat() {
   const chat = S.chat;
   if (!chat || S.streaming) return;
+  // Roleplay compaction is user-enabled (Scene tab, default OFF). Assistant
+  // compaction stays always available.
+  if (!isAssistant() && !chat.settings.compactEnabled) {
+    toast("Prompt compaction is off — enable it in the Scene tab, or use “Continue story in new chat”.", "warn", 6000);
+    return;
+  }
   const normal = chat.messages.filter((m) => m.kind !== "lore");
   const keep = chat.settings.compactKeep || 8;
   if (normal.length < 10) { toast("Need at least 10 messages to compact.", "warn"); return; }
@@ -2065,6 +2103,75 @@ async function compactChat() {
     toast("Chat compacted. The next message re-prefills once.", "ok");
   } catch (e) {
     toast("Compaction failed: " + (remoteActive() ? remoteLabel() + ": " : "") + api.featureNotice(e), "bad", 7000);
+  }
+}
+
+// ---------------------------------------------------------------- story continuation
+
+// Opt-in alternative to compaction (offered while compaction is disabled):
+// summarize the WHOLE story into a ≤8000-token continuity summary, then open
+// a NEW sub-chat under this one (indented in the sidebar) carrying the summary
+// plus the last N messages. The original chat is never rewritten — the next
+// user prompt continues the story in the sub-chat with a fresh context.
+const CONTINUE_SUMMARY_TOKENS = 8000;
+
+async function continueStory() {
+  const chat = S.chat;
+  if (!chat || S.streaming || isAssistant()) return;
+  if (chat.settings.compactEnabled) {
+    toast("Story continuation is offered while prompt compaction is off (Scene tab).", "warn");
+    return;
+  }
+  if (chat.messages.length < 2) { toast("Nothing to continue yet — write a few messages first.", "warn"); return; }
+  const keep = chat.settings.compactKeep || 8;
+  const chars = cast(), pers = persona(), books = chatBooks();
+  const storyTokens = chat.messages.reduce((s, m) => s + P.estimateTokens(m.content, chat.calib), 0);
+  const ok = await confirmDlg(
+    "Continue story in a new chat",
+    `<p>Summarize the whole story (~${storyTokens.toLocaleString()} tokens) into a continuity summary of at most <strong>${CONTINUE_SUMMARY_TOKENS.toLocaleString()} tokens</strong>, then create a <strong>new sub-chat</strong> under “${h(chat.title)}” carrying the summary and the last <strong>${keep}</strong> messages.</p>
+     <p class="dim small">This chat stays untouched. The sub-chat appears indented under it, and your next message continues the story there (fresh context, one prefill). Lore entries may re-activate in the sub-chat.</p>`,
+    "Continue story"
+  );
+  if (!ok) return;
+  const msgs = [
+    { role: "system", content: P.buildSystem(chat, chars, pers, books) },
+    ...chat.messages.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content || "" })),
+    { role: "user", content: `Summarize the ENTIRE story so far into one comprehensive continuity summary that fits within ${CONTINUE_SUMMARY_TOKENS} tokens. Third person, plain prose, no preamble. Cover the full sequence of key events and revelations; every character's arc, relationships, emotional state and current goals; locations and world facts that matter; unresolved threads, promises, secrets and important items; and the exact current scene state (where everyone is, what just happened, what is pending). The story will continue from this summary plus the most recent replies — keep every fact that matters for continuing it seamlessly. Be dense but complete; never exceed ${CONTINUE_SUMMARY_TOKENS} tokens.` },
+  ];
+  toast("Summarizing the story…");
+  try {
+    const resp = await chatOnceAuto({ messages: msgs, max_tokens: genMaxTokens(CONTINUE_SUMMARY_TOKENS), temperature: 0.3 });
+    const summary = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+    if (!summary || !summary.trim()) throw new Error("Empty summary returned.");
+    const kept = chat.messages.slice(-keep).map((m) => ({ ...m, id: store.uid() }));
+    const sub = store.newChatRecord(S.ns, {
+      title: chat.title + " — continued",
+      parentId: chat.id,
+      characterIds: [...(chat.characterIds || [])],
+      personaId: chat.personaId,
+      bookIds: [...(chat.bookIds || [])],
+      universe: chat.universe,
+      narrationMode: chat.narrationMode,
+      narrationPrompt: chat.narrationPrompt,
+      settings: JSON.parse(JSON.stringify(chat.settings)),
+    });
+    sub.systemOverride = chat.systemOverride || "";
+    sub.charJoinReply = { ...(chat.charJoinReply || {}) };
+    sub.cast = chat.cast ? JSON.parse(JSON.stringify(chat.cast)) : null;
+    sub.castDismissed = [...(chat.castDismissed || [])];
+    sub.backgroundAsset = chat.backgroundAsset || null;
+    sub.emotions = { ...(chat.emotions || {}) };
+    sub.calib = chat.calib || 0;
+    sub.messages = [
+      { id: store.uid(), role: "user", kind: "summary", content: "[Story summary so far]\n" + summary.trim(), ts: Date.now() },
+      ...kept,
+    ];
+    await store.put("chats", sub);
+    S.chats.unshift(sub);
+    await openChat(sub.id);
+    toast("Story continued — your next message picks up in the new sub-chat.", "ok", 6000);
+  } catch (e) {
+    toast("Story continuation failed: " + (remoteActive() ? remoteLabel() + ": " : "") + api.featureNotice(e), "bad", 7000);
   }
 }
 
@@ -2785,12 +2892,20 @@ function panelScene() {
     <textarea data-set="systemOverride" rows="4" placeholder="Leave empty to use the built system prompt (universe + narration + characters + lore).">${h(S.chat.systemOverride)}</textarea>
     <p class="dim small">Editing anything above changes the stable prefix — the next generation re-prefills it once.</p>
     <h4>Compaction</h4>
+    <label class="check"><input type="checkbox" data-set="compactEnabled" ${s.compactEnabled ? "checked" : ""}> Enable prompt compaction</label>
+    ${s.compactEnabled ? `
     <div class="grid2">
       <div><label>Trigger at % of context</label><input type="number" data-set="compactThreshold" data-num="1" min="50" max="95" value="${Math.round((s.compactThreshold || 0.85) * 100)}"></div>
       <div><label>Keep last N messages</label><input type="number" data-set="compactKeep" data-num="1" min="2" max="50" value="${s.compactKeep || 8}"></div>
     </div>
     <button class="primary small" id="compact-now">Compact now</button>
-    <p class="dim small">Guards: ≥10 messages, ≥2000 new tokens since last compaction, 10-min cooldown, confirmation required.</p>`;
+    <p class="dim small">Guards: ≥10 messages, ≥2000 new tokens since last compaction, 10-min cooldown, confirmation required.</p>
+    ` : `
+    <p class="dim small">Off by default. When enabled, older messages can be summarized in place (one re-prefill).</p>
+    <h4>Story continuation</h4>
+    <button class="primary small" id="continue-story">Continue story in new chat</button>
+    <p class="dim small">Summarizes the whole story (≤8000 tokens) into a new sub-chat under this one, indented in the chat list, carrying the summary and the last ${s.compactKeep || 8} messages. This chat stays untouched — your next message continues the story in the sub-chat.</p>
+    `}`;
 }
 
 function panelCast() {
@@ -3268,6 +3383,9 @@ function bindPanel(body) {
       else if (key === "compactThreshold") S.chat.settings.compactThreshold = Math.min(0.95, Math.max(0.5, val / 100));
       else S.chat.settings[key] = val;
       if (key === "reasoningEffort") renderComposerOpts();
+      // Toggling compaction swaps the Scene-tab section (compaction controls
+      // vs story continuation) — re-render immediately.
+      if (key === "compactEnabled") { await saveChat(); renderPanel(); updateCtxMeter(); return; }
       saveChatSoon();
       updateCtxMeter();
     });
@@ -3432,6 +3550,7 @@ function bindPanel(body) {
   }
   on("narration-reset", async () => { S.chat.narrationPrompt = ""; await saveChat(); renderPanel(); });
   on("compact-now", compactChat);
+  on("continue-story", continueStory);
   on("cast-add", async () => {
     const id = body.querySelector("#cast-add-sel").value;
     if (!id) return;

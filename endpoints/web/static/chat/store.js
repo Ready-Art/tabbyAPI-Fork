@@ -331,6 +331,7 @@ export async function importBundle(ns, raw, { replace = false } = {}) {
         }
         copy.personaId = copy.personaId ? remap(copy.personaId) : null;
         copy.bookIds = (copy.bookIds || []).map(remap);
+        if (copy.parentId) copy.parentId = remap(copy.parentId);
         if (copy.backgroundAsset) copy.backgroundAsset = remap(copy.backgroundAsset);
         // Lore activation uids are "bookId:entryId" — remap the book prefix so
         // already-activated entries stay activated (entry ids are kept as-is).
@@ -397,6 +398,7 @@ export function defaultChatSettings() {
     loreRerank: false,
     loreThreshold: 0.6,
     loreBudget: 1500,
+    compactEnabled: false, // user-enabled opt-in (roleplay only); OFF = story continuation offered instead
     compactThreshold: 0.85,
     compactKeep: 8,
     ttsEnabled: false,
@@ -470,6 +472,9 @@ export function newChatRecord(ns, fields) {
     ns,
     mode: "roleplay",
     title: fields.title || "New chat",
+    // Story-continuation sub-chat: the chat this one continues (sidebar
+    // indents it under the parent). null = top-level chat.
+    parentId: fields.parentId || null,
     createdAt: now,
     updatedAt: now,
     characterIds: fields.characterIds || [],

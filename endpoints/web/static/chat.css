@@ -130,6 +130,9 @@ button:disabled { opacity: .5; cursor: default; }
 .side-item { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 10px; cursor: pointer; }
 .side-item:hover { background: var(--bg3); }
 .side-item.active { background: var(--bg3); outline: 1px solid var(--border); }
+/* Story-continuation sub-chat: indented (inline margin-left per depth) under
+   its parent chat, with a left rail marking it as part of that chat. */
+.side-item.sub-chat { border-left: 2px solid var(--border); border-radius: 0 10px 10px 0; }
 .si-main { flex: 1; min-width: 0; }
 .si-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .si-sub { font-size: 11.5px; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
