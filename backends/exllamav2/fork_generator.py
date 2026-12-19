@@ -3709,8 +3709,7 @@ class ExLlamaV2ForkGeneratorAsync:
                     f"MP MTP prompt cache hit (slot {r}): reusing {start} tokens, "
                     f"prefilling {n_prompt - start} new"
                 )
-            elif (not _pool_mode
-                    and slot.prompt_boundary > 0
+            elif (slot.prompt_boundary > 0
                     and (n_prompt > slot.prompt_boundary
                          or (n_prompt == slot.prompt_boundary
                              and not self._hybrid))
@@ -3720,6 +3719,12 @@ class ExLlamaV2ForkGeneratorAsync:
                     and (pg.restore_prompt_gdn_row(r, slot.prompt_boundary)
                          if self._hybrid
                          else pg.restore_prompt_ring_row(r, slot.prompt_boundary))):
+                # Pool mode: the prompt-boundary SWA ring snapshot/restore is
+                # page-aware (snapshot_swa_ring_paged / restore_swa_ring_paged),
+                # so a re-rendered tail (dice roll, thought-channel stripping)
+                # rewinds to the boundary and prefills only the tail instead of
+                # the whole context -- same as the scalar path. Cross-slot clone
+                # / cold restore below stay pool-gated (not page-wired).
                 restored = True
                 start = slot.prompt_boundary
                 if n_prompt == slot.prompt_boundary:
