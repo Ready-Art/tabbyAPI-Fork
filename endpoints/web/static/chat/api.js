@@ -170,19 +170,23 @@ export async function chatOnce(body, signal) {
   return resp.json();
 }
 
-// ---------------------------------------------------------------- BeaverNet
-// Optional external chat endpoint (TEXT ONLY). The user's bn- key lives in
-// the browser and is sent ONLY to net.beaverai.org — never to this server.
-// All other features (embeddings, rerank, TTS, images) always use this server.
+// ---------------------------------------------------------------- external endpoints
+// Optional browser-direct chat endpoints (TEXT ONLY): BeaverNet (a fixed
+// community base) and a user-supplied Custom API (any OpenAI-compatible URL).
+// The user's key lives in the browser and is sent ONLY to the chosen endpoint —
+// never to this server. All other features (embeddings, rerank, TTS, images)
+// always use this server. The same text-only contract applies to both: fork-
+// specific sampling fields are stripped before the request leaves the browser.
 
 export const BNET_BASE = "https://net.beaverai.org/v1";
 
-// Fork-specific fields that must not leak to the external endpoint.
+// Fork-specific fields that must not leak to an external endpoint.
 const BNET_DROP = new Set([
   "ban_regex", "response_prefix", "reasoning_budget_tokens",
   "min_tokens", "logprobs", "top_logprobs",
 ]);
 
+// Build the external request body: pick the model, drop fork-only fields.
 export function bnetBody(body, model) {
   const out = { model };
   for (const [k, v] of Object.entries(body)) {
@@ -191,48 +195,73 @@ export function bnetBody(body, model) {
   return out;
 }
 
-function bnetHeaders(key, extra = {}) {
+// Normalize a user-supplied OpenAI-compatible base URL: trim, drop trailing
+// slashes, and append /v1 when only a bare origin was given. The result is the
+// root that /chat/completions and /models hang off of.
+export function normalizeBase(url) {
+  let s = String(url || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    if (u.pathname === "" || u.pathname === "/") s = s + "/v1";
+  } catch { /* not a valid URL yet — use as typed; the fetch will surface it */ }
+  return s;
+}
+
+function extHeaders(key, extra = {}) {
   const h = { "Content-Type": "application/json", ...extra };
   if (key) h["Authorization"] = "Bearer " + key;
   return h;
 }
 
-export async function bnetMe(key) {
-  const resp = await fetch(BNET_BASE + "/users/me", { headers: bnetHeaders(key) });
+// Generic external calls (base URL parameterized). BeaverNet wrappers below
+// pass BNET_BASE + the BeaverNet queue headers; Custom API passes the user's URL.
+export async function extMe(base, key) {
+  const resp = await fetch(base + "/users/me", { headers: extHeaders(key) });
   if (!resp.ok) throw await parseError(resp);
   return resp.json();
 }
 
-export async function bnetModels(key) {
-  // Public; sending the key (when present) also lists the user's own pools.
-  const resp = await fetch(BNET_BASE + "/models", { headers: key ? bnetHeaders(key) : {} });
+export async function extModels(base, key) {
+  // Public; sending the key (when present) also lists private/pool models.
+  const resp = await fetch(base + "/models", { headers: key ? extHeaders(key) : {} });
   if (!resp.ok) throw await parseError(resp);
   const data = await resp.json();
   return data.data || [];
 }
 
-export async function bnetChatStream(body, key, cb, signal, prefer) {
-  const extra = { "X-BeaverNet-Stream-Info": "on" };
-  if (prefer) extra["X-BeaverNet-Prefer"] = prefer;
-  const resp = await fetch(BNET_BASE + "/chat/completions", {
+export async function extChatStream(base, body, key, cb, signal, prefer, beaver = false) {
+  const extra = beaver ? { "X-BeaverNet-Stream-Info": "on" } : {};
+  if (beaver && prefer) extra["X-BeaverNet-Prefer"] = prefer;
+  const resp = await fetch(base + "/chat/completions", {
     method: "POST",
-    headers: bnetHeaders(key, extra),
+    headers: extHeaders(key, extra),
     body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
     signal,
   });
   if (!resp.ok) throw await parseError(resp);
-  return readChatSse(resp, cb, cb.onQueue);
+  return readChatSse(resp, cb, beaver ? cb.onQueue : undefined);
 }
 
-export async function bnetChatOnce(body, key, signal) {
-  const resp = await fetch(BNET_BASE + "/chat/completions", {
+export async function extChatOnce(base, body, key, signal) {
+  const resp = await fetch(base + "/chat/completions", {
     method: "POST",
-    headers: bnetHeaders(key),
+    headers: extHeaders(key),
     body: JSON.stringify({ ...body, stream: false }),
     signal,
   });
   if (!resp.ok) throw await parseError(resp);
   return resp.json();
+}
+
+// BeaverNet wrappers (fixed base + queue-info headers).
+export async function bnetMe(key) { return extMe(BNET_BASE, key); }
+export async function bnetModels(key) { return extModels(BNET_BASE, key); }
+export async function bnetChatStream(body, key, cb, signal, prefer) {
+  return extChatStream(BNET_BASE, body, key, cb, signal, prefer, true);
+}
+export async function bnetChatOnce(body, key, signal) {
+  return extChatOnce(BNET_BASE, body, key, signal);
 }
 
 // ---------------------------------------------------------------- MCP bridge

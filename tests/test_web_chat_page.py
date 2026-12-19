@@ -27,6 +27,11 @@ class TestChatPage(unittest.TestCase):
         self.assertIn("default-src 'self'", csp)
         self.assertIn("script-src 'self'", csp)
         self.assertIn("connect-src 'self'", csp)
+        # /chat allows browser-direct external chat endpoints: BeaverNet plus a
+        # user-supplied Custom API (dynamic per-user URL → https/http schemes).
+        self.assertIn("https://net.beaverai.org", csp)
+        self.assertIn("https:", csp)
+        self.assertIn("http:", csp)
         # blob: needed for generated images + TTS audio, nothing wider.
         self.assertIn("img-src 'self' data: blob:", csp)
         self.assertIn("media-src 'self' blob:", csp)
@@ -43,14 +48,15 @@ class TestChatPage(unittest.TestCase):
 
     def test_no_external_origins_in_chat_assets(self):
         # Same-origin only, except the sanctioned BeaverNet endpoint in
-        # api.js and localhost URL examples in UI placeholders. No
-        # third-party services anywhere.
+        # api.js and URL examples in UI placeholders (localhost + the Custom
+        # API "your-host" example). No third-party services hardcoded.
         for name in ["chat.html", "chat/app.js", "chat/api.js", "chat/store.js",
                      "chat/prompt.js", "chat/media.js", "chat/assistant.js",
                      "chat/markdown.js", "chat/highlight.js"]:
             text = (_STATIC / name).read_text()
             stripped = text.replace(_ALLOWED_EXTERNAL, "")
             stripped = stripped.replace("http://127.0.0.1", "").replace("http://localhost", "")
+            stripped = stripped.replace("https://your-host", "")
             self.assertNotIn("http://", stripped, name)
             self.assertNotIn("https://", stripped, name)
 

@@ -35,6 +35,8 @@ const S = {
   samplerPresets: {},
   bnet: { enabled: false, key: "", model: "beaverlite", custom: "" },
   bnetModels: [], bnetLoaded: false, bnetLoading: false, bnetStatus: "", bnetPrefer: "",
+  custom: { enabled: false, url: "", key: "", model: "", custom: "" }, // user-supplied OpenAI-compatible endpoint
+  customModels: [], customLoaded: false, customLoading: false, customStatus: "",
   imgQueue: Promise.resolve(),
   autoAvatar: true, // global per-user pref: auto-generate avatars for new characters
   speakingMsg: null,
@@ -55,7 +57,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219f");
+console.info("[chat] build v=20261219g");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -177,7 +179,7 @@ function mcpAvailable() {
 // endpoint (BeaverNet is text-only here); missing tool lists are fetched
 // lazily, per-server failures degrade to "no tools from that server".
 async function assistantToolDefs(chat) {
-  if (chat.settings.useTools === false || bnetActive() || !mcpAvailable()) {
+  if (chat.settings.useTools === false || remoteActive() || !mcpAvailable()) {
     return { tools: [], map: {} };
   }
   const enabled = S.mcpServers.filter((s) => s.enabled !== false);
@@ -225,10 +227,56 @@ function genMaxTokens(want) {
 function bnetActive() { return !!(S.bnet && S.bnet.enabled); }
 function bnetModel() { return ((S.bnet && (S.bnet.custom || S.bnet.model)) || "beaverlite").trim() || "beaverlite"; }
 async function saveBnet() { await store.setPref(S.ns, "bnet", S.bnet); }
-// Effective max context for the ACTIVE endpoint: the selected BeaverNet
-// model's advertised context_length (for beaverlite/pools, the last answering
-// model when known); otherwise the local server's max_seq_len. Unknown bnet
-// contexts fall back to the server value as an estimate.
+// Custom API: a user-supplied OpenAI-compatible endpoint (URL + key + model),
+// browser-direct like BeaverNet. Mutually exclusive with BeaverNet — enabling
+// one disables the other (setRemote).
+function customActive() { return !!(S.custom && S.custom.enabled); }
+function customModel() { return ((S.custom && (S.custom.custom || S.custom.model)) || "").trim(); }
+function customBase() { return api.normalizeBase(S.custom && S.custom.url); }
+async function saveCustom() { await store.setPref(S.ns, "custom", S.custom); }
+// The active external (browser-direct) endpoint, if any. "local" = the fork.
+function remoteActive() { return bnetActive() || customActive(); }
+function remoteKind() { return customActive() ? "custom" : bnetActive() ? "bnet" : "local"; }
+function remoteLabel() { return customActive() ? "Custom API" : bnetActive() ? "BeaverNet" : ""; }
+function remoteModel() { return customActive() ? customModel() : bnetModel(); }
+function remoteBase() { return customActive() ? customBase() : api.BNET_BASE; }
+function remoteKey() { return customActive() ? ((S.custom && S.custom.key) || "") : ((S.bnet && S.bnet.key) || ""); }
+// Select the chat endpoint: "local" | "bnet" | "custom" (persists both configs).
+async function setRemote(kind) {
+  S.bnet.enabled = kind === "bnet";
+  S.custom.enabled = kind === "custom";
+  S.bnetPrefer = "";
+  await saveBnet();
+  await saveCustom();
+  renderAll();
+}
+// One-shot generation against the active endpoint (local fork or external).
+async function chatOnceAuto(req, signal) {
+  if (remoteActive()) return api.extChatOnce(remoteBase(), api.bnetBody(req, remoteModel()), remoteKey(), signal);
+  return api.chatOnce(req, signal);
+}
+// Streaming generation against the active endpoint. Annotates the assistant
+// message with the answering model; BeaverNet pools also update the prefer hint.
+async function chatStreamAuto(body, cb, signal, asst) {
+  if (customActive()) {
+    const res = await api.extChatStream(customBase(), api.bnetBody(body, customModel()), remoteKey(), cb, signal, null, false);
+    if (res && res.model) asst.bnetModel = res.model;
+    return res;
+  }
+  if (bnetActive()) {
+    const res = await api.bnetChatStream(api.bnetBody(body, bnetModel()), S.bnet.key, cb, signal, S.bnetPrefer);
+    if (res && res.model) {
+      asst.bnetModel = res.model;
+      const asked = bnetModel();
+      if (asked === "beaverlite" || asked.startsWith("@")) S.bnetPrefer = res.model;
+    }
+    return res;
+  }
+  return api.chatStream(body, cb, signal);
+}
+// Effective max context for the ACTIVE endpoint: the selected model's
+// advertised context_length when known (BeaverNet pools use the last answering
+// model); otherwise the local server's max_seq_len as an estimate.
 function activeBnetContext() {
   const name = bnetModel();
   const list = S.bnetModels || [];
@@ -239,8 +287,17 @@ function activeBnetContext() {
   const cl = m && m.limits && m.limits.context_length;
   return cl ? { len: cl, src: m.id } : null;
 }
+function activeCustomContext() {
+  const name = customModel();
+  const m = (S.customModels || []).find((x) => x && x.id === name);
+  const cl = m && ((m.limits && m.limits.context_length) || m.context_length || (m.max_model_len));
+  return cl ? { len: cl, src: m.id } : null;
+}
 function activeContextLen() {
-  if (bnetActive()) {
+  if (customActive()) {
+    const cc = activeCustomContext();
+    if (cc) return cc.len;
+  } else if (bnetActive()) {
     const bc = activeBnetContext();
     if (bc) return bc.len;
   }
@@ -428,6 +485,10 @@ async function loadData() {
   S.chats.sort((a, b) => b.updatedAt - a.updatedAt);
   S.samplerPresets = (await store.getPref(S.ns, "samplerPresets", {})) || {};
   S.bnet = { enabled: false, key: "", model: "beaverlite", custom: "", ...((await store.getPref(S.ns, "bnet", {})) || {}) };
+  S.custom = { enabled: false, url: "", key: "", model: "", custom: "", ...((await store.getPref(S.ns, "custom", {})) || {}) };
+  // The two external endpoints are mutually exclusive; Custom wins if both set.
+  if (S.custom.enabled) S.bnet.enabled = false;
+  S.customModels = []; S.customLoaded = false; S.customStatus = "";
   S.autoAvatar = (await store.getPref(S.ns, "autoAvatar", true)) !== false;
   S.mcpServers = (await store.getPref(S.ns, "mcpServers", [])) || [];
   S.mcpTools = {};
@@ -691,11 +752,13 @@ function renderChatHeader() {
 function renderEndpointBadge() {
   const el = $("endpoint-badge");
   if (!el) return;
-  const bnet = bnetActive();
-  el.textContent = bnet ? "BeaverNet" : "Local";
-  el.classList.toggle("bnet", bnet);
-  el.classList.toggle("local", !bnet);
-  el.title = bnet ? "Chat replies via BeaverNet (" + bnetModel() + ")" : "Chat replies via the local TabbyAPI server";
+  const remote = remoteActive();
+  el.textContent = remote ? remoteLabel() : "Local";
+  el.classList.toggle("bnet", remote);
+  el.classList.toggle("local", !remote);
+  el.title = remote
+    ? "Chat replies via " + remoteLabel() + (remoteModel() ? " (" + remoteModel() + ")" : "")
+    : "Chat replies via the local TabbyAPI server";
 }
 
 function renderComposerOpts() {
@@ -1263,19 +1326,11 @@ async function generateAssistant() {
         },
       };
       const hasImages = body.messages.some((m) => Array.isArray(m.content));
-      const viaBnet = bnetActive() && !hasImages;
-      if (bnetActive() && hasImages) toast("Images in context — this reply uses the local server (BeaverNet is text-only).");
-      let res;
-      if (viaBnet) {
-        res = await api.bnetChatStream(api.bnetBody(body, bnetModel()), S.bnet.key, cb, S.abort.signal, S.bnetPrefer);
-        if (res && res.model) {
-          asst.bnetModel = res.model;
-          const asked = bnetModel();
-          if (asked === "beaverlite" || asked.startsWith("@")) S.bnetPrefer = res.model;
-        }
-      } else {
-        res = await api.chatStream(body, cb, S.abort.signal);
-      }
+      const viaRemote = remoteActive() && !hasImages;
+      if (remoteActive() && hasImages) toast("Images in context — this reply uses the local server (" + remoteLabel() + " is text-only).");
+      const res = viaRemote
+        ? await chatStreamAuto(body, cb, S.abort.signal, asst)
+        : await api.chatStream(body, cb, S.abort.signal);
       if (asst.usage && asst.usage.prompt_tokens) {
         let charsTotal = 0;
         for (const m of body.messages) {
@@ -1356,7 +1411,7 @@ async function generateAssistant() {
         const i = chat.messages.indexOf(asst);
         if (i >= 0) chat.messages.splice(i, 1);
       }
-      toast((bnetActive() ? "BeaverNet: " : "") + api.featureNotice(e), "bad", 7000);
+      toast((remoteActive() ? remoteLabel() + ": " : "") + api.featureNotice(e), "bad", 7000);
     }
   }
 
@@ -1500,7 +1555,7 @@ async function generate() {
   let fixNote = "";
   let asst = null;
   let errored = false;
-  let viaBnet = false;
+  let viaRemote = false;
 
   for (let attempt = 0; ; attempt++) {
     // Build the request BEFORE pushing the streaming placeholder: an empty
@@ -1526,8 +1581,8 @@ async function generate() {
     // Text-only external endpoint: any image in the prompt routes this reply
     // to the local fork instead (vision stays a fork feature).
     const hasImages = body.messages.some((m) => Array.isArray(m.content));
-    viaBnet = bnetActive() && !hasImages;
-    if (bnetActive() && hasImages) toast("Images in context — this reply uses the local server (BeaverNet is text-only).");
+    viaRemote = remoteActive() && !hasImages;
+    if (remoteActive() && hasImages) toast("Images in context — this reply uses the local server (" + remoteLabel() + " is text-only).");
     const cb = {
       onContent: (t) => {
         asst.queue = null;
@@ -1547,17 +1602,9 @@ async function generate() {
     };
     errored = false;
     try {
-      let res;
-      if (viaBnet) {
-        res = await api.bnetChatStream(api.bnetBody(body, bnetModel()), S.bnet.key, cb, S.abort.signal, S.bnetPrefer);
-        if (res && res.model) {
-          asst.bnetModel = res.model;
-          const asked = bnetModel();
-          if (asked === "beaverlite" || asked.startsWith("@")) S.bnetPrefer = res.model;
-        }
-      } else {
-        res = await api.chatStream(body, cb, S.abort.signal);
-      }
+      const res = viaRemote
+        ? await chatStreamAuto(body, cb, S.abort.signal, asst)
+        : await api.chatStream(body, cb, S.abort.signal);
       if (asst.usage && asst.usage.prompt_tokens) {
         let charsTotal = 0;
         for (const m of body.messages) {
@@ -1574,7 +1621,7 @@ async function generate() {
         toast("Generation stopped.");
       } else {
         chat.messages.pop();
-        toast((viaBnet ? "BeaverNet: " : "") + api.featureNotice(e), "bad", 7000);
+        toast((viaRemote ? remoteLabel() + ": " : "") + api.featureNotice(e), "bad", 7000);
       }
     }
     if (errored) break;
@@ -1676,9 +1723,7 @@ function sceneTranscript(chat, cap = 5000) {
 }
 
 async function llmOnce(req) {
-  return bnetActive()
-    ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
-    : await api.chatOnce(req);
+  return chatOnceAuto(req);
 }
 
 // Full character profile grounded in the scene context (the character generator
@@ -1945,9 +1990,7 @@ async function compactChat() {
   toast("Compacting…");
   try {
     const summaryReq = { messages: msgs, max_tokens: 800, temperature: 0.3 };
-    const resp = bnetActive()
-      ? await api.bnetChatOnce(api.bnetBody(summaryReq, bnetModel()), S.bnet.key)
-      : await api.chatOnce(summaryReq);
+    const resp = await chatOnceAuto(summaryReq);
     const summary = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
     if (!summary || !summary.trim()) throw new Error("Empty summary returned.");
     const kept = chat.messages.slice(cut);
@@ -1964,7 +2007,7 @@ async function compactChat() {
     updateCtxMeter();
     toast("Chat compacted. The next message re-prefills once.", "ok");
   } catch (e) {
-    toast("Compaction failed: " + (bnetActive() ? "BeaverNet: " : "") + api.featureNotice(e), "bad", 7000);
+    toast("Compaction failed: " + (remoteActive() ? remoteLabel() + ": " : "") + api.featureNotice(e), "bad", 7000);
   }
 }
 
@@ -2386,8 +2429,8 @@ function panelTools() {
           ? `<p class="cast-warning">The MCP bridge is disabled on this server (mcp.enable).</p>`
           : `<p class="cast-warning">Your key lacks MCP access — an admin can grant it on the console's Keys tab (MCP column).</p>`)
     : "";
-  const bnetNote = bnetActive() && mcpAvailable()
-    ? `<p class="dim small">BeaverNet is the active chat endpoint — tools run only on the local server. Switch the Provider tab to Local to use them.</p>`
+  const bnetNote = remoteActive() && mcpAvailable()
+    ? `<p class="dim small">${h(remoteLabel())} is the active chat endpoint — tools run only on the local server. Switch the Provider tab to Local to use them.</p>`
     : "";
   return `
     <h4>MCP servers</h4>
@@ -2661,9 +2704,9 @@ function panelRules() {
     `<div class="rule-row"><input data-stop="${i}" value="${h(p)}"><button class="icon-btn stop-del" data-i="${i}">✕</button></div>`
   ).join("");
   const enabledPresets = new Set(s.banPresets || []);
-  const presetBnet = bnetActive();
+  const presetRemote = remoteActive();
   const presetRows = PR.BAN_PRESETS.map((p) =>
-    `<label class="check"><input type="checkbox" data-ban-preset="${p.id}" ${enabledPresets.has(p.id) ? "checked" : ""} ${presetBnet ? "disabled" : ""}>
+    `<label class="check"><input type="checkbox" data-ban-preset="${p.id}" ${enabledPresets.has(p.id) ? "checked" : ""} ${presetRemote ? "disabled" : ""}>
       <span>${h(p.label)} <span class="dim small">${h(p.desc)}</span></span></label>`
   ).join("");
   return `
@@ -2671,7 +2714,7 @@ function panelRules() {
     <ul class="plain small">${serverRules.map((r) => `<li>${h(r)}</li>`).join("") || "<li class='dim'>none configured</li>"}</ul>
     <h4>Preset rules (antislop) — opt-in</h4>
     ${presetRows}
-    <p class="dim small">Off by default. Enabled presets are sent as <span class="mono">ban_regex</span> together with your custom patterns below (replacing the server defaults for this chat).${presetBnet ? " <strong>Not available via BeaverNet</strong> — the text-only endpoint strips ban_regex; switch to the local server to use them." : ""}</p>
+    <p class="dim small">Off by default. Enabled presets are sent as <span class="mono">ban_regex</span> together with your custom patterns below (replacing the server defaults for this chat).${presetRemote ? " <strong>Not available via " + h(remoteLabel()) + "</strong> — the text-only endpoint strips ban_regex; switch to the local server to use them." : ""}</p>
     <h4>Custom ban regex (this chat)</h4>
     ${banRows}
     <button class="secondary small" id="ban-add">+ Add pattern</button>
@@ -2788,23 +2831,84 @@ function panelProvider() {
     const info = [lim.context_length ? `ctx ${lim.context_length}` : "", lim.max_tokens ? `max ${lim.max_tokens}` : "", m.unstable ? "unstable" : ""].filter(Boolean).join(" · ");
     return `<option value="${h(m.id)}" ${b.model === m.id ? "selected" : ""}>${h(m.id)}${m.is_pool ? " (my pool)" : ""}${info ? " — " + h(info) : ""}</option>`;
   }).join("");
+  const cu = S.custom || {};
+  const kind = remoteKind();
+  const cuOpts = (S.customModels || [])
+    .filter((m) => m && m.id)
+    .map((m) => {
+      const cl = (m.limits && m.limits.context_length) || m.context_length || m.max_model_len;
+      return `<option value="${h(m.id)}" ${cu.model === m.id ? "selected" : ""}>${h(m.id)}${cl ? " — ctx " + cl : ""}</option>`;
+    }).join("");
   return `
     ${S.bnetOnly ? `<div class="provider-login">
       <p class="dim small">You're in <strong>BeaverNet-only mode</strong> (LLM chat only). Log into the TabbyAPI server to unlock embeddings, rerank, vision, TTS and image generation.</p>
       <button class="primary small" id="provider-login">Login to TabbyAPI server</button>
     </div>` : ""}
-    <h4>BeaverNet — optional chat endpoint</h4>
-    <p class="dim small">Route chat replies through <strong>net.beaverai.org</strong> (OpenAI-compatible community providers). <strong>Text only</strong>: chat text goes straight from this browser to BeaverNet — this server never sees it. Embeddings, rerank, TTS and image generation always stay on this server. Your key is stored only in this browser.</p>
-    <label class="check"><input type="checkbox" id="bn-enable" ${b.enabled ? "checked" : ""}> Use BeaverNet for chat replies</label>
-    <label>API key (bn-…)</label>
-    <input id="bn-key" type="password" value="${h(b.key || "")}" placeholder="bn-… — empty = keyless (512-token cap)">
-    <div class="row"><button class="secondary small" id="bn-check">Check key</button><span class="dim small" id="bn-key-status"></span></div>
-    <label>Model / provider</label>
-    <select id="bn-model"><option value="beaverlite" ${!b.model || b.model === "beaverlite" ? "selected" : ""}>Automatic (beaverlite)</option>${modelOpts}</select>
-    <div class="row"><button class="secondary small" id="bn-refresh">Refresh models</button><span class="dim small" id="bn-status">${h(S.bnetStatus || "")}</span></div>
-    <label>Custom model or pool (optional)</label>
-    <input id="bn-custom" value="${h(b.custom || "")}" placeholder="provider/model or @pool — overrides the dropdown">
-    <p class="dim small">Changes apply to the next message. Replies with images in context use the local server. Get a key at net.beaverai.org/account.</p>`;
+    <h4>Chat endpoint</h4>
+    <p class="dim small"><strong>Local</strong> uses this TabbyAPI server (all features). <strong>BeaverNet</strong> and <strong>Custom API</strong> are browser-direct, <strong>text-only</strong> endpoints — chat text goes straight from this browser to the endpoint and this server never sees it. Embeddings, rerank, TTS and image generation always stay on this server. Keys are stored only in this browser.</p>
+    <select id="provider-mode" ${S.bnetOnly ? "disabled" : ""}>
+      <option value="local" ${kind === "local" ? "selected" : ""}>Local — this TabbyAPI server</option>
+      <option value="bnet" ${kind === "bnet" ? "selected" : ""}>BeaverNet — net.beaverai.org</option>
+      <option value="custom" ${kind === "custom" ? "selected" : ""}>Custom API — your own endpoint</option>
+    </select>
+    <div id="provider-bnet" ${kind === "custom" ? "hidden" : ""}>
+      <h4>BeaverNet</h4>
+      <p class="dim small">OpenAI-compatible community providers at <strong>net.beaverai.org</strong>. Get a key at net.beaverai.org/account.</p>
+      <label>API key (bn-…)</label>
+      <input id="bn-key" type="password" value="${h(b.key || "")}" placeholder="bn-… — empty = keyless (512-token cap)">
+      <div class="row"><button class="secondary small" id="bn-check">Check key</button><span class="dim small" id="bn-key-status"></span></div>
+      <label>Model / provider</label>
+      <select id="bn-model"><option value="beaverlite" ${!b.model || b.model === "beaverlite" ? "selected" : ""}>Automatic (beaverlite)</option>${modelOpts}</select>
+      <div class="row"><button class="secondary small" id="bn-refresh">Refresh models</button><span class="dim small" id="bn-status">${h(S.bnetStatus || "")}</span></div>
+      <label>Custom model or pool (optional)</label>
+      <input id="bn-custom" value="${h(b.custom || "")}" placeholder="provider/model or @pool — overrides the dropdown">
+    </div>
+    <div id="provider-custom" ${kind !== "custom" ? "hidden" : ""}>
+      <h4>Custom API — your own endpoint</h4>
+      <p class="dim small">Any OpenAI-compatible API (vLLM, llama.cpp, OpenRouter, …). Enter the base URL (usually ending in <span class="mono">/v1</span>) and your API key. Requests go straight from this browser to that URL — nothing is proxied through this server.</p>
+      <label>Base URL</label>
+      <input id="cu-url" value="${h(cu.url || "")}" placeholder="https://your-host/v1">
+      <label>API key</label>
+      <input id="cu-key" type="password" value="${h(cu.key || "")}" placeholder="your API key">
+      <div class="row"><button class="secondary small" id="cu-check">Check connection</button><span class="dim small" id="cu-key-status"></span></div>
+      <label>Model</label>
+      <select id="cu-model"><option value="" ${!cu.model ? "selected" : ""}>— pick or enter a model —</option>${cuOpts}</select>
+      <div class="row"><button class="secondary small" id="cu-refresh">Refresh models</button><span class="dim small" id="cu-status">${h(S.customStatus || "")}</span></div>
+      <label>Model name (optional override)</label>
+      <input id="cu-custom" value="${h(cu.custom || "")}" placeholder="model id — overrides the dropdown">
+    </div>
+    <p class="dim small">Changes apply to the next message. Replies with images in context use the local server (external endpoints are text-only).</p>`;
+}
+
+async function refreshCustomModels() {
+  if (S.customLoading) return;
+  const base = customBase();
+  if (!base) {
+    S.customStatus = "Enter a base URL first.";
+    if (S.panelTab === "provider") renderPanel();
+    return;
+  }
+  S.customLoading = true;
+  S.customStatus = "Loading models…";
+  if (S.panelTab === "provider") renderPanel();
+  try {
+    const list = await api.extModels(base, S.custom.key);
+    S.customModels = list;
+    S.customLoaded = true;
+    const ids = new Set(list.map((m) => m && m.id));
+    if (S.custom.model && !ids.has(S.custom.model)) {
+      S.custom.model = "";
+      await saveCustom();
+      S.customStatus = `${list.length} models — saved model unavailable, pick one`;
+    } else {
+      S.customStatus = `${list.length} models loaded`;
+    }
+  } catch (e) {
+    S.customStatus = "Model list failed: " + api.featureNotice(e);
+  }
+  S.customLoading = false;
+  updateCtxMeter();
+  if (S.panelTab === "provider") renderPanel();
 }
 
 async function refreshBnetModels() {
@@ -2856,7 +2960,7 @@ function panelAdvanced() {
       <div><span>Estimated prompt</span><span>~${used.toLocaleString()} tok</span></div>
       <div><span>Budget (max context − reserve)</span><span>${budget.toLocaleString()} tok</span></div>
       <div><span>Calibration (tok/char)</span><span>${S.chat.calib ? S.chat.calib.toFixed(4) : "uncalibrated"}</span></div>
-      <div><span>${bnetActive() ? (activeBnetContext() ? "BeaverNet context (" + h(activeBnetContext().src) + ")" : "BeaverNet context (estimate)") : "Server max_seq_len"}</span><span>${activeContextLen().toLocaleString()}</span></div>
+      <div><span>${remoteActive() ? (remoteKind() === "custom" ? (activeCustomContext() ? "Custom API context (" + h(activeCustomContext().src) + ")" : "Custom API context (estimate)") : (activeBnetContext() ? "BeaverNet context (" + h(activeBnetContext().src) + ")" : "BeaverNet context (estimate)")) : "Server max_seq_len"}</span><span>${activeContextLen().toLocaleString()}</span></div>
     </div>
     <p class="dim small">Continuations are append-only → cached K/V is reused, no re-prefill. Edits to old messages or the system block reprocess their suffix.</p>
     <h4>Data — global backup / restore</h4>
@@ -2997,13 +3101,15 @@ function bindPanel(body) {
   const on = (id, fn) => { const el = body.querySelector("#" + id); if (el) el.addEventListener("click", fn); };
   // Login to TabbyAPI from BeaverNet-only mode (replaces the removed banner).
   on("provider-login", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
-  // BeaverNet provider (global per-user prefs, browser-only)
-  const bnEnable = body.querySelector("#bn-enable");
-  if (bnEnable) {
-    const keyInp = body.querySelector("#bn-key");
+  // Chat endpoint selector (Local / BeaverNet / Custom API) — global per-user
+  // prefs, browser-only. The two external endpoints are mutually exclusive.
+  const modeSel = body.querySelector("#provider-mode");
+  if (modeSel) modeSel.addEventListener("change", async () => { await setRemote(modeSel.value); renderPanel(); });
+  // BeaverNet config
+  const keyInp = body.querySelector("#bn-key");
+  if (keyInp) {
     const modelSel = body.querySelector("#bn-model");
     const customInp = body.querySelector("#bn-custom");
-    bnEnable.addEventListener("change", async () => { S.bnet.enabled = bnEnable.checked; S.bnetPrefer = ""; await saveBnet(); updateCtxMeter(); });
     keyInp.addEventListener("change", async () => {
       const k = keyInp.value.trim();
       if (S.bnetOnly) {
@@ -3029,7 +3135,37 @@ function bindPanel(body) {
       }
     });
     on("bn-refresh", () => refreshBnetModels());
-    if (!S.bnetLoaded && !S.bnetLoading) refreshBnetModels();
+    if (bnetActive() && !S.bnetLoaded && !S.bnetLoading) refreshBnetModels();
+  }
+  // Custom API config (user-supplied OpenAI-compatible endpoint)
+  const cuUrl = body.querySelector("#cu-url");
+  if (cuUrl) {
+    const cuKey = body.querySelector("#cu-key");
+    const cuModelSel = body.querySelector("#cu-model");
+    const cuCustom = body.querySelector("#cu-custom");
+    cuUrl.addEventListener("change", async () => { S.custom.url = cuUrl.value.trim(); S.customLoaded = false; await saveCustom(); });
+    cuKey.addEventListener("change", async () => { S.custom.key = cuKey.value.trim(); await saveCustom(); });
+    cuModelSel.addEventListener("change", async () => { S.custom.model = cuModelSel.value; await saveCustom(); updateCtxMeter(); });
+    cuCustom.addEventListener("change", async () => { S.custom.custom = cuCustom.value.trim(); await saveCustom(); updateCtxMeter(); });
+    on("cu-check", async () => {
+      const st = body.querySelector("#cu-key-status");
+      S.custom.url = cuUrl.value.trim();
+      S.custom.key = cuKey.value.trim();
+      await saveCustom();
+      const base = customBase();
+      if (!base) { st.textContent = "Enter a base URL first."; return; }
+      st.textContent = "Checking…";
+      try {
+        const list = await api.extModels(base, S.custom.key);
+        S.customModels = list; S.customLoaded = true;
+        S.customStatus = "✓ Connected — " + list.length + " models";
+        renderPanel();
+      } catch (e) {
+        st.textContent = e.status === 401 ? "Invalid key (401)." : e.status === 403 ? "Forbidden (403)." : api.featureNotice(e);
+      }
+    });
+    on("cu-refresh", () => refreshCustomModels());
+    if (customActive() && customBase() && !S.customLoaded && !S.customLoading) refreshCustomModels();
   }
   on("narration-reset", async () => { S.chat.narrationPrompt = ""; await saveChat(); renderPanel(); });
   on("compact-now", compactChat);
@@ -3308,9 +3444,7 @@ function generateCharacterDialog() {
         // token budget goes to the character (see generateBookDialog).
         reasoning_effort: "none",
       };
-      const resp = bnetActive()
-        ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
-        : await api.chatOnce(req);
+      const resp = await chatOnceAuto(req);
       cgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
@@ -3326,7 +3460,7 @@ function generateCharacterDialog() {
       const limit = cgFinish === "length"
         ? " — the reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
         : "";
-      status.textContent = "Generation failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e)) + limit;
+      status.textContent = "Generation failed: " + (remoteActive() ? remoteLabel() + ": " : "") + (e.message || api.featureNotice(e)) + limit;
     } finally {
       go.disabled = false;
     }
@@ -3406,9 +3540,7 @@ function generateBookDialog() {
         // thought channel, and thought tokens would eat the JSON's budget.
         reasoning_effort: "none",
       };
-      const resp = bnetActive()
-        ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
-        : await api.chatOnce(req);
+      const resp = await chatOnceAuto(req);
       finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
@@ -3428,7 +3560,7 @@ function generateBookDialog() {
       const limit = finish === "length"
         ? " — the reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
         : "";
-      status.textContent = "Generation failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e)) + limit;
+      status.textContent = "Generation failed: " + (remoteActive() ? remoteLabel() + ": " : "") + (e.message || api.featureNotice(e)) + limit;
     } finally {
       go.disabled = false;
     }
@@ -3457,9 +3589,7 @@ async function scenarioGen(messages) {
     frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
     reasoning_effort: "none",
   };
-  const resp = bnetActive()
-    ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
-    : await api.chatOnce(req);
+  const resp = await chatOnceAuto(req);
   const finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
   const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
   if (!text || !text.trim()) throw new Error("Empty reply returned.");
@@ -3573,7 +3703,7 @@ function scenarioDialog() {
       const limit = finish === "length"
         ? " — a reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
         : "";
-      status.textContent = "Build failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e)) + limit;
+      status.textContent = "Build failed: " + (remoteActive() ? remoteLabel() + ": " : "") + (e.message || api.featureNotice(e)) + limit;
     } finally {
       go.disabled = false;
     }

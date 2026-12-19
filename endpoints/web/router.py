@@ -90,9 +90,13 @@ async def admin_page():
 @router.get("/chat", include_in_schema=False)
 async def chat_page():
     _web_enabled()
-    # BeaverNet is an optional external chat endpoint the browser calls
-    # directly (text only); allow just that origin, and only on /chat.
-    return _page("chat.html", extra_connect_src="https://net.beaverai.org")
+    # Optional external chat endpoints the browser calls directly (text only):
+    # BeaverNet (net.beaverai.org) and a user-supplied Custom API (any
+    # OpenAI-compatible URL). The custom URL is per-user and dynamic, so allow
+    # the https/http schemes broadly on /chat only; the key never touches this
+    # server. (http endpoints are still subject to the browser's mixed-content
+    # rules when /chat is served over https.)
+    return _page("chat.html", extra_connect_src="https://net.beaverai.org https: http:")
 
 
 @router.get("/sw.js", include_in_schema=False)
