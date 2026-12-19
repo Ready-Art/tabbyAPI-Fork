@@ -151,16 +151,19 @@ export function randomSeedInt() {
 // fingerprints ("Name — core concept") the model must not reuse.
 export function buildGenMessages(userPrompt, seed, avoid = []) {
   const idea = (userPrompt || "").trim();
-  const system =
-    "You are a character designer for interactive roleplay. You invent vivid, specific, " +
-    "believable characters. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, " +
-    "Seraphina, etc.) or generic archetypes. You always incorporate the REQUIRED elements " +
-    "exactly, and you avoid anything on the AVOID list. You output ONLY a single JSON object, " +
-    "no prose, no code fences.";
-  const required =
-    `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
-    `- Name: use exactly "${seed.name}".\n` +
-    `- Core concept: ${seed.archetype} ${seed.twist}.\n` +
+  const system = idea
+    ? "You are a character designer for interactive roleplay. You invent vivid, specific, " +
+      "believable characters. The user's CORE CONCEPT is mandatory: the character must BE that " +
+      "concept, never a different one. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, " +
+      "Thorne, Seraphina, etc.). You avoid anything on the AVOID list. You output ONLY a single " +
+      "JSON object, no prose, no code fences."
+    : "You are a character designer for interactive roleplay. You invent vivid, specific, " +
+      "believable characters. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, " +
+      "Seraphina, etc.) or generic archetypes. You always incorporate the REQUIRED elements " +
+      "exactly, and you avoid anything on the AVOID list. You output ONLY a single JSON object, " +
+      "no prose, no code fences.";
+  const details =
+    `- ${idea ? "Archetype hint" : "Core concept"}: ${seed.archetype} ${seed.twist}.\n` +
     `- They carry/keep: ${seed.object}.\n` +
     `- A habit: ${seed.habit}.\n` +
     `- A private fear: ${seed.fear}.\n` +
@@ -170,18 +173,30 @@ export function buildGenMessages(userPrompt, seed, avoid = []) {
     `- Manner of speech: ${seed.voice}.\n` +
     `- A physical detail: ${seed.appearance}.\n` +
     `- Their world/setting leans toward: ${seed.setting}.\n`;
+  const required = idea
+    ? `CORE CONCEPT (mandatory — the character MUST be this):\n${idea}\n\n` +
+      `- Name: use exactly "${seed.name}".\n` +
+      `\nFLAVOR DETAILS (random texture, NOT identity): weave in the ones that fit the core ` +
+      `concept; adapt or drop any that conflicts with it. No flavor detail may change who the ` +
+      `character is — the core concept decides that.\n` +
+      details
+    : `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
+      `- Name: use exactly "${seed.name}".\n` +
+      details;
   const avoidBlock = avoid.length
     ? `\nAVOID — do NOT reuse these names or core concepts from recent characters:\n` +
       avoid.map((a) => `- ${a}`).join("\n") + "\n"
     : "";
   const userIdea = idea
-    ? `\nThe user's idea (build on it, but keep ALL required elements): ${idea}\n`
+    ? ""
     : `\nNo specific idea was given — invent freely around the required elements.\n`;
   const schema =
     `\nReturn ONLY a JSON object with exactly these string fields:\n` +
     `{\n` +
     `  "name": "${seed.name}",\n` +
-    `  "description": "5-8 sentences: who they are NOW — occupation, current situation, reputation, and what brings them into contact with the user; weave in the object, secret and motivation",\n` +
+    `  "description": "${idea
+      ? "5-8 sentences grounded FIRST in the core concept: who they are NOW — occupation, current situation, reputation, and what brings them into contact with the user; weave in the object, secret and motivation where they fit"
+      : "5-8 sentences: who they are NOW — occupation, current situation, reputation, and what brings them into contact with the user; weave in the object, secret and motivation"}",\n` +
     `  "backstory": "4-7 sentences of formative history: where they came from, the events that shaped them, how the kept object and the secret entered their life, what they lost or left behind",\n` +
     `  "personality": "5-8 sentences of outward behaviour: how they speak, act and treat strangers vs friends vs enemies; habits, values, pet peeves, how the flaw shows in daily life (the mask)",\n` +
     `  "speechStyle": "3-5 sentences: vocabulary, rhythm, verbal tics and what they never say; include 2-3 short signature lines they actually use",\n` +
@@ -304,15 +319,7 @@ export function drawPersonaSeed() {
 // recent persona fingerprints ("Name — core concept") the model must not reuse.
 export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
   const idea = (userPrompt || "").trim();
-  const system =
-    "You are a persona designer for interactive roleplay. You invent the character the USER " +
-    "plays — their identity in the story, which the narrator must never speak, act or decide for. " +
-    "You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, Seraphina, etc.) or generic " +
-    "archetypes. You always incorporate the REQUIRED elements exactly, and you avoid anything on " +
-    "the AVOID list. You output ONLY a single JSON object, no prose, no code fences.";
-  const required =
-    `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
-    `- Name: use exactly "${seed.name}".\n` +
+  const details =
     `- Background: ${seed.origin}.\n` +
     `- Core temperament: ${seed.trait}.\n` +
     `- A practical skill: ${seed.skill}.\n` +
@@ -328,9 +335,47 @@ export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
     ? `\nAVOID — do NOT reuse these names or core concepts from recent personas:\n` +
       avoid.map((a) => `- ${a}`).join("\n") + "\n"
     : "";
-  const userIdea = idea
-    ? `\nThe user's idea (build on it, but keep ALL required elements): ${idea}\n`
-    : `\nNo specific idea was given — invent freely around the required elements.\n`;
+  if (idea) {
+    // Idea-first: the user's concept IS the persona. The random seed only adds
+    // texture — identity-level draws (background, story hook) must yield to the
+    // idea, or the mandatory-seed engine silently overwrites it.
+    const system =
+      "You are a persona designer for interactive roleplay. You invent the character the USER " +
+      "plays — their identity in the story, which the narrator must never speak, act or decide for. " +
+      "The user's CORE CONCEPT is mandatory: the persona must BE that character, never a different " +
+      "one. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, Seraphina, etc.). You " +
+      "avoid anything on the AVOID list. You output ONLY a single JSON object, no prose, no code fences.";
+    const user =
+      `CORE CONCEPT (mandatory — the persona MUST be this):\n${idea}\n\n` +
+      `- Name: use exactly "${seed.name}".\n` +
+      avoidBlock +
+      `\nFLAVOR DETAILS (random texture, NOT identity): weave in the ones that fit the core ` +
+      `concept; adapt or drop any that conflicts with it. No flavor detail may change who the ` +
+      `character is or what brings them into the story — the core concept decides that.\n` +
+      details +
+      `\nReturn ONLY a JSON object with exactly these string fields:\n` +
+      `{\n` +
+      `  "name": "${seed.name}",\n` +
+      `  "description": "5-8 sentences in third person, grounded FIRST in the core concept: who the user's character is NOW — background and current situation, temperament and how they come across, speech manner, a physical detail; weave in the habit, fear, secret, flaw, skill and motivation where they fit; end with what brings them into the story. This text is shown to the narrator as the user's identity, so write a profile, not instructions and not an opening scene"\n` +
+      `}\n` +
+      `Keep it specific and concrete; no clichés, no purple prose. The secret and fear should ` +
+      `genuinely complicate the outward temperament, not just decorate it.`;
+    return [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ];
+  }
+  const system =
+    "You are a persona designer for interactive roleplay. You invent the character the USER " +
+    "plays — their identity in the story, which the narrator must never speak, act or decide for. " +
+    "You NEVER reuse stock fantasy names (Elara, Kael, Lyra, Thorne, Seraphina, etc.) or generic " +
+    "archetypes. You always incorporate the REQUIRED elements exactly, and you avoid anything on " +
+    "the AVOID list. You output ONLY a single JSON object, no prose, no code fences.";
+  const required =
+    `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
+    `- Name: use exactly "${seed.name}".\n` +
+    details;
+  const userIdea = `\nNo specific idea was given — invent freely around the required elements.\n`;
   const schema =
     `\nReturn ONLY a JSON object with exactly these string fields:\n` +
     `{\n` +
@@ -529,14 +574,18 @@ export function drawBookSeed() {
 // recent book fingerprints ("Name — core concept") the model must not reuse.
 export function buildBookGenMessages(userPrompt, seed, avoid = []) {
   const idea = (userPrompt || "").trim();
-  const system =
-    "You are a worldbuilder for interactive roleplay. You design lorebooks: sets of concrete " +
-    "world facts a narrator draws on mid-scene. You NEVER reuse stock fantasy kingdoms " +
-    "(Eldoria, Valoria, etc.) or generic lore. You always incorporate the REQUIRED elements " +
-    "exactly, and you avoid anything on the AVOID list. You output ONLY a single JSON object, " +
-    "no prose, no code fences.";
-  const required =
-    `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
+  const system = idea
+    ? "You are a worldbuilder for interactive roleplay. You design lorebooks: sets of concrete " +
+      "world facts a narrator draws on mid-scene. The user's CORE CONCEPT is mandatory: the setting " +
+      "must BE that concept, never a different one. You NEVER reuse stock fantasy kingdoms " +
+      "(Eldoria, Valoria, etc.). You avoid anything on the AVOID list. You output ONLY a single " +
+      "JSON object, no prose, no code fences."
+    : "You are a worldbuilder for interactive roleplay. You design lorebooks: sets of concrete " +
+      "world facts a narrator draws on mid-scene. You NEVER reuse stock fantasy kingdoms " +
+      "(Eldoria, Valoria, etc.) or generic lore. You always incorporate the REQUIRED elements " +
+      "exactly, and you avoid anything on the AVOID list. You output ONLY a single JSON object, " +
+      "no prose, no code fences.";
+  const details =
     `- Genre: ${seed.genre}.\n` +
     `- Era: ${seed.era}.\n` +
     `- Tone: ${seed.tone}.\n` +
@@ -546,12 +595,20 @@ export function buildBookGenMessages(userPrompt, seed, avoid = []) {
     `- A local custom: ${seed.custom}.\n` +
     `- A hidden truth: ${seed.secret}.\n` +
     `- A wonder or anomaly: ${seed.wonder}.\n`;
+  const required = idea
+    ? `CORE CONCEPT (mandatory — the setting MUST be this):\n${idea}\n` +
+      `\nFLAVOR DETAILS (random texture, NOT identity): weave in the ones that fit the core ` +
+      `concept; adapt or drop any that conflicts with it. No flavor detail may change what the ` +
+      `setting is — the core concept decides that.\n` +
+      details
+    : `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
+      details;
   const avoidBlock = avoid.length
     ? `\nAVOID — do NOT reuse these names or core concepts from recent lorebooks:\n` +
       avoid.map((a) => `- ${a}`).join("\n") + "\n"
     : "";
   const userIdea = idea
-    ? `\nThe user's idea (build on it, but keep ALL required elements): ${idea}\n`
+    ? ""
     : `\nNo specific idea was given — invent freely around the required elements.\n`;
   const schema =
     `\nReturn ONLY a JSON object with exactly these fields:\n` +
@@ -571,7 +628,9 @@ export function buildBookGenMessages(userPrompt, seed, avoid = []) {
     `Rules for the entries:\n` +
     `- 10-14 entries total.\n` +
     `- Exactly 1-2 entries with "constant": true — the world overview and (optionally) the core premise; they sit in every prompt, so keep them tight and foundational. All other entries "constant": false.\n` +
-    `- Cover: the world overview; 2-3 distinct locations; the major faction plus 1-2 other groups; 2-3 notable NPCs (named, with motives); a formative historical event; the local custom; the magic/technology/rules of the world; the central conflict; the hidden truth; everyday life (food, work, money, travel).\n` +
+    (idea
+      ? `- Cover, all grounded in the core concept: the world overview; 2-3 distinct locations; the major faction plus 1-2 other groups; 2-3 notable NPCs (named, with motives); a formative historical event; local customs; the magic/technology/rules of the world; the central conflict; a hidden truth; everyday life (food, work, money, travel).\n`
+      : `- Cover: the world overview; 2-3 distinct locations; the major faction plus 1-2 other groups; 2-3 notable NPCs (named, with motives); a formative historical event; the local custom; the magic/technology/rules of the world; the central conflict; the hidden truth; everyday life (food, work, money, travel).\n`) +
     `- Keys must be words characters would actually say in-scene; include proper names. Do not use the same key set for every entry.\n` +
     `- "order": lower numbers inject first; use 10-90 for foundational entries, 100 for the rest.\n` +
     `- Every entry specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.`;

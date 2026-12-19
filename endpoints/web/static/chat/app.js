@@ -62,7 +62,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219k");
+console.info("[chat] build v=20261219l");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -3776,7 +3776,7 @@ function generateCharacterDialog() {
      <div class="modal-body">
       <label>Your idea (optional)</label>
       <textarea id="cg-prompt" rows="3" placeholder="e.g. a grumpy dwarf who repairs broken music boxes"></textarea>
-      <p class="dim small">Each generation draws a fresh random seed (a unique name + concrete details) and avoids your recent characters, so results stay distinct. Uses the active chat endpoint (local server or BeaverNet).</p>
+      <p class="dim small">Each generation draws a fresh random seed (a unique name + concrete details) and avoids your recent characters, so results stay distinct. Your idea, when given, is the mandatory core concept — the random details only add texture. Uses the active chat endpoint (local server or BeaverNet).</p>
       <div id="cg-status" class="dim small"></div>
       <div id="cg-result" hidden>
         <div class="cg-preview"><strong id="cg-name"></strong><p id="cg-desc" class="dim small"></p></div>
@@ -3872,7 +3872,7 @@ function generatePersonaDialog() {
      <div class="modal-body">
       <label>Your idea (optional)</label>
       <textarea id="pg-prompt" rows="3" placeholder="e.g. a retired ship's cook looking for the vessel that sank with her savings"></textarea>
-      <p class="dim small">Invents the character YOU play ({{user}} / {{persona}} in prompts). Each generation draws a fresh random seed (a unique name + concrete details) and avoids your recent personas, so results stay distinct. Uses the active chat endpoint (local server or BeaverNet).</p>
+      <p class="dim small">Invents the character YOU play ({{user}} / {{persona}} in prompts). Each generation draws a fresh random seed (a unique name + concrete details) and avoids your recent personas, so results stay distinct. Your idea, when given, is the mandatory core concept — the random details only add texture. Uses the active chat endpoint (local server or BeaverNet).</p>
       <div id="pg-status" class="dim small"></div>
       <div id="pg-result" hidden>
         <div class="cg-preview"><strong id="pg-name"></strong><p id="pg-desc" class="dim small"></p></div>
@@ -3963,7 +3963,7 @@ function generateBookDialog() {
      <div class="modal-body">
       <label>Your idea (optional)</label>
       <textarea id="bg-prompt" rows="3" placeholder="e.g. a desert trade empire built around forgotten water machines"></textarea>
-      <p class="dim small">Each generation draws a fresh random world seed (genre, era, conflict, faction, custom, secret…) and avoids your recent lorebooks, so settings stay distinct. Entries are detailed world facts with trigger keys; 1-2 constant entries anchor every prompt. Uses the active chat endpoint (local server or BeaverNet).</p>
+      <p class="dim small">Each generation draws a fresh random world seed (genre, era, conflict, faction, custom, secret…) and avoids your recent lorebooks, so settings stay distinct. Your idea, when given, is the mandatory core concept — the random details only add texture. Entries are detailed world facts with trigger keys; 1-2 constant entries anchor every prompt. Uses the active chat endpoint (local server or BeaverNet).</p>
       <div id="bg-status" class="dim small"></div>
       <div id="bg-result" hidden>
         <div class="cg-preview"><strong id="bg-name"></strong><p id="bg-desc" class="dim small"></p></div>

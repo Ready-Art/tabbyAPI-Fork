@@ -48,9 +48,18 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(msgs[1].content.includes("150-300 words"), "firstMessage length guidance");
   ok(msgs[1].content.includes("4-6 short <START> exchanges"), "exampleDialogue range guidance");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "system demands JSON only");
+  ok(msgs[1].content.startsWith("CORE CONCEPT (mandatory"), "idea-first: core concept leads the prompt");
+  ok(msgs[1].content.indexOf("a grumpy dwarf") < msgs[1].content.indexOf(seed.object), "idea precedes the random flavor details");
+  ok(msgs[1].content.includes("FLAVOR DETAILS") && msgs[1].content.includes("adapt or drop"), "flavor details may yield to the idea");
+  ok(msgs[0].content.includes("CORE CONCEPT is mandatory"), "system makes the idea mandatory");
+  ok(!msgs[1].content.includes("REQUIRED ELEMENTS"), "idea path drops the mandatory-seed framing");
+  ok(msgs[1].content.includes("grounded FIRST in the core concept"), "description schema grounded in the idea");
   const noIdea = CG.buildGenMessages("", seed, []);
   ok(noIdea[1].content.includes("invent freely"), "empty idea → invent freely");
   ok(!noIdea[1].content.includes("AVOID"), "empty avoid-list → no AVOID block");
+  ok(noIdea[1].content.includes("REQUIRED ELEMENTS (incorporate ALL of them, naturally)"), "no-idea path keeps the mandatory-seed engine");
+  ok(noIdea[0].content.includes("always incorporate the REQUIRED elements exactly"), "no-idea system unchanged");
+  ok(!noIdea[1].content.includes("CORE CONCEPT"), "no-idea path has no core-concept block");
 }
 
 // ---------------------------------------------------------------- parse
@@ -143,9 +152,17 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(msgs[1].content.includes('"description"'), "persona schema requests description");
   ok(!msgs[1].content.includes('"firstMessage"'), "persona schema has no character-only fields");
   ok(msgs[1].content.includes("5-8 sentences"), "persona description length guidance");
+  ok(msgs[1].content.startsWith("CORE CONCEPT (mandatory"), "persona idea-first: core concept leads");
+  ok(msgs[1].content.indexOf("a retired ship's cook") < msgs[1].content.indexOf(seed.origin), "persona idea precedes flavor details");
+  ok(msgs[1].content.includes("FLAVOR DETAILS") && msgs[1].content.includes("adapt or drop"), "persona flavor details may yield");
+  ok(msgs[0].content.includes("CORE CONCEPT is mandatory"), "persona system makes the idea mandatory");
+  ok(msgs[1].content.includes("grounded FIRST in the core concept"), "persona description grounded in the idea");
+  ok(!msgs[1].content.includes("REQUIRED ELEMENTS"), "persona idea path drops mandatory-seed framing");
   const noIdea = CG.buildPersonaGenMessages("", seed, []);
   ok(noIdea[1].content.includes("invent freely"), "persona empty idea → invent freely");
   ok(!noIdea[1].content.includes("AVOID"), "persona empty avoid-list → no AVOID block");
+  ok(noIdea[1].content.includes("REQUIRED ELEMENTS (incorporate ALL of them, naturally)"), "persona no-idea keeps mandatory-seed engine");
+  ok(!noIdea[1].content.includes("CORE CONCEPT"), "persona no-idea has no core-concept block");
 }
 
 {

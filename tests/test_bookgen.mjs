@@ -33,9 +33,18 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(msgs[1].content.includes("Exactly 1-2 entries"), "constant-entry guidance");
   ok(msgs[1].content.includes("4-8 sentences"), "detailed content guidance");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "system demands JSON only");
+  ok(msgs[1].content.startsWith("CORE CONCEPT (mandatory"), "idea-first: core concept leads the prompt");
+  ok(msgs[1].content.indexOf("a desert trade empire") < msgs[1].content.indexOf(seed.genre), "idea precedes the random flavor details");
+  ok(msgs[1].content.includes("FLAVOR DETAILS") && msgs[1].content.includes("adapt or drop"), "flavor details may yield to the idea");
+  ok(msgs[0].content.includes("CORE CONCEPT is mandatory"), "system makes the idea mandatory");
+  ok(!msgs[1].content.includes("REQUIRED ELEMENTS"), "idea path drops the mandatory-seed framing");
+  ok(msgs[1].content.includes("grounded in the core concept"), "entry coverage grounded in the idea");
   const noIdea = CG.buildBookGenMessages("", seed, []);
   ok(noIdea[1].content.includes("invent freely"), "empty idea → invent freely");
   ok(!noIdea[1].content.includes("AVOID"), "empty avoid-list → no AVOID block");
+  ok(noIdea[1].content.includes("REQUIRED ELEMENTS (incorporate ALL of them, naturally)"), "no-idea path keeps the mandatory-seed engine");
+  ok(noIdea[0].content.includes("always incorporate the REQUIRED elements exactly"), "no-idea system unchanged");
+  ok(!noIdea[1].content.includes("CORE CONCEPT"), "no-idea path has no core-concept block");
 }
 
 // ---------------------------------------------------------------- parse

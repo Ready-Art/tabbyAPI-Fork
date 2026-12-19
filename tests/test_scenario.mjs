@@ -15,6 +15,8 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(msgs.length === 2 && msgs[0].role === "system" && msgs[1].role === "user", "system + user messages");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "system demands JSON only");
   ok(msgs[1].content.includes("a heist on a floating casino"), "user idea included");
+  ok(msgs[1].content.startsWith("The user's scenario idea (build on it faithfully)"), "scenario: idea leads the prompt");
+  ok(!msgs[1].content.includes("REQUIRED ELEMENTS") && !msgs[1].content.includes("keep ALL required elements"), "scenario: no mandatory random seed over the idea");
   ok(msgs[1].content.includes("EXACTLY 2 CHARACTERS"), "charCount guidance");
   ok(msgs[1].content.includes("FIRST character is the primary"), "primary-character guidance");
   ok(msgs[1].content.includes("10-14 world facts"), "wantBook → rich-universe guidance");
@@ -130,6 +132,9 @@ const SCENARIO = {
   ok(msgs[1].content.includes("The Drowned Casino"), "book: title injected");
   ok(msgs[1].content.includes("Vessa — croupier"), "book: cast injected");
   ok(msgs[1].content.includes("a heist on a floating casino"), "book: original idea injected");
+  ok(msgs[0].content.includes("never invent a different setting"), "book: world is authoritative");
+  ok(msgs[1].content.indexOf(s.universe) < msgs[1].content.indexOf("a heist on a floating casino"), "book: world precedes the original idea");
+  ok(!msgs[1].content.includes("REQUIRED ELEMENTS"), "book: no mandatory random seed");
   ok(msgs[1].content.includes("Eldoria — a stock kingdom"), "book: avoid-list injected");
   ok(msgs[1].content.includes("10-14 entries"), "book: entry count guidance");
   ok(msgs[1].content.includes("Exactly 1-2 entries"), "book: constant-entry guidance");
@@ -154,6 +159,8 @@ const SCENARIO = {
   const primary = CG.buildScenarioCharMessages(brief, s, { personaName: "Rin", primary: true, otherNames: ["Mol"] }, ["Kael — a stock hero"]);
   ok(primary.length === 2 && primary[0].role === "system" && primary[1].role === "user", "char: system + user");
   ok(primary[0].content.includes("ONLY a single JSON object"), "char: JSON only");
+  ok(primary[0].content.includes("grounded in the GIVEN world"), "char: scenario-grounded system");
+  ok(!primary[1].content.includes("REQUIRED ELEMENTS"), "char: no mandatory random seed");
   ok(primary[1].content.includes('"Vessa" — use this name exactly'), "char: fixed name");
   ok(primary[1].content.includes("croupier"), "char: role injected");
   ok(primary[1].content.includes("deals memories"), "char: concept injected");
