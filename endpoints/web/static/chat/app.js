@@ -62,7 +62,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219j");
+console.info("[chat] build v=20261219k");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -1169,6 +1169,9 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "") {
   for (const [k, v] of Object.entries(s.samplers || {})) {
     if (v !== null && v !== undefined && v !== "") body[k] = v;
   }
+  // The chat's creation seed rides on every reply; chats created before seed
+  // support have no settings.seed and stay unseeded (server seed=None).
+  if (s.seed !== null && s.seed !== undefined && s.seed !== "") body.seed = s.seed;
   const stop = [...(s.stop || [])];
   if (pers && pers.name) stop.push(`\n${pers.name}:`);
   if (stop.length) body.stop = stop;
@@ -4477,19 +4480,27 @@ function newChatDialog() {
      <label>Characters</label>${charChecks || '<div class="dim small">No characters yet — create one first (sidebar).</div>'}
      <label>Persona (you)</label><select id="nc-pers"><option value="">— none —</option>${persOpts}</select>
      <label>Universe</label><textarea id="nc-uni" rows="4" placeholder="Describe the world the roleplay takes place in…"></textarea>
+     <label>Seed</label><input id="nc-seed" type="number" step="1" placeholder="Random if blank">
+     <p class="dim small">Sampling seed for this chat — every reply sends it to the server. Leave blank to draw a random one.</p>
      <label class="check"><input type="checkbox" id="nc-narr" checked> Narrator mode</label>
      <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="nc-create">Create</button></div>`,
     { wide: true }
   );
   root.querySelector("#nc-create").addEventListener("click", async () => {
     const characterIds = [...root.querySelectorAll("[name=nc-char]:checked")].map((i) => i.value);
+    const seedRaw = root.querySelector("#nc-seed").value.trim();
+    let seed;
+    if (seedRaw !== "") {
+      seed = Number(seedRaw);
+      if (!Number.isInteger(seed)) { toast("Seed must be a whole number.", "warn"); return; }
+    }
     const chat = store.newChatRecord(S.ns, {
       title: root.querySelector("#nc-title").value.trim() || "New chat",
       characterIds,
       personaId: root.querySelector("#nc-pers").value || null,
       universe: root.querySelector("#nc-uni").value,
       narrationMode: root.querySelector("#nc-narr").checked,
-      settings: { maxTokens: maxTokensDefault() },
+      settings: { maxTokens: maxTokensDefault(), ...(seed !== undefined ? { seed } : {}) },
     });
     const chars = characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
     const pers = S.personas.find((p) => p.id === chat.personaId) || null;

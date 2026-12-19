@@ -2,6 +2,8 @@
 // Everything lives in IndexedDB, namespaced by SHA-256(api key). The server
 // never stores chat content; a different key sees a different namespace.
 
+import { randomSeedInt } from "./chargen.js";
+
 const DB_NAME = "rpchat";
 const DB_VERSION = 1;
 const STORES = ["chats", "characters", "books", "personas", "assets", "kv"];
@@ -378,6 +380,7 @@ export function defaultSamplers() {
 export function defaultChatSettings() {
   return {
     samplers: defaultSamplers(),
+    seed: null, // null = none provided; newChatRecord draws a random seed at creation
     maxTokens: 0, // 0 = server default; app.js sets 4096 at creation when the key supports it
     stop: [],
     banRegex: [],
@@ -456,6 +459,12 @@ export function newAssistantChatRecord(ns, fields) {
 
 export function newChatRecord(ns, fields) {
   const now = Date.now();
+  const settings = { ...defaultChatSettings(), ...(fields.settings || {}) };
+  // A new chat starts with a seed: the one provided at creation, else a fresh
+  // random draw. Every roleplay reply in the chat sends it (buildRequest).
+  if (settings.seed === null || settings.seed === undefined || settings.seed === "") {
+    settings.seed = randomSeedInt();
+  }
   return {
     id: uid(),
     ns,
@@ -475,7 +484,7 @@ export function newChatRecord(ns, fields) {
     narrationMode: fields.narrationMode !== false,
     narrationPrompt: fields.narrationPrompt || "",
     systemOverride: "",
-    settings: { ...defaultChatSettings(), ...(fields.settings || {}) },
+    settings,
     messages: [],
     activated: [],
     emotions: {},
