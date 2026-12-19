@@ -176,12 +176,29 @@ def _generator_state():
     out.update(busy=busy, queue=queued, wait_max=round(wait_max, 2), gen_live=gen_live)
 
     # KV cache fill: sum of per-row positions over (per-slot context x slots).
+    # Unified paged pool: the denominator is the shared pool_tokens budget, and
+    # kv_pool reports lineage / arena occupancy.
     try:
         cache = getattr(c, "cache", None)
         seq = getattr(cache, "seq_lens", None)
         cfg = getattr(c, "config", None)
         per_slot = int(getattr(cfg, "max_seq_len", 0) or 0)
-        if seq is not None and per_slot > 0:
+        if getattr(cache, "paged", False):
+            pool_tokens = int(getattr(cache, "pool_tokens", 0) or 0)
+            if seq is not None and pool_tokens > 0:
+                vals = seq.tolist() if hasattr(seq, "tolist") else list(seq)
+                used = int(sum(int(x) for x in vals))
+                out["kv_free"] = round(max(0.0, min(100.0, 100.0 * (1 - used / pool_tokens))), 2)
+            try:
+                st = cache.stats()
+                out["kv_pool"] = {
+                    "lineages": st["lineages"], "idle": st["idle"],
+                    "full": st["arenas"].get("full", {}),
+                    "swa": st["arenas"].get("swa", {}),
+                }
+            except Exception:
+                pass
+        elif seq is not None and per_slot > 0:
             vals = seq.tolist() if hasattr(seq, "tolist") else list(seq)
             used = int(sum(int(x) for x in vals))
             denom = per_slot * slots_total

@@ -501,6 +501,14 @@ class ExllamaV2Container(BaseModelContainer):
             if _v is not None:
                 os.environ[_env] = str(_v).strip().lower()
 
+        # Unified paged KV pool (ReadyArt fork; default OFF). Read by the fork's
+        # tp_rank_cache / define_split at load. Only set when the config key is
+        # PRESENT so an absent key never clobbers a launch-time EXL2_KV_POOL flag
+        # (the config-default-over-env trap).
+        _ukv = kwargs.get("unified_kv_cache")
+        if _ukv is not None:
+            os.environ["EXL2_KV_POOL"] = "1" if unwrap(_ukv, False) else "0"
+
         # INT8/INT4 weight-only lm_head (ReadyArt fork; default fp16). Read by the
         # fork's linear load path (HB16 heads only), so set it before load.
         _head_wmode = _resolve_weight_mode(

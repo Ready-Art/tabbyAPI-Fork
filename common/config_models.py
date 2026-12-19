@@ -690,6 +690,19 @@ class ModelConfig(BaseConfigModel):
             "ExllamaV2 ReadyArt fork only. Same options as kv_cache_k."
         ),
     )
+    unified_kv_cache: Optional[bool] = Field(
+        None,
+        description=(
+            "Unified paged KV cache pool (vLLM-style): one shared physical page\n"
+            "arena per layer instead of static per-slot full-depth rows; slots\n"
+            "take only the pages they need and freed capacity holds salt-tagged\n"
+            "lineages. Strict per-tenant isolation (cache_salt + LoRA identity on\n"
+            "every page; no cross-tenant reads or dedup). Sets EXL2_KV_POOL.\n"
+            "ExllamaV2 ReadyArt fork only, MP tensor-parallel. EXPERIMENTAL.\n"
+            "Default: off (legacy row-per-slot cache). Absent = do not override a\n"
+            "launch-time EXL2_KV_POOL env flag."
+        ),
+    )
     head_int8: Optional[bool] = Field(
         False,
         description=(

@@ -483,6 +483,11 @@ def _cache_fingerprint(pg, drafter):
         "chunk": getattr(pg, "max_input_len", 0),
         "row_depth": getattr(getattr(pg, "cache", None), "max_seq_len", 0),
         "max_batch": getattr(pg, "max_batch", 1),
+        # Unified paged pool: mode + geometry change the K/V layout, so a toggle
+        # or resize wipes restored lineages (one-time cold wipe, never corruption).
+        "kv_pool": os.environ.get("EXL2_KV_POOL", ""),
+        "pool_tokens": getattr(getattr(pg, "cache", None), "pool_tokens", 0),
+        "pool_page": getattr(getattr(pg, "cache", None), "page_size", 0),
         "world": len(getattr(pg, "workers", {}) or {}) + 1,
         "split": list(getattr(pg, "gpu_split", []) or []),
         "drafter_type": type(drafter).__name__ if drafter is not None else "",
@@ -3524,6 +3529,10 @@ class ExLlamaV2ForkGeneratorAsync:
         if not self.offload_enabled or not slot.cache_valid or slot.cached_ids is None:
             return
         pg = self.tp_group
+        if getattr(pg.cache, "paged", False):
+            # Pool: cold-tier page bundles not wired yet; the lineage's pages are
+            # freed on reset instead (re-prefill on next admission).
+            return
         pos = pg.cache.seq_lens[r]
         min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
         if pos < min_len or pos != slot.cached_pos:
@@ -3666,6 +3675,12 @@ class ExLlamaV2ForkGeneratorAsync:
         # Mismatch invalidates the slot's lineage -> every reuse branch below resets.
         job_lid = getattr(job, "lora_id", 0)
         job_salt = getattr(job, "cache_salt", "") or ""
+        # Unified paged pool: tag the slot's lineage with the real tenant identity
+        # (salt/lora) + prompt ids on every rank BEFORE the prefill binds pages, so
+        # cross-tenant isolation holds (registry gates attach by exact identity).
+        _pool_mode = getattr(pg.cache, "paged", False)
+        if _pool_mode:
+            pg.pool_set_identity(r, job_salt, job_lid, ids_cpu[0])
         if slot.cached_lora != job_lid or slot.cached_salt != job_salt:
             slot.cache_valid = False
             slot.cached_ids = None
@@ -3694,7 +3709,8 @@ class ExLlamaV2ForkGeneratorAsync:
                     f"MP MTP prompt cache hit (slot {r}): reusing {start} tokens, "
                     f"prefilling {n_prompt - start} new"
                 )
-            elif (slot.prompt_boundary > 0
+            elif (not _pool_mode
+                    and slot.prompt_boundary > 0
                     and (n_prompt > slot.prompt_boundary
                          or (n_prompt == slot.prompt_boundary
                              and not self._hybrid))
@@ -3740,6 +3756,11 @@ class ExLlamaV2ForkGeneratorAsync:
         if not reuse and not restored:
             min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
             clone_on = os.environ.get("EXL2_BATCH_KV_CLONE", "1") != "0"
+            if _pool_mode:
+                # Pool: cross-slot clone / own-partial rewind ride the row-path ring
+                # snapshots + physical copy, not wired for pages yet -> re-prefill.
+                # Same-slot strict extension (reuse above) still works via grow.
+                clone_on = False
             sw = getattr(self.tp_group.model.config, "sliding_window", 0) or 0
             # Candidate 1 -- own-lineage partial prefix: the prompt diverges from this
             # slot's history (edited/regenerated turn, different question on the same
@@ -3783,7 +3804,7 @@ class ExLlamaV2ForkGeneratorAsync:
             # idle lineage evicted earlier matches this prompt; H2D its K/V + MTP
             # shadow back instead of re-prefilling.
             cold = (self._cold_store.match(ids_cpu, min_len, lora_id=job_lid, salt=job_salt)
-                    if self.offload_enabled else None)
+                    if (self.offload_enabled and not _pool_mode) else None)
             p_cold = cold[2] if cold is not None else 0
             if self.offload_enabled:
                 # Longest restorable prefix wins (prefill cost dominates copy cost);
