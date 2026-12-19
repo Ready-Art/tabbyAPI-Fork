@@ -338,6 +338,7 @@ export async function importBundle(ns, raw, { replace = false } = {}) {
         });
         for (const m of copy.messages || []) {
           if (m && m.id) m.id = remap(m.id);
+          if (m && m.sceneImage) m.sceneImage = remap(m.sceneImage);
         }
       }
       if (store === "books" && rec.characterId) copy.characterId = remap(rec.characterId);
@@ -403,6 +404,7 @@ export function defaultChatSettings() {
     imgSteps: 8,
     imgAutoScene: false,
     imgAutoSceneEvery: 10,
+    imgReplyScene: false, // scene image on every reply, started before the reply text
     sceneCast: null, // null = defaults (OFF); cast.js defaultSceneCast()
     personaBreakthroughTurn: 2, // assistant reply the inner persona surfaces from (persona.js)
     dice: null, // null = defaults (d20, DC 15, auto-roll ON); dice.js diceSettings()

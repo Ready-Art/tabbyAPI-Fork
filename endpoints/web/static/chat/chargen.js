@@ -181,17 +181,21 @@ export function buildGenMessages(userPrompt, seed, avoid = []) {
     `\nReturn ONLY a JSON object with exactly these string fields:\n` +
     `{\n` +
     `  "name": "${seed.name}",\n` +
-    `  "description": "2-4 sentences: who they are, their history and situation, weaving in the object/secret/motivation",\n` +
-    `  "personality": "outward behaviour — how they speak, act and treat others (the mask)",\n` +
-    `  "innerPersonality": "the private self beneath the mask — hidden fears, contradictions, what happens under pressure",\n` +
-    `  "appearance": "physical description including the required detail, for image generation",\n` +
-    `  "scenario": "the scene/setting they are met in",\n` +
-    `  "firstMessage": "an in-character opening message (action + dialogue) greeting the user, in their voice",\n` +
-    `  "exampleDialogue": "2-3 short example exchanges showing their voice, as <START> blocks or Name: lines",\n` +
+    `  "description": "5-8 sentences: who they are NOW — occupation, current situation, reputation, and what brings them into contact with the user; weave in the object, secret and motivation",\n` +
+    `  "backstory": "4-7 sentences of formative history: where they came from, the events that shaped them, how the kept object and the secret entered their life, what they lost or left behind",\n` +
+    `  "personality": "5-8 sentences of outward behaviour: how they speak, act and treat strangers vs friends vs enemies; habits, values, pet peeves, how the flaw shows in daily life (the mask)",\n` +
+    `  "speechStyle": "3-5 sentences: vocabulary, rhythm, verbal tics and what they never say; include 2-3 short signature lines they actually use",\n` +
+    `  "innerPersonality": "4-6 sentences: the private self beneath the mask — hidden fears, contradictions, what they want but never admit, what happens under pressure, and what could crack the mask open",\n` +
+    `  "relationships": "3-5 sentences: concrete ties to other people, groups or places — allies, rivals, debts, family, obligations; name them and say what each tie costs or gives",\n` +
+    `  "appearance": "head-to-toe physical description for image generation: face, hair, build, posture, clothing, distinctive marks, including the required physical detail",\n` +
+    `  "scenario": "3-5 sentences: the scene/setting they are met in — place, time, atmosphere, sensory detail, what is happening right now",\n` +
+    `  "firstMessage": "an in-character opening of 150-300 words: action + dialogue + sensory detail, in their voice and speech style, greeting the user and ending at a natural point for the user to answer; never speak or act for the user",\n` +
+    `  "exampleDialogue": "4-6 short <START> exchanges showing their range: warm, guarded, angry, amused, and one where the mask slips; use their speech style",\n` +
     `  "tags": "3-6 comma-separated lowercase tags"\n` +
     `}\n` +
     `Keep every field specific and concrete; no clichés, no purple prose. The innerPersonality ` +
-    `must genuinely differ from (and may contradict) the outward personality.`;
+    `must genuinely differ from (and may contradict) the outward personality. Write enough detail ` +
+    `that another writer could play this character consistently without inventing anything.`;
   return [
     { role: "system", content: system },
     { role: "user", content: required + avoidBlock + userIdea + schema },
@@ -219,8 +223,11 @@ export function parseGenCharacter(text) {
   return {
     name,
     description: str(obj.description, 20000),
+    backstory: str(obj.backstory, 10000),
     personality: str(obj.personality, 10000),
+    speechStyle: str(obj.speechStyle, 10000),
     innerPersonality: str(obj.innerPersonality, 10000),
+    relationships: str(obj.relationships, 10000),
     appearance: str(obj.appearance, 10000),
     scenario: str(obj.scenario, 10000),
     firstMessage: str(obj.firstMessage, 20000),
@@ -265,13 +272,16 @@ export function buildTrackMessages(name, ctx, avoid = []) {
     `\nReturn ONLY a JSON object with exactly these string fields:\n` +
     `{\n` +
     `  "name": "${name}",\n` +
-    `  "description": "2-4 sentences: who they are in THIS story — history, situation, and what brings them into the current scene; grounded in the transcript",\n` +
-    `  "personality": "outward behaviour — how they speak, act and treat others, as shown or implied by the scene",\n` +
-    `  "innerPersonality": "a plausible private self beneath the mask — hidden motives or contradictions consistent with the story",\n` +
+    `  "description": "3-6 sentences: who they are in THIS story — history, situation, and what brings them into the current scene; grounded in the transcript",\n` +
+    `  "backstory": "2-5 sentences of history consistent with the transcript and the world; invent only what fits naturally",\n` +
+    `  "personality": "3-6 sentences of outward behaviour — how they speak, act and treat others, as shown or implied by the scene",\n` +
+    `  "speechStyle": "2-4 sentences: their way of speaking as heard in the transcript (or a voice that fits their role); include 1-2 short signature lines",\n` +
+    `  "innerPersonality": "3-5 sentences: a plausible private self beneath the mask — hidden motives or contradictions consistent with the story",\n` +
+    `  "relationships": "2-4 sentences: concrete ties to the other characters, groups or places in this story; grounded in the transcript",\n` +
     `  "appearance": "physical description; use what the transcript describes, infer the rest modestly",\n` +
     `  "scenario": "their current situation in the scene",\n` +
     `  "firstMessage": "",\n` +
-    `  "exampleDialogue": "1-2 short lines in the voice they have shown (or a voice that fits their role)",\n` +
+    `  "exampleDialogue": "2-3 short lines in the voice they have shown (or a voice that fits their role)",\n` +
     `  "tags": "3-6 comma-separated lowercase tags"\n` +
     `}\n` +
     `Keep every field specific and concrete; no clichés, no purple prose. firstMessage MUST be an empty string ` +
@@ -290,6 +300,202 @@ export function parseTrackedCharacter(text, name) {
   if (fixed) c.name = fixed;
   c.firstMessage = "";
   return c;
+}
+
+// ---------------------------------------------------------------- lorebook generation
+
+// Same uniqueness strategy as character generation: a fresh random mandatory
+// world seed each call + an avoid-list of recent books, so generated settings
+// stay distinct instead of converging on the same stock kingdoms.
+
+const BOOK_GENRES = [
+  "low fantasy", "gaslamp fantasy", "gothic horror", "solarpunk", "dieselpunk",
+  "space opera", "weird west", "mythic bronze age", "clockwork renaissance",
+  "post-collapse coastal", "urban folklore", "high fantasy", "noir mystery",
+  "age of sail", "feudal intrigue",
+];
+const BOOK_ERAS = [
+  "an age of fading wonders", "the first decade after a long war",
+  "a century of uneasy peace", "the last years of an old empire",
+  "a frontier generation", "the turn of an industrial age",
+  "a time of plagues and recoveries", "the height of a trade golden age",
+];
+const BOOK_TONES = [
+  "gritty but hopeful", "melancholy and beautiful", "tense and paranoid",
+  "warm and communal", "ominous beneath the surface", "wry and weathered",
+  "awestruck and vast", "intimate and claustrophobic",
+];
+const BOOK_CONFLICTS = [
+  "a succession crisis nobody wants to name",
+  "a resource that is running out",
+  "an old treaty about to break",
+  "a faith splitting into rival sects",
+  "a border that moves in the night",
+  "a debt owed by the whole town",
+  "a discovery someone wants buried",
+  "two families bound by a shared crime",
+  "a machine that must never stop",
+  "a migration that changes every balance",
+];
+const BOOK_FACTIONS = [
+  "a guild that controls the only safe roads",
+  "a dissolved order whose members still meet",
+  "a company town's founding family",
+  "a smuggling ring with a code of honour",
+  "a temple that doubles as a bank",
+  "a council of rival craft masters",
+  "an exiled court keeping its etiquette",
+  "a surveyors' union mapping the unknown",
+];
+const BOOK_LOCATIONS = [
+  "a city built on the bones of an older one",
+  "a terraced valley cut off by winter",
+  "an archipelago connected by ferries",
+  "a caravan crossroads with no law but the well",
+  "a drowned district reachable at low tide",
+  "a mountain pass fortress turned market",
+  "a river delta of floating farms",
+  "a capital ringed by abandoned suburbs",
+];
+const BOOK_CUSTOMS = [
+  "a festival that settles debts for one night",
+  "a mourning custom involving masks",
+  "a greeting that doubles as a warning",
+  "a coming-of-age trial tied to the local trade",
+  "a taboo about naming the dead",
+  "a market day where lies are legal",
+  "a hospitality law with deadly exceptions",
+  "a calendar of unlucky days everyone plans around",
+];
+const BOOK_SECRETS = [
+  "the founding story is a cover for something older",
+  "one respected institution is quietly failing",
+  "a protected landmark is slowly moving",
+  "the local hero's legend omits a betrayal",
+  "a forbidden archive still circulates in copies",
+  "the water supply depends on a hidden bargain",
+  "a celebrated victory was actually a retreat",
+  "someone maintains a lie the whole economy rests on",
+];
+const BOOK_WONDERS = [
+  "a craft that borders on magic",
+  "a ruin that predates every record",
+  "a natural phenomenon with ritual meaning",
+  "a technology nobody fully understands anymore",
+  "a creature thought extinct that leaves signs",
+  "a place where the usual rules fail",
+];
+
+export function drawBookSeed() {
+  return {
+    genre: pick(BOOK_GENRES),
+    era: pick(BOOK_ERAS),
+    tone: pick(BOOK_TONES),
+    conflict: pick(BOOK_CONFLICTS),
+    faction: pick(BOOK_FACTIONS),
+    location: pick(BOOK_LOCATIONS),
+    custom: pick(BOOK_CUSTOMS),
+    secret: pick(BOOK_SECRETS),
+    wonder: pick(BOOK_WONDERS),
+  };
+}
+
+// Build the chat messages for one lorebook generation. `avoid` is a list of
+// recent book fingerprints ("Name — core concept") the model must not reuse.
+export function buildBookGenMessages(userPrompt, seed, avoid = []) {
+  const idea = (userPrompt || "").trim();
+  const system =
+    "You are a worldbuilder for interactive roleplay. You design lorebooks: sets of concrete " +
+    "world facts a narrator draws on mid-scene. You NEVER reuse stock fantasy kingdoms " +
+    "(Eldoria, Valoria, etc.) or generic lore. You always incorporate the REQUIRED elements " +
+    "exactly, and you avoid anything on the AVOID list. You output ONLY a single JSON object, " +
+    "no prose, no code fences.";
+  const required =
+    `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
+    `- Genre: ${seed.genre}.\n` +
+    `- Era: ${seed.era}.\n` +
+    `- Tone: ${seed.tone}.\n` +
+    `- Central conflict: ${seed.conflict}.\n` +
+    `- A major faction: ${seed.faction}.\n` +
+    `- The heart of the setting: ${seed.location}.\n` +
+    `- A local custom: ${seed.custom}.\n` +
+    `- A hidden truth: ${seed.secret}.\n` +
+    `- A wonder or anomaly: ${seed.wonder}.\n`;
+  const avoidBlock = avoid.length
+    ? `\nAVOID — do NOT reuse these names or core concepts from recent lorebooks:\n` +
+      avoid.map((a) => `- ${a}`).join("\n") + "\n"
+    : "";
+  const userIdea = idea
+    ? `\nThe user's idea (build on it, but keep ALL required elements): ${idea}\n`
+    : `\nNo specific idea was given — invent freely around the required elements.\n`;
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these fields:\n` +
+    `{\n` +
+    `  "name": "a short, evocative title for this lorebook",\n` +
+    `  "entries": [\n` +
+    `    {\n` +
+    `      "comment": "entry title (what this fact is about)",\n` +
+    `      "keys": "3-6 comma-separated trigger keywords likely to appear in roleplay dialogue (names, places, terms)",\n` +
+    `      "secondaryKeys": "0-3 comma-separated AND keywords, or an empty string",\n` +
+    `      "content": "4-8 sentences of concrete world fact: what it is, how it works, sensory detail, and why it matters to a story; self-contained (it is injected alone)",\n` +
+    `      "constant": false,\n` +
+    `      "order": 100\n` +
+    `    }\n` +
+    `  ]\n` +
+    `}\n` +
+    `Rules for the entries:\n` +
+    `- 10-14 entries total.\n` +
+    `- Exactly 1-2 entries with "constant": true — the world overview and (optionally) the core premise; they sit in every prompt, so keep them tight and foundational. All other entries "constant": false.\n` +
+    `- Cover: the world overview; 2-3 distinct locations; the major faction plus 1-2 other groups; 2-3 notable NPCs (named, with motives); a formative historical event; the local custom; the magic/technology/rules of the world; the central conflict; the hidden truth; everyday life (food, work, money, travel).\n` +
+    `- Keys must be words characters would actually say in-scene; include proper names. Do not use the same key set for every entry.\n` +
+    `- "order": lower numbers inject first; use 10-90 for foundational entries, 100 for the rest.\n` +
+    `- Every entry specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: required + avoidBlock + userIdea + schema },
+  ];
+}
+
+// Parse a generated lorebook. Entries come back WITHOUT ids (the caller
+// assigns store uids); keys are split/trimmed, content capped, and entries
+// lacking content or keys are dropped.
+export function parseGenBook(text) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  const end = s.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("No JSON object in the reply.");
+  let obj;
+  try { obj = JSON.parse(s.slice(start, end + 1)); }
+  catch { throw new Error("The reply was not valid JSON."); }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const keysOf = (v, max) => String(v == null ? "" : v).split(",").map((k) => k.trim()).filter(Boolean).slice(0, max);
+  const name = str(obj.name, 80);
+  if (!name) throw new Error("The generated lorebook has no name.");
+  const raw = Array.isArray(obj.entries) ? obj.entries : [];
+  const entries = raw.slice(0, 20).map((e) => {
+    const secondaryKeys = keysOf(e && e.secondaryKeys, 6);
+    return {
+      comment: str(e && e.comment, 200),
+      keys: keysOf(e && e.keys, 12),
+      secondaryKeys,
+      content: str(e && e.content, 10000),
+      constant: !!(e && e.constant),
+      selective: secondaryKeys.length > 0,
+      probability: 1,
+      order: typeof (e && e.order) === "number" && isFinite(e.order) ? Math.round(e.order) : 100,
+      enabled: true,
+    };
+  }).filter((e) => e.content && e.keys.length);
+  if (!entries.length) throw new Error("The generated lorebook has no usable entries.");
+  return { name, entries };
+}
+
+// A short fingerprint for the book avoid-list: name + the first entry's core.
+export function bookFingerprint(book) {
+  const e = (book.entries && book.entries[0]) || {};
+  const core = String(e.comment || e.content || "").replace(/\s+/g, " ").slice(0, 80);
+  return `${book.name} — ${core}`;
 }
 
 // ---------------------------------------------------------------- scene director

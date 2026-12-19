@@ -51,14 +51,17 @@ function characterBlock(c, persona, chars) {
   const m = (t) => macros(t, { persona, characters: chars });
   const parts = [`### ${c.name}`];
   if (c.description) parts.push(m(c.description));
+  if (c.backstory) parts.push(`Backstory: ${m(c.backstory)}`);
   // Persona breakthrough: the inner persona is WITHHELD from the static profile
   // and re-injected at depth0 from the breakthrough turn (persona.js). The
   // outward personality stays, labelled so the model keeps the mask on early
   // turns. Without breakthrough the inner persona stays in the profile as before.
   const bt = breakthroughActive(c);
   if (c.personality) parts.push(`${bt ? "Personality (outward behavior)" : "Personality"}: ${m(c.personality)}`);
+  if (c.speechStyle) parts.push(`Speech style: ${m(c.speechStyle)}`);
   if (c.innerPersonality && !bt)
     parts.push(`Inner personality (hidden motives, may contradict outward behavior): ${m(c.innerPersonality)}`);
+  if (c.relationships) parts.push(`Relationships: ${m(c.relationships)}`);
   if (c.appearance) parts.push(`Appearance: ${m(c.appearance)}`);
   if (c.scenario) parts.push(`Scenario: ${m(c.scenario)}`);
   if (c.exampleDialogue) parts.push(`Example dialogue:\n${m(c.exampleDialogue)}`);

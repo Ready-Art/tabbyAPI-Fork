@@ -42,6 +42,11 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(msgs[1].content.includes("a grumpy dwarf"), "user idea included");
   ok(msgs[1].content.includes("AVOID") && msgs[1].content.includes("Elara — a mysterious healer"), "avoid-list injected");
   ok(msgs[1].content.includes('"innerPersonality"'), "schema requests innerPersonality");
+  ok(msgs[1].content.includes('"backstory"'), "schema requests backstory");
+  ok(msgs[1].content.includes('"speechStyle"'), "schema requests speechStyle");
+  ok(msgs[1].content.includes('"relationships"'), "schema requests relationships");
+  ok(msgs[1].content.includes("150-300 words"), "firstMessage length guidance");
+  ok(msgs[1].content.includes("4-6 short <START> exchanges"), "exampleDialogue range guidance");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "system demands JSON only");
   const noIdea = CG.buildGenMessages("", seed, []);
   ok(noIdea[1].content.includes("invent freely"), "empty idea → invent freely");
@@ -62,6 +67,14 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(c.name === "Vexmora", "parse name");
   ok(c.innerPersonality === "Afraid of being forgotten.", "parse innerPersonality");
   ok(JSON.stringify(c.tags) === JSON.stringify(["stoic", "coastal", "watcher"]), "parse tags");
+  ok(c.backstory === "" && c.speechStyle === "" && c.relationships === "", "absent new fields → empty strings");
+  const rich = CG.parseGenCharacter(JSON.stringify({
+    name: "Vexmora", backstory: "Born on the ferry.", speechStyle: "Clipped. Says 'Hm.' a lot.",
+    relationships: "Owes the harbourmaster a debt.",
+  }));
+  ok(rich.backstory === "Born on the ferry.", "parse backstory");
+  ok(rich.speechStyle === "Clipped. Says 'Hm.' a lot.", "parse speechStyle");
+  ok(rich.relationships === "Owes the harbourmaster a debt.", "parse relationships");
   // code fences + preamble
   const fenced = "Here you go:\n```json\n" + good + "\n```\nEnjoy!";
   ok(CG.parseGenCharacter(fenced).name === "Vexmora", "parse through fences + preamble");
@@ -80,6 +93,23 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   const big = CG.parseGenCharacter(JSON.stringify({ name: "X", description: "a".repeat(30000), tags: "a,b,c,d,e,f,g,h,i,j" }));
   ok(big.description.length <= 20000, "description truncated");
   ok(big.tags.length <= 8, "tags capped");
+}
+
+// ---------------------------------------------------------------- tracked profiles
+
+{
+  const msgs = CG.buildTrackMessages("Maren", {
+    universe: "A fog-bound coast.", scene: "The ferry landing.",
+    transcript: "Narrator: Maren stepped off the boat.", knownNames: ["Vexmora"],
+  }, []);
+  ok(msgs[1].content.includes('"backstory"') && msgs[1].content.includes('"speechStyle"') &&
+     msgs[1].content.includes('"relationships"'), "track schema requests the new detail fields");
+  ok(msgs[1].content.includes("grounded in the transcript"), "track schema stays scene-grounded");
+  const t = CG.parseTrackedCharacter(JSON.stringify({
+    name: "Drifted", backstory: "b", speechStyle: "s", relationships: "r",
+  }), "Maren");
+  ok(t.name === "Maren" && t.firstMessage === "", "tracked name fixed, firstMessage empty");
+  ok(t.backstory === "b" && t.speechStyle === "s" && t.relationships === "r", "tracked new fields parsed");
 }
 
 // ---------------------------------------------------------------- fingerprint

@@ -163,6 +163,8 @@ button:disabled { opacity: .5; cursor: default; }
 .msg:hover .msg-actions { opacity: 1; }
 .msg-images { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .msg-images img { max-width: 220px; max-height: 220px; border-radius: 8px; border: 1px solid var(--border); }
+.msg-scene-img { margin-bottom: 8px; }
+.msg-scene-img img { max-width: 100%; max-height: 340px; border-radius: 10px; border: 1px solid var(--border); display: block; }
 .md pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; overflow-x: auto; font-size: 13px; }
 .md code { background: var(--bg); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
 .md blockquote { border-left: 3px solid var(--accent); margin: 6px 0; padding: 2px 10px; color: var(--fg-dim); }

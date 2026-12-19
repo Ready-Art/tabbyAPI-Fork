@@ -147,6 +147,17 @@ function maxTokensDefault() {
   }
   return cap !== null && cap > 0 && cap < 4096 ? 0 : 4096;
 }
+// Clamp a one-shot generation request (character/lorebook/profile) to the
+// key's max_tokens cap: explicit values above the cap are REJECTED server-side,
+// so ask for the cap instead when it is lower than the wanted length.
+function genMaxTokens(want) {
+  let cap = S.limits && typeof S.limits.max_tokens === "number" ? S.limits.max_tokens : null;
+  if (cap === null) {
+    const kd = S.info && S.info.policies && S.info.policies.key_limits_defaults;
+    cap = kd && typeof kd.max_tokens === "number" ? kd.max_tokens : null;
+  }
+  return cap !== null && cap > 0 && cap < want ? cap : want;
+}
 // BeaverNet: optional external TEXT-ONLY chat endpoint. Config is per-user,
 // browser-only (kv pref); the bn- key never touches this server.
 function bnetActive() { return !!(S.bnet && S.bnet.enabled); }
@@ -405,7 +416,8 @@ function renderSidebar() {
   );
   const list = $("side-list");
   const newBtn = $("side-new");
-  $("side-gen").hidden = S.sideTab !== "characters";
+  $("side-gen").hidden = S.sideTab !== "characters" && S.sideTab !== "books";
+  $("side-gen").textContent = S.sideTab === "books" ? "✨ Generate lorebook" : "✨ Generate character";
   if (S.sideTab === "chats") {
     newBtn.textContent = "+ New chat";
     list.innerHTML = S.chats.length
@@ -611,7 +623,7 @@ function msgHtml(m, isLastAssistant) {
   const name = m.role === "user" ? (who ? who.name : "You") : (m.name || "Assistant");
   let bodyHtml;
   if (m.role === "assistant") {
-    bodyHtml = renderAssistantHtml(m.content || "");
+    bodyHtml = assistantBodyHtml(m);
   } else {
     bodyHtml = `<div class="md">${P.md(P.applyDisplayRules(m.content || "", S.chat ? S.chat.settings.displayRules : []))}</div>`;
     if (m.images && m.images.length) {
@@ -655,6 +667,15 @@ function speakerColor(color) {
   return (t === "light" || t === "winter") ? `color-mix(in srgb, ${color} 55%, var(--fg))` : color;
 }
 
+// Assistant body = optional per-reply scene illustration + the reply text.
+// The image is display-only (asset id on the message); it never enters the
+// prompt — buildMessages sends assistant content only.
+function assistantBodyHtml(m) {
+  const url = m.sceneImage ? sceneImgCache.get(m.sceneImage) : null;
+  const img = url ? `<div class="msg-scene-img"><img src="${h(url)}" alt="Scene illustration"></div>` : "";
+  return img + renderAssistantHtml(m.content || "");
+}
+
 function renderAssistantHtml(content) {
   let html = P.md(P.applyDisplayRules(content, S.chat ? S.chat.settings.displayRules : []));
   html = html.replace(/<strong>([^<]{1,40})<\/strong>(\s*\[([a-zA-Z ]{1,24})\])?/g, (match, name, _br, emo) => {
@@ -692,6 +713,24 @@ function renderMessages() {
   bindMessageActions(box);
   box.scrollTop = box.scrollHeight;
   applyBackground();
+  hydrateSceneImages();
+}
+
+// Load any per-reply scene images not yet in the URL cache (e.g. after a
+// reload or chat switch), then re-render once. Missing assets are marked so
+// they are never re-fetched in a loop.
+function hydrateSceneImages() {
+  if (!S.chat) return;
+  const missing = [...new Set(S.chat.messages.map((m) => m.sceneImage).filter((id) => id && !sceneImgCache.has(id)))];
+  if (!missing.length) return;
+  Promise.all(missing.map(async (id) => {
+    try {
+      const a = await store.get("assets", id);
+      sceneImgCache.set(id, a && a.blob ? URL.createObjectURL(a.blob) : null);
+    } catch {
+      sceneImgCache.set(id, null);
+    }
+  })).then(() => { if (S.chat) renderMessages(); });
 }
 
 function bindMessageActions(box) {
@@ -716,7 +755,7 @@ function updateStreamingNode(m) {
   const box = $("messages");
   const node = box.querySelector(`.msg[data-id="${m.id}"] .msg-body`);
   if (!node) { renderMessages(); return; }
-  node.innerHTML = renderAssistantHtml(m.content || "") || `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
+  node.innerHTML = assistantBodyHtml(m) || `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
   if (m.reasoning) {
     let thought = box.querySelector(`.msg[data-id="${m.id}"] .thought`);
     if (!thought) {
@@ -1023,6 +1062,9 @@ function renderPendingRoll() {
 
 async function generate() {
   const chat = S.chat;
+  // Per-reply scene image (opt-in): generation starts BEFORE the reply text,
+  // from the user's action + current scene; it attaches to the reply when done.
+  if (chat.settings.imgReplyScene && S.feat.comfyui) startReplyImage(chat);
   // Scene Cast: the client owns the schedule; the model only narrates it.
   // Works with any endpoint (fork or BeaverNet) — all logic is client-side.
   const sc = sceneCastSettings(chat);
@@ -1229,7 +1271,7 @@ async function generateTrackedProfile(name, chat, { excerpt = "", role = "" }) {
     excerpt,
   };
   const messages = CG.buildTrackMessages(name, ctx, chars.map((c) => CG.fingerprint(c)));
-  const req = { messages, max_tokens: 1200, temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt() };
+  const req = { messages, max_tokens: genMaxTokens(2000), temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt() };
   const resp = await llmOnce(req);
   const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
   if (!text || !text.trim()) throw new Error("Empty profile reply.");
@@ -1250,8 +1292,11 @@ async function addAutoCharacter(chat, name, { excerpt = "", role = "", sc }) {
     id: store.uid(), ns: S.ns, name,
     description: profile ? profile.description
       : (excerpt ? `Introduced in this scene: ${excerpt}` : role || "A character introduced by the narrator."),
+    backstory: profile ? profile.backstory : "",
     personality: profile ? profile.personality : "",
+    speechStyle: profile ? profile.speechStyle : "",
     innerPersonality: profile ? profile.innerPersonality : "",
+    relationships: profile ? profile.relationships : "",
     personaBreakthrough: false,
     appearance: profile ? profile.appearance : "",
     scenario: profile ? profile.scenario : "",
@@ -1555,6 +1600,70 @@ function backgroundPrompt() {
   return `Environment background art, no people, no characters. ${uni} ${sceneHint().slice(0, 200)}. Wide establishing shot, atmospheric, detailed.`;
 }
 
+// ---------------------------------------------------------------- per-reply scene image
+
+// assetId → objectURL (null = asset missing/pruned; never re-fetched).
+const sceneImgCache = new Map();
+
+// Prompt for the image of what is happening in the scene RIGHT NOW: built
+// from the user's just-sent action + the preceding scene, before the reply
+// exists. Cast appearances keep character looks consistent across images.
+function replyScenePrompt(chat) {
+  const msgs = chat.messages.filter((m) => m.kind === "normal" && m.content);
+  const lastUser = [...msgs].reverse().find((m) => m.role === "user");
+  const action = lastUser ? P.stripForSpeech(lastUser.content).slice(0, 500) : "";
+  const recent = msgs.slice(-4, -1).map((m) => P.stripForSpeech(m.content)).join(" ").slice(-450);
+  const uni = chat.universe ? chat.universe.slice(0, 350) : "";
+  const present = cast()
+    .map((c) => `${c.name}${c.appearance ? " (" + c.appearance.slice(0, 160) + ")" : ""}`)
+    .join("; ").slice(0, 700);
+  const scene = chat.cast && chat.cast.scene ? chat.cast.scene.slice(0, 200) : "";
+  return `Scene illustration of the current moment. ` +
+    (action ? `Happening now: ${action}. ` : "") +
+    (scene ? `Scene: ${scene}. ` : "") +
+    (uni ? `World: ${uni}. ` : "") +
+    (present ? `Characters present: ${present}. ` : "") +
+    (recent ? `Recent events: ${recent}. ` : "") +
+    `Cinematic composition, detailed environment, storybook quality, consistent character appearances.`;
+}
+
+// Start the per-reply scene image on the serialized image queue. When it
+// lands, attach it to the reply it was started for — the next assistant
+// message by index (a cast-fix rewrite replaces the placeholder in place,
+// keeping the index; an errored reply is popped, so the image then stays
+// gallery-only). Never blocks the text reply.
+function startReplyImage(chat) {
+  const prompt = replyScenePrompt(chat);
+  const s = chat.settings;
+  const preset = M.IMAGE_PRESETS.scene;
+  const chatId = chat.id;
+  const idx = C.assistantReplyCount(chat);
+  S.imgQueue = S.imgQueue.then(async () => {
+    try {
+      const blob = await M.generateImage({
+        prompt: prompt.slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
+        width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
+      }, () => {});
+      const asset = {
+        id: store.uid(), ns: S.ns, kind: "scene", chatId,
+        characterId: null, emotion: null, prompt, blob, createdAt: Date.now(),
+      };
+      await store.putAsset(S.ns, asset);
+      sceneImgCache.set(asset.id, URL.createObjectURL(blob));
+      const c = S.chats.find((x) => x.id === chatId);
+      const assts = c ? c.messages.filter((m) => m.role === "assistant" && m.kind !== "summary") : [];
+      const target = assts[idx];
+      if (target && !target.sceneImage) {
+        target.sceneImage = asset.id;
+        await store.put("chats", c);
+        if (S.chat && S.chat.id === chatId) renderMessages();
+      }
+    } catch (e) {
+      toast("Reply image: " + api.featureNotice(e), "warn");
+    }
+  });
+}
+
 async function imageDialog(kind, character, emotion) {
   if (!S.feat.comfyui) { toast("ComfyUI is not available on this server / for your key.", "warn"); return; }
   const preset = M.IMAGE_PRESETS[kind];
@@ -1622,7 +1731,8 @@ function autoImages() {
   const chat = S.chat;
   if (!chat || !S.feat.comfyui) return;
   const s = chat.settings;
-  if (s.imgAutoScene && chat.turnsSinceCompact > 0 && chat.turnsSinceCompact % (s.imgAutoSceneEvery || 10) === 0) {
+  // Per-reply scene images supersede the every-N-turn auto scene (no double gen).
+  if (s.imgAutoScene && !s.imgReplyScene && chat.turnsSinceCompact > 0 && chat.turnsSinceCompact % (s.imgAutoSceneEvery || 10) === 0) {
     queueAutoImage("scene", null, null, scenePrompt());
   }
 }
@@ -2026,9 +2136,10 @@ function panelImages() {
       <div><label>Steps</label><input type="number" data-set="imgSteps" data-num="1" min="1" max="50" value="${s.imgSteps || 8}"></div>
     </div>
     <label class="check"><input type="checkbox" id="img-auto-avatar" ${S.autoAvatar ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Auto-generate avatars for new characters &amp; personas (all chats)${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
+    <label class="check"><input type="checkbox" data-set="imgReplyScene" ${s.imgReplyScene ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Scene image on every reply — generation starts before the reply, from your action + the scene${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
     <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""}> Auto scene image every N turns</label>
     <div class="grid2"><div><label>N turns</label><input type="number" data-set="imgAutoSceneEvery" data-num="1" min="2" max="100" value="${s.imgAutoSceneEvery || 10}"></div></div>
-    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). New characters and personas get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
+    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). New characters and personas get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. The per-reply scene image shows what is happening in the scene, appears above the reply when ready and never delays the text; it supersedes the every-N-turn option. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
     <button class="secondary small" id="img-gallery">Open gallery</button>`;
 }
 
@@ -2552,7 +2663,7 @@ function generateCharacterDialog() {
       const seed = CG.drawSeed();
       const messages = CG.buildGenMessages(idea, seed, cgLoadAvoid());
       const req = {
-        messages, max_tokens: 1400, temperature: 1.1, top_p: 0.95,
+        messages, max_tokens: genMaxTokens(3000), temperature: 1.1, top_p: 0.95,
         frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
       };
       const resp = bnetActive()
@@ -2581,11 +2692,99 @@ function generateCharacterDialog() {
     close();
     characterEditor({
       id: store.uid(), ns: S.ns,
-      name: last.name, description: last.description, personality: last.personality,
-      innerPersonality: last.innerPersonality, personaBreakthrough: false,
+      name: last.name, description: last.description, backstory: last.backstory,
+      personality: last.personality, speechStyle: last.speechStyle,
+      innerPersonality: last.innerPersonality, relationships: last.relationships,
+      personaBreakthrough: false,
       appearance: last.appearance, scenario: last.scenario, firstMessage: last.firstMessage,
       exampleDialogue: last.exampleDialogue, voice: "", voiceInstruct: "", color: "",
       tags: last.tags || [], avatar: null, lorebookId: null, createdAt: Date.now(),
+    });
+  });
+}
+
+// ---------------------------------------------------------------- generate lorebook
+
+// Recent-book fingerprints (per user) injected as an avoid-list, mirroring
+// the character generator's uniqueness mechanism.
+function bgAvoidKey() { return "rpchat.bookgen.avoid." + (S.ns || "anon"); }
+function bgLoadAvoid() {
+  try { const a = JSON.parse(localStorage.getItem(bgAvoidKey()) || "[]"); return Array.isArray(a) ? a : []; }
+  catch { return []; }
+}
+function bgPushAvoid(fp) {
+  const a = bgLoadAvoid();
+  a.unshift(fp);
+  try { localStorage.setItem(bgAvoidKey(), JSON.stringify(a.slice(0, 12))); } catch { /* storage full */ }
+}
+
+function generateBookDialog() {
+  const { root, close } = modal(
+    `<h3>Generate lorebook</h3>
+     <div class="modal-body">
+      <label>Your idea (optional)</label>
+      <textarea id="bg-prompt" rows="3" placeholder="e.g. a desert trade empire built around forgotten water machines"></textarea>
+      <p class="dim small">Each generation draws a fresh random world seed (genre, era, conflict, faction, custom, secret…) and avoids your recent lorebooks, so settings stay distinct. Entries are detailed world facts with trigger keys; 1-2 constant entries anchor every prompt. Uses the active chat endpoint (local server or BeaverNet).</p>
+      <div id="bg-status" class="dim small"></div>
+      <div id="bg-result" hidden>
+        <div class="cg-preview"><strong id="bg-name"></strong><p id="bg-desc" class="dim small"></p></div>
+      </div>
+     </div>
+     <div class="modal-actions">
+       <button class="secondary" data-close>Cancel</button>
+       <span class="spacer"></span>
+       <button class="secondary" id="bg-again" hidden>Regenerate</button>
+       <button class="secondary" id="bg-use" hidden>Edit &amp; save</button>
+       <button class="primary" id="bg-go">Generate</button>
+     </div>`
+  );
+  let last = null;
+  const status = root.querySelector("#bg-status");
+  const go = root.querySelector("#bg-go");
+  const again = root.querySelector("#bg-again");
+  const use = root.querySelector("#bg-use");
+  async function run() {
+    const idea = root.querySelector("#bg-prompt").value;
+    go.disabled = true; again.hidden = true; use.hidden = true;
+    root.querySelector("#bg-result").hidden = true;
+    status.textContent = "Generating…";
+    try {
+      const seed = CG.drawBookSeed();
+      const messages = CG.buildBookGenMessages(idea, seed, bgLoadAvoid());
+      const req = {
+        messages, max_tokens: genMaxTokens(3000), temperature: 1.1, top_p: 0.95,
+        frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
+      };
+      const resp = bnetActive()
+        ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
+        : await api.chatOnce(req);
+      const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+      if (!text || !text.trim()) throw new Error("Empty reply returned.");
+      const book = CG.parseGenBook(text);
+      last = book;
+      bgPushAvoid(CG.bookFingerprint(book));
+      root.querySelector("#bg-name").textContent = book.name;
+      root.querySelector("#bg-desc").textContent =
+        `${book.entries.length} entries (${book.entries.filter((e) => e.constant).length} constant): ` +
+        book.entries.slice(0, 6).map((e) => e.comment || e.keys[0]).join(" · ");
+      root.querySelector("#bg-result").hidden = false;
+      status.textContent = "";
+      again.hidden = false; use.hidden = false;
+    } catch (e) {
+      status.textContent = "Generation failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e));
+    } finally {
+      go.disabled = false;
+    }
+  }
+  go.addEventListener("click", run);
+  again.addEventListener("click", run);
+  use.addEventListener("click", () => {
+    if (!last) return;
+    close();
+    bookEditor({
+      id: store.uid(), ns: S.ns, name: last.name, scope: "world", characterId: null,
+      entries: last.entries.map((e) => ({ id: store.uid(), ...e })),
+      createdAt: Date.now(),
     });
   });
 }
@@ -2594,7 +2793,8 @@ function generateCharacterDialog() {
 
 function characterEditor(existing) {
   const c = existing || {
-    id: store.uid(), ns: S.ns, name: "", description: "", personality: "", innerPersonality: "",
+    id: store.uid(), ns: S.ns, name: "", description: "", backstory: "", personality: "",
+    speechStyle: "", innerPersonality: "", relationships: "",
     personaBreakthrough: false,
     appearance: "", scenario: "", firstMessage: "", exampleDialogue: "", voice: "", color: "",
     tags: [], avatar: null, lorebookId: null, createdAt: Date.now(),
@@ -2615,9 +2815,12 @@ function characterEditor(existing) {
       </div>
       <div class="ce-right">
         <label>Description</label><textarea id="ce-desc" rows="4">${h(c.description)}</textarea>
+        <label>Backstory (formative history)</label><textarea id="ce-backstory" rows="3">${h(c.backstory || "")}</textarea>
         <label>Personality</label><textarea id="ce-pers" rows="3">${h(c.personality)}</textarea>
+        <label>Speech style (voice, tics, signature lines)</label><textarea id="ce-speech" rows="2">${h(c.speechStyle || "")}</textarea>
         <label>Inner personality (hidden motives)</label><textarea id="ce-inner" rows="2">${h(c.innerPersonality)}</textarea>
         <label class="check"><input type="checkbox" id="ce-breakthrough" ${c.personaBreakthrough ? "checked" : ""}> Persona breakthrough — withhold the inner persona from the profile and let it surface from the breakthrough turn (Cast tab)</label>
+        <label>Relationships (allies, rivals, debts, family)</label><textarea id="ce-rel" rows="2">${h(c.relationships || "")}</textarea>
         <label>Appearance (for image generation)</label><textarea id="ce-appear" rows="2">${h(c.appearance)}</textarea>
         <label>Scenario</label><textarea id="ce-scen" rows="2">${h(c.scenario)}</textarea>
         <label>First message</label><textarea id="ce-first" rows="3">${h(c.firstMessage)}</textarea>
@@ -2646,8 +2849,11 @@ function characterEditor(existing) {
     Object.assign(c, {
       name,
       description: root.querySelector("#ce-desc").value,
+      backstory: root.querySelector("#ce-backstory").value,
       personality: root.querySelector("#ce-pers").value,
+      speechStyle: root.querySelector("#ce-speech").value,
       innerPersonality: root.querySelector("#ce-inner").value,
+      relationships: root.querySelector("#ce-rel").value,
       personaBreakthrough: root.querySelector("#ce-breakthrough").checked,
       appearance: root.querySelector("#ce-appear").value,
       scenario: root.querySelector("#ce-scen").value,
@@ -2710,7 +2916,7 @@ function bookEditor(existing) {
         <label>Title / comment</label><input data-e="${i}" data-f="comment" value="${h(e.comment || "")}">
         <label>Keys (comma-separated)</label><input data-e="${i}" data-f="keys" value="${h((e.keys || []).join(", "))}">
         <label>Secondary keys (selective AND)</label><input data-e="${i}" data-f="secondaryKeys" value="${h((e.secondaryKeys || []).join(", "))}">
-        <label>Content</label><textarea data-e="${i}" data-f="content" rows="3">${h(e.content || "")}</textarea>
+        <label>Content</label><textarea data-e="${i}" data-f="content" rows="5">${h(e.content || "")}</textarea>
         <div class="grid2">
           <div><label>Order</label><input type="number" data-e="${i}" data-f="order" value="${e.order ?? 100}"></div>
           <div><label>Probability (0-1)</label><input type="number" step="0.05" min="0" max="1" data-e="${i}" data-f="probability" value="${e.probability ?? 1}"></div>
@@ -3083,7 +3289,8 @@ function wire() {
     else if (S.sideTab === "books") bookEditor(null);
     else personaEditor(null);
   });
-  $("side-gen").addEventListener("click", () => generateCharacterDialog());
+  $("side-gen").addEventListener("click", () =>
+    S.sideTab === "books" ? generateBookDialog() : generateCharacterDialog());
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();
