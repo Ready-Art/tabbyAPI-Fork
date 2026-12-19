@@ -17,6 +17,7 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(Array.isArray(rec.messages) && rec.messages.length === 0, "empty messages");
   ok(rec.settings.useTools === true, "tools ON by default");
   ok(rec.settings.toolRounds === 8, "default tool rounds 8");
+  ok(rec.settings.toolImagesToModel === false, "tool-image vision OFF by default");
   ok(rec.settings.maxTokens === 0, "maxTokens 0 = server default");
   ok(rec.settings.reasoningEffort === "medium", "thinking medium default");
   ok(rec.systemPrompt === "", "empty system prompt = built-in");
@@ -32,6 +33,8 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(A.assistantSystem({}) === A.DEFAULT_ASSISTANT_SYSTEM, "empty chat → built-in system");
   ok(A.assistantSystem({ systemPrompt: "  " }) === A.DEFAULT_ASSISTANT_SYSTEM, "whitespace → built-in");
   ok(A.assistantSystem({ systemPrompt: "Be terse." }) === "Be terse.", "custom system respected");
+  ok(typeof A.CODING_ASSISTANT_SYSTEM === "string" && A.CODING_ASSISTANT_SYSTEM.includes("run_command"), "coding preset exported");
+  ok(A.assistantSystem({ systemPrompt: A.CODING_ASSISTANT_SYSTEM }) === A.CODING_ASSISTANT_SYSTEM, "coding preset usable as system prompt");
 }
 
 // ---------------------------------------------------------------- messages
@@ -111,6 +114,41 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
 }
 
 {
+  // Tool-result images: opt-in vision (settings.toolImagesToModel).
+  const base = {
+    messages: [
+      { role: "user", content: "screenshot" },
+      { role: "assistant", content: "", toolCalls: [{ id: "s1", name: "term__manage_desktop", arguments: {} }] },
+      { role: "tool", toolCallId: "s1", content: "[image: image/png]", images: ["data:image/png;base64,AAA"] },
+    ],
+  };
+  const off = A.buildAssistantMessages({ ...base, settings: {} });
+  ok(off[3].role === "tool" && off[3].content === "[image: image/png]", "vision OFF → text placeholder only");
+  const on = A.buildAssistantMessages({ ...base, settings: { toolImagesToModel: true } });
+  ok(Array.isArray(on[3].content), "vision ON → content parts");
+  ok(on[3].content[0].type === "text" && on[3].content[0].text === "[image: image/png]", "text part kept first");
+  ok(on[3].content[1].type === "image_url" && on[3].content[1].image_url.url === "data:image/png;base64,AAA", "image part appended");
+  ok(on[3].tool_call_id === "s1", "tool_call_id preserved with parts");
+  const noImgs = A.buildAssistantMessages({
+    settings: { toolImagesToModel: true },
+    messages: [
+      { role: "assistant", content: "", toolCalls: [{ id: "t", name: "t", arguments: {} }] },
+      { role: "tool", toolCallId: "t", content: "plain output" },
+    ],
+  });
+  ok(noImgs[2].content === "plain output", "vision ON but no images → plain string");
+  // Repair still answers every call when parts are used.
+  const repaired = A.buildAssistantMessages({
+    settings: { toolImagesToModel: true },
+    messages: [
+      { role: "assistant", content: "", toolCalls: [{ id: "d", name: "t", arguments: {} }] },
+      { role: "user", content: "next" },
+    ],
+  });
+  ok(repaired.some((m) => m.role === "tool" && m.tool_call_id === "d" && /cancelled/.test(m.content)), "dangling repair unaffected by vision setting");
+}
+
+{
   const chat = { systemPrompt: "sys", messages: [{ role: "user", content: "x".repeat(380) }] };
   const est = A.assistantTokenEstimate(chat);
   ok(est >= 100 && est < 300, "token estimate sane (~100 for 380 chars + system)");
@@ -172,6 +210,25 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(A.toolResultText(null) === "", "null safe");
   const disp = A.toolResultDisplay([{ type: "text", text: "hi" }, { type: "image", mimeType: "image/png", data: "AAA" }]);
   ok(disp[0].type === "text" && disp[1].url === "data:image/png;base64,AAA", "display parts");
+}
+
+{
+  // toolResultImages — inline image extraction (Open-Terminal screenshots).
+  const imgs = A.toolResultImages([
+    { type: "text", text: "took a screenshot" },
+    { type: "image", mimeType: "image/png", data: "AAA" },
+    { type: "image", data: "BBB" }, // missing mime → png default
+    { type: "resource", resource: { uri: "http://x/f.png", mimeType: "image/jpeg", blob: "CCC" } },
+    { type: "resource", resource: { uri: "http://x/f.bin", mimeType: "application/octet-stream", blob: "DDD" } },
+    { type: "resource", resource: { uri: "file://x", text: "not an image" } },
+  ]);
+  ok(imgs.length === 3, "image blocks + image resource blobs extracted");
+  ok(imgs[0] === "data:image/png;base64,AAA", "image data URL");
+  ok(imgs[1] === "data:image/png;base64,BBB", "missing mime defaults to png");
+  ok(imgs[2] === "data:image/jpeg;base64,CCC", "resource blob image");
+  ok(A.toolResultImages("plain text").length === 0, "string content → no images");
+  ok(A.toolResultImages(null).length === 0, "null safe");
+  ok(A.toolResultImages([{ type: "image" }]).length === 0, "image block without data skipped");
 }
 
 // ---------------------------------------------------------------- headers

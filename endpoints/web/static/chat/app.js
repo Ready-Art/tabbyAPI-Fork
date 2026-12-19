@@ -11,6 +11,7 @@ import * as CG from "./chargen.js";
 import * as PR from "./presets.js";
 import * as D from "./dice.js";
 import * as A from "./assistant.js";
+import * as T from "./transcript.js";
 import { mdAssistant } from "./markdown.js";
 
 const $ = (id) => document.getElementById(id);
@@ -57,7 +58,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219g");
+console.info("[chat] build v=20261219h");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -130,6 +131,19 @@ function pickFile(accept) {
     inp.addEventListener("change", () => resolve(inp.files[0] || null));
     inp.click();
   });
+}
+
+// PDF export without external libs: write the print-ready transcript into a
+// same-origin blank window and open the browser print dialog (Save as PDF).
+// about:blank inherits this origin + CSP; inline styles are allowed there.
+function printChatPdf(html) {
+  const w = window.open("", "_blank");
+  if (!w) { toast("Pop-up blocked — allow pop-ups for this site to export PDF.", "bad", 7000); return; }
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+  w.focus();
+  setTimeout(() => { try { w.print(); } catch { /* print dialog unavailable */ } }, 300);
 }
 
 const fmtTime = (ts) => new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -793,6 +807,9 @@ function toolCardHtml(m) {
     : '<span class="tool-status ok">✓ done</span>';
   const args = JSON.stringify(toolCallArgs(S.chat, m.toolCallId), null, 2);
   const result = m.content || (status === "running" ? "…" : "(empty result)");
+  const images = m.images && m.images.length
+    ? `<div class="msg-images tool-images">${m.images.map((u) => `<img src="${h(u)}" alt="tool image" title="Click to enlarge">`).join("")}</div>`
+    : "";
   return `<div class="msg tool" data-id="${m.id}">
     <div class="tool-card st-${status}">
       <div class="tool-head">🔧 <span class="tool-name">${h(m.name || "tool")}</span> ${badge}
@@ -800,6 +817,7 @@ function toolCardHtml(m) {
         <button class="icon-btn act-del" data-id="${m.id}" title="Delete result">🗑</button></div>
       <details class="tool-args"><summary>Arguments</summary><pre>${h(args)}</pre></details>
       <details class="tool-result" ${status !== "ok" ? "open" : ""}><summary>Result${m.isError ? " (error)" : ""}</summary><pre>${h(result)}</pre></details>
+      ${images}
     </div>
   </div>`;
 }
@@ -992,6 +1010,13 @@ function bindMessageActions(box) {
   box.querySelectorAll(".act-edit").forEach((b) => b.addEventListener("click", () => editMessage(b.dataset.id)));
   box.querySelectorAll(".act-del").forEach((b) => b.addEventListener("click", () => deleteMessage(b.dataset.id)));
   box.querySelectorAll(".act-regen").forEach((b) => b.addEventListener("click", () => regenerate()));
+  box.querySelectorAll(".tool-images img").forEach((img) => img.addEventListener("click", () => {
+    modal(
+      `<div class="tool-img-view"><img src="${h(img.src)}" alt="tool image">
+       <div class="modal-actions"><button class="secondary" data-close>Close</button></div></div>`,
+      { wide: true }
+    );
+  }));
 }
 
 function updateStreamingNode(m) {
@@ -1382,6 +1407,8 @@ async function generateAssistant() {
           try {
             const result = await api.mcpCall(srv.url, srv.headers, target.tool, tc.arguments, S.abort.signal);
             rec.content = A.toolResultText(result.content);
+            const imgs = A.toolResultImages(result.content);
+            if (imgs.length) rec.images = imgs;
             rec.isError = !!result.isError;
             rec.status = rec.isError ? "error" : "ok";
           } catch (e) {
@@ -2377,11 +2404,19 @@ function renderPanel() {
 }
 
 function panelSystem() {
+  const preset = S.chat.systemPrompt === A.CODING_ASSISTANT_SYSTEM ? "coding" : "general";
   return `
     <h4>System prompt</h4>
+    <div class="row wrap">
+      <select id="sys-preset" title="Prompt preset">
+        <option value="general" ${preset === "general" ? "selected" : ""}>General (built-in)</option>
+        <option value="coding" ${preset === "coding" ? "selected" : ""}>Coding (Open-Terminal)</option>
+      </select>
+      <button class="secondary small" id="sys-preset-apply">Apply preset</button>
+    </div>
     <textarea data-set="systemPrompt" rows="12" placeholder="${h(A.DEFAULT_ASSISTANT_SYSTEM)}">${h(S.chat.systemPrompt || "")}</textarea>
     <button class="secondary small" id="sys-reset">Reset to built-in prompt</button>
-    <p class="dim small">Empty = the built-in assistant prompt (markdown answers, tool use when available). Editing the system prompt re-prefills the conversation once.</p>
+    <p class="dim small">Empty = the built-in assistant prompt (markdown answers, tool use when available). The Coding preset targets an Open-Terminal MCP server (inspect → edit → run → verify). Editing the system prompt re-prefills the conversation once.</p>
     <h4>Compaction</h4>
     <div class="grid2">
       <div><label>Trigger at % of context</label><input type="number" data-set="compactThreshold" data-num="1" min="50" max="95" value="${Math.round((S.chat.settings.compactThreshold || 0.85) * 100)}"></div>
@@ -2443,7 +2478,9 @@ function panelTools() {
     <div class="grid2">
       <div><label>Max tool rounds per reply</label><input type="number" data-set="toolRounds" data-num="1" min="0" max="${A.MAX_TOOL_ROUNDS}" value="${s.toolRounds ?? A.DEFAULT_TOOL_ROUNDS}"></div>
     </div>
-    <p class="dim small">Each round = one model reply + its tool calls. 0 = tools listed but the loop stops after the first call batch. The Stop button cancels generation and pending calls.</p>`;
+    <p class="dim small">Each round = one model reply + its tool calls. 0 = tools listed but the loop stops after the first call batch. The Stop button cancels generation and pending calls.</p>
+    <label class="check"><input type="checkbox" data-set="toolImagesToModel" ${s.toolImagesToModel ? "checked" : ""}> Send tool-result images to the model (vision)</label>
+    <p class="dim small">Off by default: you see screenshots/images in the tool cards, the model only gets a text placeholder. When on, tool images enter the prompt so the model can act on them — needs a vision model on the local server${S.feat && !S.feat.vision ? " (none loaded right now)" : ""}, uses context, and counts against the server's per-prompt image limit.</p>`;
 }
 
 function mcpServerDialog(existing) {
@@ -2963,13 +3000,24 @@ function panelAdvanced() {
       <div><span>${remoteActive() ? (remoteKind() === "custom" ? (activeCustomContext() ? "Custom API context (" + h(activeCustomContext().src) + ")" : "Custom API context (estimate)") : (activeBnetContext() ? "BeaverNet context (" + h(activeBnetContext().src) + ")" : "BeaverNet context (estimate)")) : "Server max_seq_len"}</span><span>${activeContextLen().toLocaleString()}</span></div>
     </div>
     <p class="dim small">Continuations are append-only → cached K/V is reused, no re-prefill. Edits to old messages or the system block reprocess their suffix.</p>
+    <h4>Data — this chat</h4>
+    <div class="row wrap">
+      <select id="exp-format" title="Export format">
+        <option value="md">Markdown (.md)</option>
+        <option value="txt">Plain text (.txt)</option>
+        <option value="pdf">PDF (print dialog)</option>
+        <option value="json">JSON (re-importable)</option>
+      </select>
+      <button class="primary small" id="exp-chat">Export chat</button>
+      <button class="secondary small" id="imp-chat">Import chat</button>
+    </div>
+    <label class="check"><input type="checkbox" id="exp-assets"> Include generated images in JSON export</label>
+    <p class="dim small">Markdown / text / PDF save the transcript for reading or archiving — PDF opens the browser print dialog (choose “Save as PDF”). JSON keeps the full chat (settings, tool history, optional generated images) and can be re-imported with <strong>Import chat</strong> in either mode.</p>
     <h4>Data — global backup / restore</h4>
     <div class="row wrap">
       <button class="primary small" id="backup-all">Backup everything</button>
       <button class="secondary small" id="restore-all">Restore everything</button>
-      <button class="secondary small" id="exp-chat">Export this chat</button>
     </div>
-    <label class="check"><input type="checkbox" id="exp-assets"> Include generated images in chat export</label>
     <p class="dim small"><strong>Backup everything</strong> saves ALL chats, characters, lorebooks, personas, generated images and settings (sampler presets, BeaverNet config, active chat) to one JSON file. <strong>Restore</strong> merges it into the current data or replaces everything. Your server API keys are never included.</p>
     <h4>Key</h4>
     <div class="kv"><div><span>Signed in as</span><span>${h(S.keyLabel)}</span></div>
@@ -3281,8 +3329,51 @@ function bindPanel(body) {
   on("tts-stop", () => { M.ttsStop(); S.speakingMsg = null; });
   // Advanced / data
   on("exp-chat", async () => {
-    const bundle = await store.exportBundle(S.ns, { includeAssets: body.querySelector("#exp-assets").checked, chatId: S.chat.id });
-    download(`rpchat-${S.chat.title.replace(/[^\w-]+/g, "_").slice(0, 40)}.json`, new Blob([JSON.stringify(bundle)], { type: "application/json" }));
+    const fmt = (body.querySelector("#exp-format") || {}).value || "md";
+    const base = `rpchat-${S.chat.title.replace(/[^\w-]+/g, "_").slice(0, 40)}`;
+    const topts = { userName: (persona() || {}).name || "You" };
+    try {
+      if (fmt === "json") {
+        const bundle = await store.exportBundle(S.ns, { includeAssets: body.querySelector("#exp-assets").checked, chatId: S.chat.id });
+        download(base + ".json", new Blob([JSON.stringify(bundle)], { type: "application/json" }));
+      } else if (fmt === "md") {
+        download(base + ".md", new Blob([T.chatToMarkdown(S.chat, topts)], { type: "text/markdown" }));
+      } else if (fmt === "txt") {
+        download(base + ".txt", new Blob([T.chatToText(S.chat, topts)], { type: "text/plain" }));
+      } else if (fmt === "pdf") {
+        printChatPdf(T.chatToPrintHtml(S.chat, topts));
+      }
+    } catch (e) {
+      toast("Export failed: " + e.message, "bad", 7000);
+    }
+  });
+  on("imp-chat", async () => {
+    const f = await pickFile(".json,application/json");
+    if (!f) return;
+    let raw;
+    try { raw = JSON.parse(await f.text()); }
+    catch { toast("Import failed: the file is not valid JSON.", "bad", 7000); return; }
+    if (!raw || raw.rpchat !== store.BUNDLE_VERSION || !Array.isArray(raw.chats) || !raw.chats.length) {
+      toast("Import failed: not a Roleplay Chat export containing chats (use Export chat → JSON).", "bad", 7000);
+      return;
+    }
+    const before = new Set(S.chats.map((c) => c.id));
+    try {
+      const counts = await store.importBundle(S.ns, raw, {});
+      await loadData();
+      const added = S.chats.filter((c) => !before.has(c.id));
+      const target = added[0];
+      if (target) {
+        const mode = chatMode(target);
+        if (S.mode !== mode) await setMode(mode);
+        S.chat = target;
+        await store.setPref(S.ns, mode === "assistant" ? "activeChatAssistant" : "activeChat", target.id);
+      }
+      renderAll();
+      toast(`Imported ${counts.chats} chat${counts.chats === 1 ? "" : "s"}${target ? ` — opened “${target.title}” (${chatMode(target)} mode)` : ""}.`, "ok", 7000);
+    } catch (e) {
+      toast("Import failed: " + e.message, "bad", 7000);
+    }
   });
   on("backup-all", async () => {
     try {
@@ -3333,8 +3424,16 @@ function bindPanel(body) {
   on("key-switch", () => { store.clearSessionKey(); showLogin(store.rememberedKeys()); });
   on("key-logout", logout);
   on("key-login-server", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
-  // Assistant: system prompt reset
+  // Assistant: system prompt reset + presets
   on("sys-reset", async () => { S.chat.systemPrompt = ""; await saveChat(); renderPanel(); });
+  on("sys-preset-apply", async () => {
+    const sel = $("sys-preset");
+    const coding = sel && sel.value === "coding";
+    S.chat.systemPrompt = coding ? A.CODING_ASSISTANT_SYSTEM : "";
+    await saveChat();
+    renderPanel();
+    toast(coding ? "Coding prompt applied — the next reply re-prefills once." : "Reset to the built-in prompt.", "ok");
+  });
   // Assistant: MCP server management
   on("mcp-add", () => mcpServerDialog(null));
   body.querySelectorAll(".mcp-edit").forEach((b) => b.addEventListener("click", () =>

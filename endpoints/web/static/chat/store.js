@@ -426,6 +426,7 @@ export function defaultAssistantSettings() {
     topLogprobs: 3,
     useTools: true,
     toolRounds: 8,
+    toolImagesToModel: false, // opt-in: tool-result images enter the prompt (vision)
     compactThreshold: 0.85,
     compactKeep: 8,
   };

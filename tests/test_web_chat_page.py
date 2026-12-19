@@ -42,7 +42,7 @@ class TestChatPage(unittest.TestCase):
         for name in [
             "chat.html", "chat.css",
             "chat/app.js", "chat/api.js", "chat/store.js", "chat/prompt.js", "chat/media.js",
-            "chat/assistant.js", "chat/markdown.js", "chat/highlight.js",
+            "chat/assistant.js", "chat/transcript.js", "chat/markdown.js", "chat/highlight.js",
         ]:
             self.assertTrue((_STATIC / name).exists(), name)
 
@@ -52,7 +52,7 @@ class TestChatPage(unittest.TestCase):
         # API "your-host" example). No third-party services hardcoded.
         for name in ["chat.html", "chat/app.js", "chat/api.js", "chat/store.js",
                      "chat/prompt.js", "chat/media.js", "chat/assistant.js",
-                     "chat/markdown.js", "chat/highlight.js"]:
+                     "chat/transcript.js", "chat/markdown.js", "chat/highlight.js"]:
             text = (_STATIC / name).read_text()
             stripped = text.replace(_ALLOWED_EXTERNAL, "")
             stripped = stripped.replace("http://127.0.0.1", "").replace("http://localhost", "")

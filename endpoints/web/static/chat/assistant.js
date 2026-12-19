@@ -6,7 +6,7 @@
 //   assistant {role:"assistant", kind:"normal", content, reasoning?,
 //              toolCalls?: [{id, name, arguments(object)}], usage?}
 //   tool      {role:"tool", kind:"tool_result", toolCallId, name, content,
-//              isError?}
+//              isError?, images?: [dataUrl]}  (images = screenshots etc.)
 //   summary   {role:"user", kind:"summary", content}  (compaction)
 //
 // buildAssistantMessages replays them as OpenAI chat messages: assistant
@@ -24,6 +24,29 @@ export const DEFAULT_ASSISTANT_SYSTEM =
   "the user's request (run commands, read or edit files, query services) instead of guessing; " +
   "verify results before reporting success, and say plainly when something failed. " +
   "Never fabricate tool output.";
+
+// Coding preset for assistant chats backed by an Open-Terminal MCP server.
+// Tool names match Open-Terminal's operation ids; the chat qualifies them
+// with the server slug (e.g. open-terminal__run_command).
+export const CODING_ASSISTANT_SYSTEM =
+  "You are a precise coding assistant working inside the user's Open-Terminal sandbox through MCP tools. " +
+  "Typical tools: run_command, read_file, write_file, replace_file_content, grep_search, glob_search, " +
+  "list_files, manage_terminal, manage_browser, manage_desktop (names may carry the MCP server's prefix).\n\n" +
+  "Workflow:\n" +
+  "1. Inspect before changing: list and read the relevant files, check the project layout, language, " +
+  "git status and test setup with small commands before editing anything.\n" +
+  "2. Make minimal, targeted edits. Prefer replace_file_content for small changes; re-read a file " +
+  "before editing when unsure of its current content.\n" +
+  "3. Verify every change: run the project's tests, linter or the code itself with run_command and " +
+  "read the actual output. Never claim success without seeing it pass.\n" +
+  "4. For UI work, use manage_browser / manage_desktop screenshots to check results visually when " +
+  "image results are available to you.\n" +
+  "5. On failure, diagnose from the real error output, fix forward and re-verify. Report plainly " +
+  "what worked and what did not.\n\n" +
+  "Style: state the plan briefly before acting; show important code as fenced blocks with a language " +
+  "tag; keep answers concise and technical. Never fabricate file contents or command output — read " +
+  "them from the sandbox. Destructive operations (rm -rf, force pushes, dropping data) require the " +
+  "user's explicit confirmation first.";
 
 export const TOOL_RESULT_CAP = 16000;
 export const DEFAULT_TOOL_ROUNDS = 8;
@@ -60,7 +83,16 @@ export function buildAssistantMessages(chat) {
       }
       msgs.push(out);
     } else if (m.role === "tool") {
-      msgs.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content || "" });
+      // Opt-in vision: tool-result images ride along as content parts. Tabby
+      // flattens them to text + vision aliases for ANY role, and the Gemma-4
+      // template quotes tool strings without escaping, so the aliases survive.
+      if ((chat.settings || {}).toolImagesToModel && m.images && m.images.length) {
+        const parts = [{ type: "text", text: m.content || "" }];
+        for (const url of m.images) parts.push({ type: "image_url", image_url: { url } });
+        msgs.push({ role: "tool", tool_call_id: m.toolCallId, content: parts });
+      } else {
+        msgs.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content || "" });
+      }
     }
   }
   return repairToolSequence(msgs);
@@ -184,6 +216,25 @@ export function toolResultDisplay(content) {
     } else parts.push({ type: "text", text: JSON.stringify(b) });
   }
   return parts;
+}
+
+// MCP result content → inline image data URLs (screenshots, generated images).
+// Covers native image blocks and embedded resource blobs with an image mime
+// type (fastmcp wraps binary Open-Terminal responses as image blocks).
+export function toolResultImages(content) {
+  const urls = [];
+  for (const b of Array.isArray(content) ? content : []) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "image" && b.data) {
+      urls.push(`data:${b.mimeType || "image/png"};base64,${b.data}`);
+    } else if (b.type === "resource") {
+      const r = b.resource || {};
+      if (r.blob && /^image\//.test(r.mimeType || "")) {
+        urls.push(`data:${r.mimeType};base64,${r.blob}`);
+      }
+    }
+  }
+  return urls;
 }
 
 // ---------------------------------------------------------------- server config
