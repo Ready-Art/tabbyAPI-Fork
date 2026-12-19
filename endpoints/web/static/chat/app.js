@@ -55,7 +55,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219d");
+console.info("[chat] build v=20261219e");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -501,6 +501,7 @@ function renderSidebar() {
   const newBtn = $("side-new");
   $("side-gen").hidden = asst || (S.sideTab !== "characters" && S.sideTab !== "books");
   $("side-gen").textContent = S.sideTab === "books" ? "✨ Generate lorebook" : "✨ Generate character";
+  $("side-scenario").hidden = asst || S.sideTab !== "chats";
   $("btn-import-card").hidden = asst;
   $("btn-import-book").hidden = asst;
   if (S.sideTab === "chats") {
@@ -3445,6 +3446,192 @@ function generateBookDialog() {
   });
 }
 
+// ---------------------------------------------------------------- build scenario
+
+// One-shot JSON generation against the active endpoint (local fork or BeaverNet),
+// mirroring the character/lorebook generators: reasoning_effort none keeps the
+// Gemma-4 thought channel closed so the whole budget goes to the JSON.
+async function scenarioGen(messages) {
+  const req = {
+    messages, max_tokens: genMaxTokens(4096), temperature: 1.1, top_p: 0.95,
+    frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
+    reasoning_effort: "none",
+  };
+  const resp = bnetActive()
+    ? await api.bnetChatOnce(api.bnetBody(req, bnetModel()), S.bnet.key)
+    : await api.chatOnce(req);
+  const finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
+  const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+  if (!text || !text.trim()) throw new Error("Empty reply returned.");
+  return { text, finish };
+}
+
+function scenarioDialog() {
+  const persOpts = S.personas.map((p) => `<option value="${p.id}">${h(p.name)}</option>`).join("");
+  const { root, close } = modal(
+    `<h3>Build a scenario</h3>
+     <div class="modal-body">
+      <label>Your scenario idea</label>
+      <textarea id="sb-prompt" rows="3" placeholder="e.g. a heist on a floating casino during a storm; a border outpost where the dead send letters"></textarea>
+      <label class="check"><input type="checkbox" id="sb-book" checked> Generate a detailed lorebook for this world</label>
+      <label class="check"><input type="checkbox" id="sb-chars" checked> Generate characters</label>
+      <label>Number of characters</label>
+      <select id="sb-count" title="How many characters">
+        <option value="1">1</option><option value="2" selected>2</option><option value="3">3</option>
+      </select>
+      <label>Persona (you)</label><select id="sb-pers"><option value="">— none —</option>${persOpts}</select>
+      <label class="check"><input type="checkbox" id="sb-narr" checked> Narrator mode</label>
+      <p class="dim small">Builds a ready-to-play chat from your idea: a world, an opening scene, and (optionally) a detailed lorebook and a cast of characters — all grounded in the same scenario. Uses the active chat endpoint (local server or BeaverNet). Several generations run in sequence; this can take a little while.</p>
+      <div id="sb-status" class="dim small"></div>
+      <div id="sb-result" hidden>
+        <div class="cg-preview"><strong id="sb-title"></strong><p id="sb-desc" class="dim small"></p></div>
+      </div>
+     </div>
+     <div class="modal-actions">
+       <button class="secondary" data-close>Cancel</button>
+       <span class="spacer"></span>
+       <button class="secondary" id="sb-again" hidden>Regenerate</button>
+       <button class="primary" id="sb-use" hidden>Create chat</button>
+       <button class="primary" id="sb-go">Build</button>
+     </div>`,
+    { wide: true }
+  );
+  let last = null; // { scenario, book, chars }
+  const status = root.querySelector("#sb-status");
+  const go = root.querySelector("#sb-go");
+  const again = root.querySelector("#sb-again");
+  const use = root.querySelector("#sb-use");
+  const charsCb = root.querySelector("#sb-chars");
+  const countSel = root.querySelector("#sb-count");
+  charsCb.addEventListener("change", () => { countSel.disabled = !charsCb.checked; });
+
+  async function run() {
+    const idea = root.querySelector("#sb-prompt").value;
+    const wantBook = root.querySelector("#sb-book").checked;
+    const charCount = charsCb.checked ? parseInt(countSel.value, 10) || 1 : 0;
+    const personaId = root.querySelector("#sb-pers").value || null;
+    const pers = S.personas.find((p) => p.id === personaId) || null;
+    const personaName = pers ? pers.name : "";
+    const narrationMode = root.querySelector("#sb-narr").checked;
+    last = null;
+    go.disabled = true; again.hidden = true; use.hidden = true;
+    root.querySelector("#sb-result").hidden = true;
+    const total = 1 + (wantBook ? 1 : 0) + charCount;
+    let step = 0;
+    let finish = null;
+    const setStatus = (msg) => { status.textContent = `Step ${step}/${total} — ${msg}`; };
+    try {
+      step = 1; setStatus("designing the scenario…");
+      const sc = await scenarioGen(CG.buildScenarioMessages(idea, { charCount, wantBook, personaName }, cgLoadAvoid(), bgLoadAvoid()));
+      finish = sc.finish;
+      const scenario = CG.parseScenario(sc.text, charCount);
+
+      let book = null;
+      if (wantBook) {
+        step++; setStatus("writing the lorebook…");
+        const bk = await scenarioGen(CG.buildScenarioBookMessages(scenario, idea, bgLoadAvoid()));
+        finish = bk.finish;
+        book = CG.parseGenBook(bk.text);
+        bgPushAvoid(CG.bookFingerprint(book));
+      }
+
+      const chars = [];
+      for (let i = 0; i < scenario.characters.length; i++) {
+        step++; setStatus(`creating character ${i + 1} of ${scenario.characters.length} (${scenario.characters[i].name})…`);
+        const brief = scenario.characters[i];
+        const otherNames = scenario.characters.filter((_, j) => j !== i).map((c) => c.name);
+        const ch = await scenarioGen(CG.buildScenarioCharMessages(brief, scenario, { personaName, primary: i === 0, otherNames }, cgLoadAvoid()));
+        finish = ch.finish;
+        const parsed = CG.parseGenCharacter(ch.text);
+        parsed.name = brief.name; // the brief's name always wins
+        if (i > 0) parsed.firstMessage = ""; // only the primary character opens
+        chars.push({
+          id: store.uid(), ns: S.ns,
+          name: parsed.name, description: parsed.description, backstory: parsed.backstory,
+          personality: parsed.personality, speechStyle: parsed.speechStyle,
+          innerPersonality: parsed.innerPersonality, relationships: parsed.relationships,
+          personaBreakthrough: false,
+          appearance: parsed.appearance, scenario: parsed.scenario, firstMessage: parsed.firstMessage,
+          exampleDialogue: parsed.exampleDialogue, voice: "", voiceInstruct: "", color: "",
+          tags: parsed.tags || [], avatar: null, lorebookId: null, createdAt: Date.now(),
+        });
+        cgPushAvoid(CG.fingerprint(parsed));
+      }
+
+      last = { scenario, book, chars, personaId, narrationMode };
+      root.querySelector("#sb-title").textContent = scenario.title;
+      const bits = [scenario.universe.replace(/\s+/g, " ").slice(0, 200)];
+      if (book) bits.push(`📖 ${book.name}: ${book.entries.length} entries (${book.entries.filter((e) => e.constant).length} constant)`);
+      if (chars.length) bits.push(`🎭 ${chars.map((c) => c.name).join(", ")}`);
+      root.querySelector("#sb-desc").textContent = bits.join(" · ");
+      root.querySelector("#sb-result").hidden = false;
+      const notes = [];
+      if (scenario.partial || (book && book.partial)) notes.push("A reply hit the token limit — recovered what was complete; review before creating.");
+      status.textContent = notes.join(" ");
+      again.hidden = false; use.hidden = false;
+    } catch (e) {
+      const limit = finish === "length"
+        ? " — a reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
+        : "";
+      status.textContent = "Build failed: " + (bnetActive() ? "BeaverNet: " : "") + (e.message || api.featureNotice(e)) + limit;
+    } finally {
+      go.disabled = false;
+    }
+  }
+
+  go.addEventListener("click", run);
+  again.addEventListener("click", run);
+  use.addEventListener("click", async () => {
+    if (!last) return;
+    const { scenario, book, chars, personaId, narrationMode } = last;
+    use.disabled = true;
+    try {
+      for (const c of chars) {
+        await store.put("characters", c);
+        S.characters.push(c);
+      }
+      if (book) {
+        const rec = {
+          id: store.uid(), ns: S.ns, name: book.name, scope: "world", characterId: null,
+          entries: book.entries.map((e) => ({ id: store.uid(), ...e })),
+          createdAt: Date.now(),
+        };
+        await store.put("books", rec);
+        S.books.push(rec);
+        book.id = rec.id;
+      }
+      const chat = store.newChatRecord(S.ns, {
+        title: scenario.title,
+        characterIds: chars.map((c) => c.id),
+        personaId,
+        bookIds: book ? [book.id] : [],
+        universe: scenario.universe,
+        narrationMode,
+        settings: { maxTokens: maxTokensDefault() },
+      });
+      const pers = S.personas.find((p) => p.id === personaId) || null;
+      const primary = chars[0] || null;
+      const openingText = (primary && primary.firstMessage && primary.firstMessage.trim())
+        ? primary.firstMessage : scenario.opening;
+      if (openingText && openingText.trim()) {
+        chat.messages.push({
+          id: store.uid(), role: "assistant", kind: "normal", name: primary ? primary.name : "",
+          content: P.macros(openingText, { persona: pers, characters: chars }), ts: Date.now(),
+        });
+      }
+      await store.put("chats", chat);
+      S.chats.unshift(chat);
+      for (const c of chars) queueAutoAvatar(c);
+      close();
+      await openChat(chat.id);
+      toast(`Scenario "${scenario.title}" ready.`, "ok");
+    } catch (e) {
+      use.disabled = false;
+      toast("Could not create the chat: " + (e.message || e), "bad", 6000);
+    }
+  });
+}
+
 // ---------------------------------------------------------------- editors
 
 function characterEditor(existing) {
@@ -3980,6 +4167,7 @@ function wire() {
   });
   $("side-gen").addEventListener("click", () =>
     S.sideTab === "books" ? generateBookDialog() : generateCharacterDialog());
+  $("side-scenario").addEventListener("click", scenarioDialog);
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();

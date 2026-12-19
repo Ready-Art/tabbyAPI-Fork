@@ -537,6 +537,256 @@ export function bookFingerprint(book) {
   return `${book.name} — ${core}`;
 }
 
+// ---------------------------------------------------------------- scenario builder
+
+// A scenario is a complete, ready-to-play roleplay setup built from the user's
+// idea: a world (universe), an opening situation (scene + opening narration) and,
+// optionally, a small cast of character BRIEFS. The briefs are then expanded into
+// full characters (buildScenarioCharMessages) and the world into a detailed
+// lorebook (buildScenarioBookMessages) — all grounded in the same scenario so the
+// pieces stay consistent. Unlike drawSeed/drawBookSeed generation there is NO
+// random mandatory seed here: the user's idea IS the seed, so the prompt steers
+// toward coherence rather than forced variation.
+
+// Build the chat messages for the scenario pass.
+// opts: { charCount (0-3), wantBook (bool), personaName (string) }
+export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], avoidBooks = []) {
+  const idea = (userPrompt || "").trim();
+  const charCount = Math.max(0, Math.min(4, opts.charCount | 0));
+  const system =
+    "You are a scenario designer for interactive roleplay. You build a complete, ready-to-play " +
+    "scenario from the user's idea: a vivid, concrete world, an opening situation, and (when asked) " +
+    "a small cast of distinct characters. You NEVER reuse stock fantasy names (Elara, Kael, Lyra, " +
+    "Thorne, Seraphina, etc.) or generic settings. You avoid anything on the AVOID lists. You output " +
+    "ONLY a single JSON object, no prose, no code fences.";
+  const parts = [];
+  parts.push(idea
+    ? `The user's scenario idea (build on it faithfully): ${idea}`
+    : `No specific idea was given — invent an original, evocative scenario freely.`);
+  if (charCount > 0) {
+    parts.push(
+      `INTRODUCE EXACTLY ${charCount} CHARACTER${charCount === 1 ? "" : "S"}: distinct named people who fit ` +
+      `this world and the opening scene. Each needs a clear role and a hook that brings them into contact ` +
+      `with the user. The FIRST character is the primary one the user meets first; make them the most ` +
+      `developed. Do not duplicate roles or core concepts between them.`
+    );
+  } else {
+    parts.push(`Introduce NO characters — return an empty "characters" array. The narrator runs the world alone.`);
+  }
+  if (opts.wantBook) {
+    parts.push(
+      `A detailed lorebook will be generated separately FROM this world — make the universe rich and ` +
+      `concrete enough to support 10-14 world facts (places, factions, history, rules, customs, secrets).`
+    );
+  }
+  if (opts.personaName) {
+    parts.push(`The user plays ${opts.personaName}. Never write dialogue, thoughts or actions for ${opts.personaName}.`);
+  }
+  const avoidCharBlock = avoidChars.length
+    ? `\nAVOID — do NOT reuse these names or core concepts from existing characters:\n` +
+      avoidChars.map((a) => `- ${a}`).join("\n")
+    : "";
+  const avoidBookBlock = avoidBooks.length
+    ? `\nAVOID — do NOT reuse these names or core concepts from existing lorebooks/worlds:\n` +
+      avoidBooks.map((a) => `- ${a}`).join("\n")
+    : "";
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these fields:\n` +
+    `{\n` +
+    `  "title": "a short, evocative title for the chat (under 60 characters)",\n` +
+    `  "universe": "6-10 sentences: the world — era, tone, place, how it works, its rules/magic/technology, the central tension; concrete and specific, enough to ground a detailed lorebook",\n` +
+    `  "scene": "4-8 sentences: the OPENING situation — where the user is right now, the time, atmosphere, sensory detail, what is happening and the hook that draws them in",\n` +
+    `  "opening": "120-250 words of in-world opening narration that sets the scene and ends at a natural point for the user to act or speak; third person; never speak, act or decide for the user; NPC dialogue may appear formatted **Name**: \\"...\\"",\n` +
+    `  "characters": [\n` +
+    `    {"name": "a unique name (not a stock fantasy name)", "role": "who they are in one line", "concept": "2-4 sentences: who they are, what they want, and how they connect to the user and the opening scene"}\n` +
+    `  ]\n` +
+    `}\n` +
+    `Rules:\n` +
+    `- "characters" must hold EXACTLY ${charCount} entr${charCount === 1 ? "y" : "ies"}${charCount === 0 ? " (an empty array)" : ""}.\n` +
+    `- Every field specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.\n` +
+    `- The universe, scene, opening and characters must all be consistent with each other.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + avoidCharBlock + avoidBookBlock + schema },
+  ];
+}
+
+// Recover a usable scenario from a reply truncated mid-JSON: the top-level
+// string fields plus every COMPLETE character brief object. Null if no universe.
+function salvageScenario(s) {
+  const field = (key) => {
+    const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(s);
+    if (!m) return "";
+    try { return JSON.parse('"' + m[1] + '"'); } catch { return ""; }
+  };
+  const universe = field("universe");
+  if (!universe) return null;
+  const out = {
+    title: field("title"), universe, scene: field("scene"), opening: field("opening"),
+    characters: [], partial: true,
+  };
+  const ci = s.indexOf('"characters"');
+  if (ci >= 0) {
+    const start = s.indexOf("[", ci);
+    if (start >= 0) {
+      let depth = 0, objStart = -1, inStr = false, esc = false;
+      for (let i = start + 1; i < s.length; i++) {
+        const ch = s[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === "\\") esc = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') { inStr = true; continue; }
+        if (ch === "{") { if (depth === 0) objStart = i; depth++; }
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0 && objStart >= 0) {
+            try { out.characters.push(JSON.parse(s.slice(objStart, i + 1))); } catch { /* incomplete */ }
+            objStart = -1;
+          }
+        } else if (ch === "]" && depth === 0) break;
+      }
+    }
+  }
+  return out;
+}
+
+// Parse the scenario pass. `charCount` is the requested cast size (0 = none).
+// A truncated reply is salvaged into its complete fields/briefs (partial: true).
+export function parseScenario(text, charCount = 0) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  if (start < 0) throw new Error("No JSON object in the reply.");
+  const end = s.lastIndexOf("}");
+  let obj;
+  try { obj = JSON.parse(end > start ? s.slice(start, end + 1) : s.slice(start)); }
+  catch {
+    obj = salvageScenario(s);
+    if (!obj) throw new Error("The reply was not valid JSON.");
+  }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const want = Math.max(0, Math.min(4, charCount | 0));
+  const universe = str(obj.universe, 20000);
+  if (!universe) throw new Error("The generated scenario has no universe.");
+  const title = str(obj.title, 100) || "New scenario";
+  const scene = str(obj.scene, 10000);
+  const opening = str(obj.opening, 20000);
+  const raw = Array.isArray(obj.characters) ? obj.characters : [];
+  const characters = want > 0
+    ? raw.slice(0, want).map((c) => ({
+        name: str(c && c.name, 80),
+        role: str(c && c.role, 300),
+        concept: str(c && c.concept, 2000),
+      })).filter((c) => c.name)
+    : [];
+  if (want > 0 && !characters.length) throw new Error("The generated scenario has no character briefs.");
+  if (want === 0 && !opening) throw new Error("The generated scenario has no opening narration.");
+  return { title, universe, scene, opening, characters, partial: !!obj.partial };
+}
+
+// Build the chat messages for the scenario's detailed lorebook. Grounded in the
+// scenario's world (no random seed); reuses parseGenBook for the reply.
+export function buildScenarioBookMessages(scenario, userPrompt, avoid = []) {
+  const idea = (userPrompt || "").trim();
+  const system =
+    "You are a worldbuilder for interactive roleplay. You design a detailed lorebook for an " +
+    "ALREADY-DEFINED scenario: sets of concrete world facts a narrator draws on mid-scene. Stay " +
+    "faithful to the given world — never invent a different setting or contradict it. You avoid " +
+    "anything on the AVOID list. You output ONLY a single JSON object, no prose, no code fences.";
+  const parts = [`SCENARIO TITLE: ${scenario.title}`];
+  parts.push(`WORLD / UNIVERSE (stay faithful to this):\n${scenario.universe}`);
+  if (scenario.scene) parts.push(`OPENING SCENE: ${scenario.scene}`);
+  if (scenario.characters && scenario.characters.length) {
+    parts.push(`CAST (name — role): ${scenario.characters.map((c) => `${c.name} — ${c.role}`).join("; ")}.`);
+  }
+  if (idea) parts.push(`The user's original idea: ${idea}`);
+  const avoidBlock = avoid.length
+    ? `\nAVOID — do NOT reuse these names or core concepts from recent lorebooks:\n` +
+      avoid.map((a) => `- ${a}`).join("\n") + "\n"
+    : "";
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these fields:\n` +
+    `{\n` +
+    `  "name": "a short, evocative title for this lorebook",\n` +
+    `  "entries": [\n` +
+    `    {\n` +
+    `      "comment": "entry title (what this fact is about)",\n` +
+    `      "keys": "3-6 comma-separated trigger keywords likely to appear in roleplay dialogue (names, places, terms)",\n` +
+    `      "secondaryKeys": "0-3 comma-separated AND keywords, or an empty string",\n` +
+    `      "content": "4-8 sentences of concrete world fact: what it is, how it works, sensory detail, and why it matters to a story; self-contained (it is injected alone)",\n` +
+    `      "constant": false,\n` +
+    `      "order": 100\n` +
+    `    }\n` +
+    `  ]\n` +
+    `}\n` +
+    `Rules for the entries:\n` +
+    `- 10-14 entries total, all grounded in the world above.\n` +
+    `- Exactly 1-2 entries with "constant": true — the world overview and (optionally) the core premise; they sit in every prompt, so keep them tight and foundational. All other entries "constant": false.\n` +
+    `- Cover: the world overview; 2-3 distinct locations; the major factions/groups; 2-3 notable NPCs (named, with motives — include the scenario's cast where relevant); a formative historical event; local customs; the magic/technology/rules of the world; the central conflict; a hidden truth; everyday life (food, work, money, travel).\n` +
+    `- Keys must be words characters would actually say in-scene; include proper names. Do not use the same key set for every entry.\n` +
+    `- "order": lower numbers inject first; use 10-90 for foundational entries, 100 for the rest.\n` +
+    `- Every entry specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + avoidBlock + schema },
+  ];
+}
+
+// Build the chat messages for one full character grounded in the scenario.
+// ctx: { personaName, primary (bool), otherNames (string[]) }. Reuses
+// parseGenCharacter; the caller forces the brief's name and (for non-primary
+// characters) an empty firstMessage.
+export function buildScenarioCharMessages(brief, scenario, ctx = {}, avoid = []) {
+  const system =
+    "You are a character designer for an interactive roleplay scenario that is being set up. Build a " +
+    "full, detailed character grounded in the GIVEN world and opening scene — faithful to the scenario, " +
+    "consistent with the other characters, never contradicting the world. You avoid anything on the AVOID " +
+    "list. You output ONLY a single JSON object, no prose, no code fences.";
+  const parts = [`CHARACTER TO BUILD: "${brief.name}" — use this name exactly.`];
+  if (brief.role) parts.push(`Their role in the scenario: ${brief.role}`);
+  if (brief.concept) parts.push(`Core concept (build on it, keep it consistent): ${brief.concept}`);
+  parts.push(`WORLD / UNIVERSE:\n${scenario.universe}`);
+  if (scenario.scene) parts.push(`OPENING SCENE: ${scenario.scene}`);
+  if (scenario.opening) parts.push(`OPENING NARRATION (context):\n${scenario.opening}`);
+  if (ctx.personaName) parts.push(`The user plays ${ctx.personaName}. Never write dialogue, thoughts or actions for ${ctx.personaName}.`);
+  if (ctx.otherNames && ctx.otherNames.length) {
+    parts.push(`Other characters in this scenario: ${ctx.otherNames.join(", ")}. Do not duplicate their roles, relationships or core concepts.`);
+  }
+  const avoidBlock = avoid.length
+    ? `\nAVOID — do NOT reuse these names or core concepts from existing characters:\n` +
+      avoid.map((a) => `- ${a}`).join("\n") + "\n"
+    : "";
+  const firstMessageDesc = ctx.primary
+    ? `an in-character opening of 150-300 words: action + dialogue + sensory detail, in their voice and speech style, greeting the user in the opening scene and ending at a natural point for the user to answer; never speak or act for the user`
+    : `"" (an empty string — they are already in the scene, no opening greeting)`;
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these string fields:\n` +
+    `{\n` +
+    `  "name": "${brief.name}",\n` +
+    `  "description": "5-8 sentences: who they are NOW in this world — occupation, current situation, reputation, and what brings them into contact with the user",\n` +
+    `  "backstory": "4-7 sentences of formative history consistent with the world: where they came from, the events that shaped them, what they lost or left behind",\n` +
+    `  "personality": "5-8 sentences of outward behaviour: how they speak, act and treat strangers vs friends vs enemies; habits, values, pet peeves (the mask)",\n` +
+    `  "speechStyle": "3-5 sentences: vocabulary, rhythm, verbal tics and what they never say; include 2-3 short signature lines they actually use",\n` +
+    `  "innerPersonality": "4-6 sentences: the private self beneath the mask — hidden fears, contradictions, what they want but never admit, what happens under pressure",\n` +
+    `  "relationships": "3-5 sentences: concrete ties to the other characters, groups or places in this scenario; name them and say what each tie costs or gives",\n` +
+    `  "appearance": "head-to-toe physical description for image generation: face, hair, build, posture, clothing, distinctive marks",\n` +
+    `  "scenario": "3-5 sentences: their current situation in the opening scene — place, time, atmosphere, what they are doing right now",\n` +
+    `  "firstMessage": "${firstMessageDesc}",\n` +
+    `  "exampleDialogue": "4-6 short <START> exchanges showing their range: warm, guarded, angry, amused, and one where the mask slips; use their speech style",\n` +
+    `  "tags": "3-6 comma-separated lowercase tags"\n` +
+    `}\n` +
+    `Keep every field specific and concrete; no clichés, no purple prose. The innerPersonality must genuinely ` +
+    `differ from (and may contradict) the outward personality. Stay faithful to the world and the core concept. ` +
+    `Write enough detail that another writer could play this character consistently without inventing anything.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + avoidBlock + schema },
+  ];
+}
+
 // ---------------------------------------------------------------- scene director
 
 // The scene-director pass: after a reply, decide who still fits the scene.
