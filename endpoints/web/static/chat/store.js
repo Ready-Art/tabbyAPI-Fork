@@ -408,7 +408,7 @@ export function defaultChatSettings() {
     imgReplyScene: false, // scene image on every reply, started before the reply text
     sceneCast: null, // null = defaults (OFF); cast.js defaultSceneCast()
     personaBreakthroughTurn: 2, // assistant reply the inner persona surfaces from (persona.js)
-    dice: null, // null = defaults (d20, DC 15, auto-roll ON); dice.js diceSettings()
+    dice: null, // null = defaults (d20, DC 15, auto-roll OFF); dice.js diceSettings()
   };
 }
 

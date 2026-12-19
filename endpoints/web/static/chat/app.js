@@ -55,7 +55,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219e");
+console.info("[chat] build v=20261219f");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -1116,9 +1116,9 @@ async function send() {
     return;
   }
   const chat = S.chat;
-  // Auto mode (settings.dice.auto, default ON): every sent action rolls the
-  // chat's saved dice setup — no tray clicks. A manual pending roll wins
-  // (never double-roll); an empty send never auto-rolls.
+  // Auto mode (settings.dice.auto, default OFF — per-chat opt-in): when enabled,
+  // every sent action rolls the chat's saved dice setup — no tray clicks. A
+  // manual pending roll wins (never double-roll); an empty send never auto-rolls.
   const ds = D.diceSettings(chat);
   if (!pending && text && ds.auto) {
     pending = { chatId: chat.id, ...D.autoRoll(ds), attempt: "" };

@@ -4,9 +4,9 @@
 // user's action (append-only, cache-safe — the lore-message pattern). The
 // message carries its own narrator directive, so no system-prompt change is
 // ever needed and it works with any endpoint (fork or BeaverNet).
-// AUTO MODE (settings.dice.auto, default ON): every sent action rolls the
-// chat's saved dice setup automatically at Send time — no tray clicks. A
-// manual pending roll takes priority; the tray checkbox disables it.
+// AUTO MODE (settings.dice.auto, default OFF): when a chat opts in, every sent
+// action rolls the chat's saved dice setup automatically at Send time — no tray
+// clicks. A manual pending roll takes priority; the tray checkbox toggles it.
 
 export const DICE = [4, 6, 8, 10, 12, 20, 100];
 export const DC_PRESETS = [
@@ -24,7 +24,7 @@ export const OUTCOME_LABEL = {
 };
 
 export function defaultDiceSettings() {
-  return { die: 20, count: 1, mod: 0, dc: 15, auto: true };
+  return { die: 20, count: 1, mod: 0, dc: 15, auto: false };
 }
 
 // Per-chat setup (chat.settings.dice); null/missing → defaults. Values are
@@ -37,7 +37,7 @@ export function diceSettings(chat) {
   d.dc = d.dc === null || d.dc === undefined || d.dc === ""
     ? null
     : Math.min(40, Math.max(1, Math.round(Number(d.dc) || 15)));
-  d.auto = d.auto !== false;
+  d.auto = d.auto === true;
   return d;
 }
 

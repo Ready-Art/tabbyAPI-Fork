@@ -21,22 +21,22 @@ const face = (f, sides) => f - 1;
 
 eq(D.DICE, [4, 6, 8, 10, 12, 20, 100], "full DnD dice set");
 eq(D.DC_PRESETS.map((p) => p.dc), [10, 15, 20], "DC presets easy/medium/hard");
-eq(D.defaultDiceSettings(), { die: 20, count: 1, mod: 0, dc: 15, auto: true }, "defaults: 1d20 vs DC 15, auto ON");
+eq(D.defaultDiceSettings(), { die: 20, count: 1, mod: 0, dc: 15, auto: false }, "defaults: 1d20 vs DC 15, auto OFF");
 eq(defaultChatSettings().dice, null, "new chats: dice settings null (= defaults)");
 eq(D.diceSettings({ settings: {} }), D.defaultDiceSettings(), "missing dice → defaults");
 eq(D.diceSettings({ settings: { dice: { die: 6, count: 2, mod: 3, dc: null } } }),
-  { die: 6, count: 2, mod: 3, dc: null, auto: true }, "saved setup respected (legacy records gain auto ON)");
+  { die: 6, count: 2, mod: 3, dc: null, auto: false }, "saved setup respected (legacy records default auto OFF)");
 eq(D.diceSettings({ settings: { dice: { die: 7, count: 99, mod: -99, dc: 99 } } }),
-  { die: 20, count: 20, mod: -20, dc: 40, auto: true }, "illegal values clamped (die→d20)");
+  { die: 20, count: 20, mod: -20, dc: 40, auto: false }, "illegal values clamped (die→d20)");
 eq(D.diceSettings({ settings: { dice: { dc: "" } } }).dc, null, "empty DC → plain roll");
 
 // ---------------------------------------------------------------- auto mode
 
 eq(D.diceSettings({ settings: { dice: { auto: false } } }).auto, false, "explicit auto:false disables");
 eq(D.diceSettings({ settings: { dice: { auto: true } } }).auto, true, "explicit auto:true enables");
-eq(D.diceSettings({ settings: { dice: { auto: 0 } } }).auto, true, "only literal false disables (0/''/null → ON)");
-eq(D.diceSettings({ settings: { dice: { auto: null } } }).auto, true, "null auto → ON");
-eq(D.diceSettings(null).auto, true, "no chat → auto ON");
+eq(D.diceSettings({ settings: { dice: { auto: 0 } } }).auto, false, "only literal true enables (0/''/null → OFF)");
+eq(D.diceSettings({ settings: { dice: { auto: null } } }).auto, false, "null auto → OFF");
+eq(D.diceSettings(null).auto, false, "no chat → auto OFF");
 {
   // autoRoll rolls the SAVED setup and judges against the saved DC.
   const d = D.diceSettings({ settings: { dice: { die: 20, count: 1, mod: 5, dc: 15 } } });
