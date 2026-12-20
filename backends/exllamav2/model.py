@@ -794,13 +794,13 @@ class ExllamaV2Container(BaseModelContainer):
                   and os.environ.get("EXL2_PROMPT_V2", "1") != "0")
         if self.prompt_cache_offload or self.prompt_cache_disk_path or _v2_on:
             _hc_off = getattr(self.config.arch.lm, "hc_residual", False)
-            if not (self.tp_backend == "mp" and self.use_mtp and not self.use_dflash
+            if not (self.tp_backend == "mp" and self.use_mtp
                     and (not self.use_builtin_mtp or not _hc_off)):
                 xlogger.warning(
                     "prompt_cache_offload / prompt_cache_disk_path / "
                     "prompt_cache_v2_* require the mp "
-                    "tensor-parallel backend with MTP drafting (DFlash / Qwen4-Exp "
-                    "built-in MTP are not supported). Disabling the cold tiers."
+                    "tensor-parallel backend with MTP drafting (Qwen4-Exp "
+                    "built-in MTP is not supported). Disabling the cold tiers."
                 )
                 self.prompt_cache_offload = False
                 self.prompt_cache_disk_path = ""

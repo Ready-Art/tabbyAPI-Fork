@@ -1569,11 +1569,13 @@ class ExLlamaV2ForkGeneratorAsync:
 
         # Prompt-cache RAM offload (opt-in, EXPERIMENTAL): a capped host-RAM cold tier
         # for idle lineages, on both the sequential and multi-batch MP+MTP paths.
-        # EXL2_PROMPT_OFFLOAD=0 is a debug kill switch. DFlash keeps its own draft KV
-        # (no gather shadow) and is not supported. Built-in MTP IS supported: the
-        # bundle carries the drafter's own KV row (+ the hybrid GDN recurrent state
-        # when present); hybrid lineages restore only at their full committed
-        # position (recurrent state cannot be truncated). Off => paths unchanged.
+        # EXL2_PROMPT_OFFLOAD=0 is a debug kill switch. DFlash IS supported: the
+        # bundle carries its aux-fed draft context row (export_row/import_row, no
+        # gather shadow) so a cold restore resumes drafting without re-prefilling
+        # the aux context. Built-in MTP IS supported: the bundle carries the
+        # drafter's own KV row (+ the hybrid GDN recurrent state when present);
+        # hybrid lineages restore only at their full committed position (recurrent
+        # state cannot be truncated). Off => paths unchanged.
         # Cold tiers: RAM (prompt_cache_offload) and/or DISK (user-configured
         # prompt_cache_disk_path). VRAM+DISK runs with prompt_cache_offload false
         # (or EXL2_PROMPT_RAM_LIMIT_MB=0); VRAM+RAM+DISK with both. The disk cache
@@ -1613,7 +1615,6 @@ class ExLlamaV2ForkGeneratorAsync:
             (ram_on or disk_on or v2_on)
             and self.mp
             and mtp_drafter is not None
-            and not getattr(mtp_drafter, "is_dflash", False)
             and os.environ.get("EXL2_PROMPT_OFFLOAD", "1") != "0"
         )
         _model_key = ""
@@ -1664,7 +1665,7 @@ class ExLlamaV2ForkGeneratorAsync:
         elif v2_on:
             xlogger.warning(
                 "prompt_cache_v2_* requires the mp tensor-parallel backend with "
-                "MTP drafting (DFlash is not supported); split store ignored"
+                "MTP drafting; split store ignored"
             )
 
         # Shim for container access patterns (generator.generator.*)
