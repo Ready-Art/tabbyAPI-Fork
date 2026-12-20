@@ -2039,7 +2039,7 @@ async function generateTrackedProfile(name, chat, { excerpt = "", role = "" }) {
     excerpt,
   };
   const messages = CG.buildTrackMessages(name, ctx, chars.map((c) => CG.fingerprint(c)));
-  const req = { messages, max_tokens: genMaxTokens(2000), temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt(), reasoning_effort: "none" };
+  const req = { messages, max_tokens: genMaxTokens(2500), temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt(), reasoning_effort: "none" };
   const resp = await llmOnce(req);
   const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
   if (!text || !text.trim()) throw new Error("Empty profile reply.");
@@ -2067,6 +2067,14 @@ async function addAutoCharacter(chat, name, { excerpt = "", role = "", sc }) {
     relationships: profile ? profile.relationships : "",
     personaBreakthrough: false,
     appearance: profile ? profile.appearance : "",
+    outfitHomewear: profile ? profile.outfitHomewear : "",
+    outfitWorkwear: profile ? profile.outfitWorkwear : "",
+    outfitSleepwear: profile ? profile.outfitSleepwear : "",
+    outfitTops: profile ? profile.outfitTops : "",
+    outfitBottoms: profile ? profile.outfitBottoms : "",
+    accessories: profile ? profile.accessories : "",
+    favoriteFoods: profile ? profile.favoriteFoods : "",
+    dislikedFoods: profile ? profile.dislikedFoods : "",
     scenario: profile ? profile.scenario : "",
     firstMessage: "",
     exampleDialogue: profile ? profile.exampleDialogue : "",
@@ -4282,6 +4290,9 @@ function generateCharacterDialog() {
       personaBreakthrough: false,
       appearance: last.appearance, scenario: last.scenario, firstMessage: last.firstMessage,
       exampleDialogue: last.exampleDialogue, voice: "", voiceInstruct: "", color: "",
+      outfitHomewear: last.outfitHomewear, outfitWorkwear: last.outfitWorkwear,
+      outfitSleepwear: last.outfitSleepwear, outfitTops: last.outfitTops, outfitBottoms: last.outfitBottoms,
+      accessories: last.accessories, favoriteFoods: last.favoriteFoods, dislikedFoods: last.dislikedFoods,
       tags: last.tags || [], avatar: null, lorebookId: null, createdAt: Date.now(),
     });
   });
@@ -4578,6 +4589,9 @@ function scenarioDialog() {
           personaBreakthrough: false,
           appearance: parsed.appearance, scenario: parsed.scenario, firstMessage: parsed.firstMessage,
           exampleDialogue: parsed.exampleDialogue, voice: "", voiceInstruct: "", color: "",
+          outfitHomewear: parsed.outfitHomewear, outfitWorkwear: parsed.outfitWorkwear,
+          outfitSleepwear: parsed.outfitSleepwear, outfitTops: parsed.outfitTops, outfitBottoms: parsed.outfitBottoms,
+          accessories: parsed.accessories, favoriteFoods: parsed.favoriteFoods, dislikedFoods: parsed.dislikedFoods,
           tags: parsed.tags || [], avatar: null, lorebookId: null, createdAt: Date.now(),
         });
         cgPushAvoid(CG.fingerprint(parsed));
@@ -4665,6 +4679,8 @@ function characterEditor(existing) {
     speechStyle: "", innerPersonality: "", relationships: "",
     personaBreakthrough: false,
     appearance: "", scenario: "", firstMessage: "", exampleDialogue: "", voice: "", color: "",
+    outfitHomewear: "", outfitWorkwear: "", outfitSleepwear: "", outfitTops: "", outfitBottoms: "",
+    accessories: "", favoriteFoods: "", dislikedFoods: "",
     tags: [], avatar: null, lorebookId: null, createdAt: Date.now(),
   };
   const voiceOpts = S.voices.map((v) => `<option value="${h(v.id)}" ${c.voice === v.id ? "selected" : ""}>${h(v.id)}</option>`).join("");
@@ -4690,6 +4706,16 @@ function characterEditor(existing) {
         <label class="check"><input type="checkbox" id="ce-breakthrough" ${c.personaBreakthrough ? "checked" : ""}> Persona breakthrough — withhold the inner persona from the profile and let it surface from the breakthrough turn (Cast tab)</label>
         <label>Relationships (allies, rivals, debts, family)</label><textarea id="ce-rel" rows="2">${h(c.relationships || "")}</textarea>
         <label>Appearance (for image generation)</label><textarea id="ce-appear" rows="2">${h(c.appearance)}</textarea>
+        <h4>Outfit</h4>
+        <label>Homewear</label><textarea id="ce-outfit-home" rows="1">${h(c.outfitHomewear || "")}</textarea>
+        <label>Workwear</label><textarea id="ce-outfit-work" rows="1">${h(c.outfitWorkwear || "")}</textarea>
+        <label>Sleepwear</label><textarea id="ce-outfit-sleep" rows="1">${h(c.outfitSleepwear || "")}</textarea>
+        <label>Tops</label><textarea id="ce-outfit-tops" rows="1">${h(c.outfitTops || "")}</textarea>
+        <label>Bottoms</label><textarea id="ce-outfit-bottoms" rows="1">${h(c.outfitBottoms || "")}</textarea>
+        <h4>Accessories &amp; tastes</h4>
+        <label>Accessories</label><textarea id="ce-accessories" rows="2">${h(c.accessories || "")}</textarea>
+        <label>Favorite food &amp; drinks</label><textarea id="ce-fav-food" rows="2">${h(c.favoriteFoods || "")}</textarea>
+        <label>Disliked food &amp; drinks</label><textarea id="ce-dis-food" rows="2">${h(c.dislikedFoods || "")}</textarea>
         <label>Scenario</label><textarea id="ce-scen" rows="2">${h(c.scenario)}</textarea>
         <label>First message</label><textarea id="ce-first" rows="3">${h(c.firstMessage)}</textarea>
         <label>Example dialogue</label><textarea id="ce-ex" rows="3">${h(c.exampleDialogue)}</textarea>
@@ -4724,6 +4750,14 @@ function characterEditor(existing) {
       relationships: root.querySelector("#ce-rel").value,
       personaBreakthrough: root.querySelector("#ce-breakthrough").checked,
       appearance: root.querySelector("#ce-appear").value,
+      outfitHomewear: root.querySelector("#ce-outfit-home").value,
+      outfitWorkwear: root.querySelector("#ce-outfit-work").value,
+      outfitSleepwear: root.querySelector("#ce-outfit-sleep").value,
+      outfitTops: root.querySelector("#ce-outfit-tops").value,
+      outfitBottoms: root.querySelector("#ce-outfit-bottoms").value,
+      accessories: root.querySelector("#ce-accessories").value,
+      favoriteFoods: root.querySelector("#ce-fav-food").value,
+      dislikedFoods: root.querySelector("#ce-dis-food").value,
       scenario: root.querySelector("#ce-scen").value,
       firstMessage: root.querySelector("#ce-first").value,
       exampleDialogue: root.querySelector("#ce-ex").value,

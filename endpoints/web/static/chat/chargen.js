@@ -255,6 +255,14 @@ export function buildGenMessages(userPrompt, seed, avoid = []) {
     `  "innerPersonality": "4-6 sentences: the private self beneath the mask — hidden fears, contradictions, what they want but never admit, what happens under pressure, and what could crack the mask open",\n` +
     `  "relationships": "3-5 sentences: concrete ties to other people, groups or places — allies, rivals, debts, family, obligations; name them and say what each tie costs or gives",\n` +
     `  "appearance": "head-to-toe physical description for image generation: face, hair, build, posture, clothing, distinctive marks, including the required physical detail",\n` +
+    `  "outfitHomewear": "1-2 sentences: what they wear at home or off duty — comfort, habits, condition of the clothes",\n` +
+    `  "outfitWorkwear": "1-2 sentences: what they wear for work or their public role — uniform, trade dress, how they keep it",\n` +
+    `  "outfitSleepwear": "1-2 sentences: what they sleep in",\n` +
+    `  "outfitTops": "1-2 sentences: the tops they favor — shirts, jackets, sweaters; colors, fabrics, fit",\n` +
+    `  "outfitBottoms": "1-2 sentences: the bottoms they favor — trousers, skirts, shorts; colors, fabrics, fit",\n` +
+    `  "accessories": "1-2 sentences: jewelry, watches, bags, hats, signature carried pieces and what they mean to them",\n` +
+    `  "favoriteFoods": "1-2 sentences: favorite foods and drinks, and why",\n` +
+    `  "dislikedFoods": "1-2 sentences: foods and drinks they dislike or refuse, and why",\n` +
     `  "scenario": "3-5 sentences: the scene/setting they are met in — place, time, atmosphere, sensory detail, what is happening right now",\n` +
     `  "firstMessage": "an in-character opening of 150-300 words: action + dialogue + sensory detail, in their voice and speech style, greeting the user and ending at a natural point for the user to answer; never speak or act for the user",\n` +
     `  "exampleDialogue": "4-6 short <START> exchanges showing their range: warm, guarded, angry, amused, and one where the mask slips; use their speech style",\n` +
@@ -296,6 +304,14 @@ export function parseGenCharacter(text) {
     innerPersonality: str(obj.innerPersonality, 10000),
     relationships: str(obj.relationships, 10000),
     appearance: str(obj.appearance, 10000),
+    outfitHomewear: str(obj.outfitHomewear, 10000),
+    outfitWorkwear: str(obj.outfitWorkwear, 10000),
+    outfitSleepwear: str(obj.outfitSleepwear, 10000),
+    outfitTops: str(obj.outfitTops, 10000),
+    outfitBottoms: str(obj.outfitBottoms, 10000),
+    accessories: str(obj.accessories, 10000),
+    favoriteFoods: str(obj.favoriteFoods, 10000),
+    dislikedFoods: str(obj.dislikedFoods, 10000),
     scenario: str(obj.scenario, 10000),
     firstMessage: str(obj.firstMessage, 20000),
     exampleDialogue: str(obj.exampleDialogue, 20000),
@@ -503,13 +519,23 @@ export function buildTrackMessages(name, ctx, avoid = []) {
     `  "innerPersonality": "3-5 sentences: a plausible private self beneath the mask — hidden motives or contradictions consistent with the story",\n` +
     `  "relationships": "2-4 sentences: concrete ties to the other characters, groups or places in this story; grounded in the transcript",\n` +
     `  "appearance": "physical description; use what the transcript describes, infer the rest modestly",\n` +
+    `  "outfitHomewear": "what they wear at home or off duty",\n` +
+    `  "outfitWorkwear": "what they wear for work or their public role",\n` +
+    `  "outfitSleepwear": "what they sleep in",\n` +
+    `  "outfitTops": "the tops they favor",\n` +
+    `  "outfitBottoms": "the bottoms they favor",\n` +
+    `  "accessories": "jewelry, watches, bags, signature carried pieces",\n` +
+    `  "favoriteFoods": "favorite foods and drinks",\n` +
+    `  "dislikedFoods": "foods and drinks they dislike or refuse",\n` +
     `  "scenario": "their current situation in the scene",\n` +
     `  "firstMessage": "",\n` +
     `  "exampleDialogue": "2-3 short lines in the voice they have shown (or a voice that fits their role)",\n` +
     `  "tags": "3-6 comma-separated lowercase tags"\n` +
     `}\n` +
     `Keep every field specific and concrete; no clichés, no purple prose. firstMessage MUST be an empty string ` +
-    `(they are already in the scene). The innerPersonality must genuinely differ from the outward personality.`;
+    `(they are already in the scene). The innerPersonality must genuinely differ from the outward personality. ` +
+    `The outfit, accessories and food fields are one short sentence each: use what the transcript shows, infer ` +
+    `modestly, and return an empty string where the scene gives no basis.`;
   return [
     { role: "system", content: system },
     { role: "user", content: parts.join("\n\n") + avoidBlock + schema },
@@ -1012,6 +1038,14 @@ export function buildScenarioCharMessages(brief, scenario, ctx = {}, avoid = [])
     `  "innerPersonality": "4-6 sentences: the private self beneath the mask — hidden fears, contradictions, what they want but never admit, what happens under pressure",\n` +
     `  "relationships": "3-5 sentences: concrete ties to the other characters, groups or places in this scenario; name them and say what each tie costs or gives",\n` +
     `  "appearance": "head-to-toe physical description for image generation: face, hair, build, posture, clothing, distinctive marks",\n` +
+    `  "outfitHomewear": "1-2 sentences: what they wear at home or off duty, consistent with the world and their means",\n` +
+    `  "outfitWorkwear": "1-2 sentences: what they wear for work or their public role in this world",\n` +
+    `  "outfitSleepwear": "1-2 sentences: what they sleep in",\n` +
+    `  "outfitTops": "1-2 sentences: the tops they favor — colors, fabrics, fit",\n` +
+    `  "outfitBottoms": "1-2 sentences: the bottoms they favor — colors, fabrics, fit",\n` +
+    `  "accessories": "1-2 sentences: jewelry, watches, bags, signature carried pieces",\n` +
+    `  "favoriteFoods": "1-2 sentences: favorite foods and drinks that exist in this world, and why",\n` +
+    `  "dislikedFoods": "1-2 sentences: foods and drinks they dislike or refuse, and why",\n` +
     `  "scenario": "3-5 sentences: their current situation in the opening scene — place, time, atmosphere, what they are doing right now",\n` +
     `  "firstMessage": "${firstMessageDesc}",\n` +
     `  "exampleDialogue": "4-6 short <START> exchanges showing their range: warm, guarded, angry, amused, and one where the mask slips; use their speech style",\n` +

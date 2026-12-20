@@ -63,6 +63,14 @@ function characterBlock(c, persona, chars) {
     parts.push(`Inner personality (hidden motives, may contradict outward behavior): ${m(c.innerPersonality)}`);
   if (c.relationships) parts.push(`Relationships: ${m(c.relationships)}`);
   if (c.appearance) parts.push(`Appearance: ${m(c.appearance)}`);
+  if (c.outfitHomewear) parts.push(`Homewear: ${m(c.outfitHomewear)}`);
+  if (c.outfitWorkwear) parts.push(`Workwear: ${m(c.outfitWorkwear)}`);
+  if (c.outfitSleepwear) parts.push(`Sleepwear: ${m(c.outfitSleepwear)}`);
+  if (c.outfitTops) parts.push(`Tops: ${m(c.outfitTops)}`);
+  if (c.outfitBottoms) parts.push(`Bottoms: ${m(c.outfitBottoms)}`);
+  if (c.accessories) parts.push(`Accessories: ${m(c.accessories)}`);
+  if (c.favoriteFoods) parts.push(`Favorite food & drinks: ${m(c.favoriteFoods)}`);
+  if (c.dislikedFoods) parts.push(`Disliked food & drinks: ${m(c.dislikedFoods)}`);
   if (c.scenario) parts.push(`Scenario: ${m(c.scenario)}`);
   if (c.exampleDialogue) parts.push(`Example dialogue:\n${m(c.exampleDialogue)}`);
   return parts.join("\n");
