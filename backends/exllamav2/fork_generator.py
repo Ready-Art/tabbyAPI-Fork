@@ -4302,7 +4302,11 @@ class ExLlamaV2ForkGeneratorAsync:
             tail = p["prefill_ids"][:, p["pos"]:]
             self._prefilling_job = p["job"]
             lg, st = pg.forward_state_row(r, tail, last_id_only=True)
-            pg.cache.seq_lens[r] += tail.shape[-1]
+            # forward_state_row runs the scalar forward, whose forward_chunk already
+            # advances seq_lens[r] by the tail (unlike the caller-owned batched path).
+            # Adding it again double-counts the frontier: the SWA page table was grown
+            # to past+tail, so the prompt-boundary snapshot gathers past the table end
+            # (table[lp] IndexError) whenever the ring is not yet full.
             p["pos"] = p["n"]
             self._arm_row(p["job"], p["slot"], r, driver, lg, st, p["n_prompt"],
                           p["time_start"], time.perf_counter() - p["time_start"],
