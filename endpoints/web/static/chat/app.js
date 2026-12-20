@@ -67,7 +67,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261220c");
+console.info("[chat] build v=20261220d");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -452,6 +452,7 @@ function showLogin(remembered, error) {
   ov.innerHTML = `
     <div class="login-card">
       <h1 class="brand">ReadyArt Chat</h1>
+      <p class="login-warning"><strong>⚠ This chat lives ONLY in this browser, on this device. Nothing is saved on the server, and your data will NOT survive here indefinitely — clearing browser data, switching browser, or using another device will lose your chats, characters, lorebooks and knowledge. Export your data regularly so you don't lose it: ⚙ → Advanced → Data (Backup everything), and the Knowledge tab's “Export library”.</strong></p>
       <p class="dim">Sign in with your API key. Roleplay and assistant chats, characters and lorebooks are stored
       <strong>only in this browser</strong>, private to your key. Nothing is saved on the server.</p>
       ${error ? `<div class="msg bad">${h(error)}</div>` : ""}
