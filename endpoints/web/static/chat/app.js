@@ -67,7 +67,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261220e");
+console.info("[chat] build v=20261220f");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -5195,8 +5195,9 @@ function knowledgeViewer(doc, focusPath = null) {
     const f = files[sel] || { path: "", text: "" };
     const text = f.text || "";
     const lang = A.langForPath(f.path);
-    const isMd = lang === "markdown";
-    mdBtn.hidden = editing || !isMd;
+    // Rich Markdown rendering by default for ANY knowledge file (not just .md);
+    // the Source toggle shows the raw syntax-highlighted text.
+    mdBtn.hidden = editing;
     mdBtn.textContent = mdPreview ? "Source" : "Preview";
     editBtn.hidden = editing;
     copyBtn.hidden = editing;
@@ -5210,8 +5211,8 @@ function knowledgeViewer(doc, focusPath = null) {
       body.innerHTML = `<textarea id="kbv-edit-area" class="kbv-edit" spellcheck="false">${h(text)}</textarea>`;
       const ta = body.querySelector("#kbv-edit-area");
       ta.focus();
-    } else if (isMd && mdPreview) {
-      body.innerHTML = `<div class="md md-assistant">${mdAssistant(text)}</div>`;
+    } else if (mdPreview) {
+      body.innerHTML = `<div class="md md-assistant kb-md">${mdAssistant(text)}</div>`;
     } else {
       const gutter = Array.from({ length: Math.max(1, lines.length) }, (_, i) => i + 1).join("\n");
       body.innerHTML = `<div class="file-code-wrap"><pre class="file-gutter">${gutter}</pre><pre class="file-code"><code>${highlight(text, lang)}</code></pre></div>`;
