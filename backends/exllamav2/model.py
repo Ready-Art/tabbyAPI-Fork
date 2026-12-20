@@ -724,12 +724,6 @@ class ExllamaV2Container(BaseModelContainer):
         # Set max batch size to the config override
         self.max_batch_size = unwrap(kwargs.get("max_batch_size"))
         if self.fork_mode:
-            if self.use_dflash and self.max_batch_size is not None and self.max_batch_size > 1:
-                xlogger.warning(
-                    "DFlash drafting currently supports max_batch_size 1 only; "
-                    "limiting max_batch_size to 1."
-                )
-                self.max_batch_size = 1
             if self.tp_backend == "mp" and self.use_mtp:
                 # MP + MTP supports slot-based multi-batch: one cache row per concurrent
                 # job, batched graphed verify rounds, per-slot prompt cache. VRAM scales

@@ -3121,8 +3121,12 @@ class ExLlamaV2ForkGeneratorAsync:
         # the prefilled draft KV come from the same prefill forward.
         _d = getattr(self.mtp_drafter, "drafter", self.mtp_drafter)
         _eagle = type(_d).__name__ == "EagleMistralDrafter"
+        _dflash = getattr(self.mtp_drafter, "is_dflash", False)
+        # DFlash: the prefill aux already covers the prompt and the mode-B anchor
+        # is the pending bonus, so the heal recommit (which would need a row aux
+        # forward) is unnecessary -- skip it like EAGLE.
         driver = MTPMPBatchDriver(pg, self.mtp_drafter, window=self.mtp_window,
-                                  heal=not _eagle)
+                                  heal=not _eagle and not _dflash)
         slots = self._batch_slots
         pending = []
         shutdown = False
@@ -4102,6 +4106,18 @@ class ExLlamaV2ForkGeneratorAsync:
         # prefill efficient); the cost is one decode round per chunk (~few % prefill).
         # EXL2_PREFILL_DECODE_GUARD=0 restores the pure consolidated freeze.
         decode_guard = os.environ.get("EXL2_PREFILL_DECODE_GUARD", "1") != "0"
+        # DFlash draft context tracks the target cache position per row. Same-slot
+        # reuse/restore/partial keeps the aux-fed context (trim to the prefill start);
+        # cross-slot clone / cold restore cannot co-restore it -> full re-prefill from 0.
+        if getattr(driver.drafter, "is_dflash", False):
+            if reuse or restored or partial:
+                driver.drafter.trim_row(r, start)
+            else:
+                driver.drafter.reset_row(r)
+                if start != 0:
+                    pg.mtp_set_seq_len_row(r, 0)
+                    start = 0
+                    prefill_ids = ids_cpu
         n = prefill_ids.shape[-1]
         pos = 0
         logits = state = None
@@ -4110,6 +4126,10 @@ class ExLlamaV2ForkGeneratorAsync:
         # states over the prompt to prefill the drafter's row at begin_row.
         _builtin = hasattr(driver.drafter, "prefill_target_row")
         _full_states = []
+        # DFlash conditions on the target's per-row AUX taps: capture them over the
+        # prompt (serial per-row prefill) to feed the drafter's row at begin_row.
+        _dflash = getattr(driver.drafter, "is_dflash", False)
+        _aux_parts = []
         if n > chunk_size:
             xlogger.info(
                 f"MP batch prefill slot {r}: {n} tokens in {chunk_size}-token chunks "
@@ -4120,7 +4140,8 @@ class ExLlamaV2ForkGeneratorAsync:
         # batched driver. The prompt-cache decision above already ran (reuse/restore/
         # clone/cold/reset set seq_lens[r] + prefill_ids). Record the plan and return;
         # _batched_prefill opens staging, prefills all rows together, and arms each.
-        if batch_ctx is not None:
+        # DFlash takes the serial per-row path (its aux taps are captured per row).
+        if batch_ctx is not None and not _dflash:
             batch_ctx.append({
                 "job": job, "slot": slot, "r": r, "prefill_ids": prefill_ids,
                 "n": n, "n_prompt": n_prompt, "p0": _prefill_p0,
@@ -4144,7 +4165,14 @@ class ExLlamaV2ForkGeneratorAsync:
                 if interleave > 0 and any(s.active for s in slots):
                     step = max(256, min(chunk_size, interleave))
                 end = min(pos + step, n)
-                if _builtin:
+                if _dflash:
+                    lg, st, aux_chunk = pg.forward_state_row(
+                        r, prefill_ids[:, pos:end], last_id_only=True,
+                        return_row_aux=True)
+                    _aux_parts.append(aux_chunk)
+                    if end == n:
+                        logits, state = lg, st
+                elif _builtin:
                     lg, rs = pg.forward_row_states(r, prefill_ids[:, pos:end])
                     _full_states.append(rs)
                     if end == n:
@@ -4230,10 +4258,12 @@ class ExLlamaV2ForkGeneratorAsync:
             pg.prefill_staging_end(r)
         time_prefill = time.perf_counter() - time_start
         self._arm_row(job, slot, r, driver, logits, state, n_prompt,
-                      time_start, time_prefill, _full_states, _prefill_p0, aborted)
+                      time_start, time_prefill, _full_states, _prefill_p0, aborted,
+                      aux=torch.cat(_aux_parts, dim=1) if _aux_parts else None)
 
     def _arm_row(self, job, slot, r, driver, logits, state, n_prompt,
-                 time_start, time_prefill, _full_states, _prefill_p0, aborted):
+                 time_start, time_prefill, _full_states, _prefill_p0, aborted,
+                 aux=None):
         """Post-prefill: bound max_tokens, snapshot the prompt boundary, arm the MTP
         row. Shared by the serial _admit_job chunk loop and the batched prefill driver."""
         pg = self.tp_group
@@ -4268,7 +4298,8 @@ class ExLlamaV2ForkGeneratorAsync:
                          full_states=torch.cat(_full_states, dim=1) if _full_states else None,
                          prefill_start=_prefill_p0,
                          filters=job.filters or None,
-                         top_k=job.return_top_tokens or 0)
+                         top_k=job.return_top_tokens or 0,
+                         aux=aux, aux_p0=_prefill_p0)
         slot.active = True
 
     def _batched_prefill(self, plans, slots, driver):
