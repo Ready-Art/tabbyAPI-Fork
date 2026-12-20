@@ -72,11 +72,17 @@ export function chunkDoc(doc, size = 900) {
 // model changes), scores the query against them, optionally reranks, and caps
 // the result to the token budget. Degrades to [] when embeddings are unavailable
 // or the key lacks permission — full-context docs still work regardless.
-export async function retrieveKB(chat, docs, queryText, embedModel = "", deps = null) {
+export async function retrieveKB(chat, docs, queryText, embedModel = "", deps = null, scope = null) {
   const s = kbSettings(chat);
   if (!s.kbSemantic) return [];
-  const sem = (docs || []).filter((d) => d && !d.fullContext && docText(d).trim());
+  let sem = (docs || []).filter((d) => d && !d.fullContext && docText(d).trim());
+  // Active-directory scoping: only the browsed document, only chunks under the
+  // browsed folder (prefix is an original full path; "" = the whole document).
+  if (scope && scope.docId) {
+    sem = sem.filter((d) => d.id === scope.docId);
+  }
   if (!sem.length || !queryText || !queryText.trim()) return [];
+  const inScope = (p) => !scope || !scope.docId || !scope.prefix || p === scope.prefix || p.startsWith(scope.prefix + "/");
   const embed = (deps && deps.embeddings) || api.embeddings;
   const rerank = (deps && deps.rerank) || api.rerank;
   const save = (deps && deps.put) || put;
@@ -97,7 +103,7 @@ export async function retrieveKB(chat, docs, queryText, embedModel = "", deps = 
     const cands = [];
     for (const d of sem) {
       for (const c of d.chunks || []) {
-        if (Array.isArray(c.vector)) cands.push({ doc: d, c, score: cosine(qv, c.vector) });
+        if (Array.isArray(c.vector) && inScope(c.path)) cands.push({ doc: d, c, score: cosine(qv, c.vector) });
       }
     }
     cands.sort((a, z) => z.score - a.score);
@@ -127,6 +133,83 @@ export function buildKBContextBlock(hits) {
   if (!hits || !hits.length) return "";
   const parts = hits.map((x) => `[${x.name}${x.path && x.path !== x.name ? " · " + x.path : ""}]\n${x.text}`);
   return "[Knowledge base — relevant reference excerpts]\n" + parts.join("\n\n");
+}
+
+// ---------------------------------------------------------------- filesystem tree
+
+// Build a folder/file tree from a directory document's files[{path,text}].
+// A shared top-level folder (the directory's own name, as webkitRelativePath
+// produces) is stripped so the tree shows the folder's CONTENTS under the doc
+// node. Each node keeps its ORIGINAL full path (file) / prefix (dir) so rename
+// and delete operate on the real paths. Dirs sort before files, then by name.
+export function buildFileTree(files) {
+  const list = (files || []).filter((f) => f && typeof f.path === "string" && f.path);
+  if (!list.length) return [];
+  const segs = list.map((f) => f.path.split("/"));
+  const first = segs[0][0];
+  const strip = segs.every((s) => s.length > 1 && s[0] === first) ? first : null;
+  const root = { children: {} };
+  for (const f of list) {
+    const parts = f.path.split("/");
+    const rel = strip ? parts.slice(1) : parts;
+    let node = root;
+    const acc = strip ? [strip] : [];   // original full path
+    const racc = [];                     // path relative to the doc root
+    for (let i = 0; i < rel.length; i++) {
+      const name = rel[i];
+      acc.push(name); racc.push(name);
+      const isFile = i === rel.length - 1;
+      if (!node.children[name]) node.children[name] = { name, type: isFile ? "file" : "dir", children: {}, path: acc.join("/"), rel: racc.join("/") };
+      node = node.children[name];
+      if (isFile) { node.type = "file"; node.file = f; }
+    }
+  }
+  const toArray = (n) => Object.values(n.children)
+    .map((c) => ({ name: c.name, type: c.type, path: c.path, rel: c.rel, file: c.file || null, children: c.type === "dir" ? toArray(c) : [] }))
+    .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
+  return toArray(root);
+}
+
+// Children of a folder (relative path; "" = the document root) for the browser.
+export function treeChildren(files, relDir) {
+  let nodes = buildFileTree(files);
+  if (!relDir) return nodes;
+  for (const seg of relDir.split("/")) {
+    const next = nodes.find((n) => n.type === "dir" && n.name === seg);
+    if (!next) return [];
+    nodes = next.children;
+  }
+  return nodes;
+}
+
+// The folder node at a relative path (null at root / when missing). Its .path
+// is the ORIGINAL full prefix used to scope retrieval and rename/delete.
+export function treeNode(files, relDir) {
+  if (!relDir) return null;
+  let nodes = buildFileTree(files);
+  let node = null;
+  for (const seg of relDir.split("/")) {
+    node = nodes.find((n) => n.type === "dir" && n.name === seg);
+    if (!node) return null;
+    nodes = node.children;
+  }
+  return node;
+}
+
+// Rename a file (exact path) or a folder (path prefix) within a directory's
+// files. Returns a new files array; unrelated files pass through untouched.
+export function renamePath(files, oldPath, newPath) {
+  if (!oldPath || !newPath || oldPath === newPath) return files || [];
+  return (files || []).map((f) => {
+    if (f.path === oldPath) return { ...f, path: newPath };
+    if (f.path.startsWith(oldPath + "/")) return { ...f, path: newPath + f.path.slice(oldPath.length) };
+    return f;
+  });
+}
+
+// Remove a file (exact path) or a whole folder (path prefix) from a directory.
+export function removePath(files, prefix) {
+  return (files || []).filter((f) => f.path !== prefix && !f.path.startsWith(prefix + "/"));
 }
 
 // The query for retrieval: the most recent real user message's text.

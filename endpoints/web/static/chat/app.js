@@ -33,6 +33,10 @@ const S = {
   // Files panel (assistant file viewer over MCP list_files/read_file).
   // Runtime-only state; seq guards against out-of-order responses.
   files: { serverId: null, path: ".", dir: null, file: null, loading: false, error: "", shown: A.FILE_PAGE_LINES, mdPreview: false, seq: 0 },
+  // Knowledge browser current directory: null = library root; else {docId, dir}
+  // where dir is a folder path RELATIVE to that document's root ("" = doc root).
+  // Fed to the LLM (awareness) and used to scope semantic retrieval.
+  kbCwd: null,
   sideTab: "chats",
   panelTab: "scene",
   streaming: false, abort: null,
@@ -63,7 +67,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261220b");
+console.info("[chat] build v=20261220c");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -171,6 +175,7 @@ async function setMode(mode) {
   S.mode = mode;
   await store.setPref(S.ns, "chatMode", mode);
   S.sideTab = "chats";
+  S.kbCwd = null; // the knowledge browser cwd belongs to the previous mode's library
   S.panelTab = mode === "assistant" ? "system" : "scene";
   const list = modeChats();
   const activeId = await store.getPref(S.ns, mode === "assistant" ? "activeChatAssistant" : "activeChat", null);
@@ -345,10 +350,15 @@ function embedModelId() {
   const e = S.info && S.info.aux_models && S.info.aux_models.embeddings;
   return (e && (e.model || e.id)) || "";
 }
-// Ephemeral semantic KB block for this turn (empty when nothing retrieved).
+// Ephemeral KB block for this turn: semantic excerpts (scoped to the active
+// knowledge folder) plus an awareness line telling the model where the user is
+// browsing. Empty when nothing retrieved and no folder is active.
 async function kbContextFor(chat) {
-  const hits = await K.retrieveKB(chat, chatKnowledge(chat), K.latestUserText(chat), embedModelId());
-  return K.buildKBContextBlock(hits);
+  const hits = await K.retrieveKB(chat, chatKnowledge(chat), K.latestUserText(chat), embedModelId(), null, kbScope());
+  let block = K.buildKBContextBlock(hits);
+  const label = kbCwdLabel();
+  if (label) block = `[Knowledge base — user is currently browsing: ${label}]` + (block ? "\n" + block : "\n(no matching excerpts in this folder)");
+  return block;
 }
 function castByName(name) {
   const n = (name || "").toLowerCase();
@@ -764,43 +774,141 @@ function renderSidebar() {
     );
   } else if (S.sideTab === "knowledge") {
     newBtn.textContent = "+ Add knowledge";
-    const docs = knowledgeLibrary();
-    list.innerHTML = docs.length
-      ? docs
-          .map((d) => {
-            const icon = d.kind === "directory" ? "📁" : "📄";
-            const sub = `${d.kind === "directory" ? (d.files || []).length + " files" : A.fmtSize(K.docSize(d))} · ${d.fullContext ? "full context" : "semantic"}`;
-            return `<div class="side-item" data-id="${d.id}">
-                <div class="si-main"><div class="si-title">${icon} ${h(d.name)}</div>
-                <div class="si-sub">${h(sub)}</div></div>
-                <button class="icon-btn si-del" data-id="${d.id}" title="Delete">🗑</button>
-              </div>`;
-          })
-          .join("")
-      : `<div class="empty">No knowledge documents yet. Add files or a directory (local upload), then attach them to a chat in the Knowledge panel tab. Roleplay and coding libraries are separate.</div>`;
-    list.querySelectorAll(".side-item").forEach((el) =>
-      el.addEventListener("click", (e) => {
-        if (e.target.closest(".si-del")) return;
-        knowledgeEditor(S.knowledge.find((d) => d.id === el.dataset.id));
-      })
-    );
-    list.querySelectorAll(".si-del").forEach((b) =>
-      b.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const d = S.knowledge.find((x) => x.id === b.dataset.id);
-        if (!(await confirmDlg("Delete knowledge", `<p>Delete <strong>${h(d.name)}</strong>? Chats keep their history but lose this reference.</p>`, "Delete"))) return;
-        await store.del("knowledge", d.id);
-        S.knowledge = S.knowledge.filter((x) => x.id !== d.id);
-        for (const c of S.chats) {
-          if ((c.knowledgeIds || []).includes(d.id)) {
-            c.knowledgeIds = c.knowledgeIds.filter((id) => id !== d.id);
-            await store.put("chats", c);
-          }
-        }
-        renderAll();
-      })
-    );
+    list.innerHTML = kbBrowserHtml();
+    bindKnowledgeTree(list);
   }
+}
+
+// Filesystem-style browser for the Knowledge library. A current directory
+// (S.kbCwd) is navigated into (click a folder to enter, breadcrumb / Up to go
+// back); the LLM is told this active folder and retrieval is scoped to it.
+function kbCwdDoc() {
+  return S.kbCwd ? S.knowledge.find((d) => d.id === S.kbCwd.docId) || null : null;
+}
+function validateKbCwd() {
+  if (!S.kbCwd) return;
+  const d = kbCwdDoc();
+  if (!d || d.kind !== "directory" || (S.kbCwd.dir && !K.treeNode(d.files, S.kbCwd.dir))) S.kbCwd = null;
+}
+function kbCwdLabel() {
+  const d = kbCwdDoc();
+  if (!d) return "";
+  return d.name + (S.kbCwd.dir ? "/" + S.kbCwd.dir : "");
+}
+function kbScope() {
+  const d = kbCwdDoc();
+  if (!d) return null;
+  const node = S.kbCwd.dir ? K.treeNode(d.files, S.kbCwd.dir) : null;
+  return { docId: d.id, prefix: node ? node.path : "" };
+}
+// The live Open-Terminal sandbox directory the assistant Files panel is browsing.
+function sandboxCwd() {
+  if (!isAssistant()) return "";
+  const f = S.files;
+  if (f.dir && f.dir.dir) return f.dir.dir;
+  if (f.file && f.file.path) return A.parentPath(f.file.path);
+  if (f.path && f.path !== ".") return f.path;
+  return "";
+}
+
+function kbBrowserHtml() {
+  validateKbCwd();
+  const cwd = S.kbCwd;
+  const doc = kbCwdDoc();
+  // Breadcrumb: Library / <doc> / <dir segments…>, each crumb navigable.
+  const crumbs = [`<button class="kb-crumb" data-kb-nav="root">📚 Library</button>`];
+  if (doc) {
+    crumbs.push(`<span class="kb-sep">/</span><button class="kb-crumb" data-kb-nav="doc">${h(doc.name)}</button>`);
+    if (cwd.dir) {
+      const segs = cwd.dir.split("/");
+      segs.forEach((s, i) => {
+        crumbs.push(`<span class="kb-sep">/</span><button class="kb-crumb" data-kb-nav="${h(segs.slice(0, i + 1).join("/"))}">${h(s)}</button>`);
+      });
+    }
+  }
+  const nav = `<div class="kb-nav">
+      <button class="icon-btn" id="kb-up" title="Up one level" ${cwd ? "" : "disabled"}>⬆</button>
+      <div class="kb-crumbs">${crumbs.join("")}</div>
+    </div>`;
+  let rows;
+  if (!doc) {
+    const docs = knowledgeLibrary().slice().sort((a, b) =>
+      (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "directory" ? -1 : 1));
+    rows = docs.length ? docs.map((d) => kbRootRow(d)).join("")
+      : `<div class="empty">No knowledge documents yet. Add files or a directory (local upload), then attach them to a chat in the Knowledge panel tab. Roleplay and coding libraries are separate.</div>`;
+  } else {
+    const nodes = K.treeChildren(doc.files, cwd.dir);
+    rows = nodes.length ? nodes.map((n) => kbNodeRow(doc, n)).join("")
+      : `<div class="empty">(empty folder)</div>`;
+  }
+  return nav + `<div class="kb-list">${rows}</div>`;
+}
+
+function kbRootRow(d) {
+  const badge = d.fullContext ? "full context" : "semantic";
+  if (d.kind !== "directory") {
+    return `<div class="kb-row" data-kb-edit-doc="${d.id}" title="${h(d.name)} — click to edit">
+      <span class="kb-ico">📄</span><span class="kb-name">${h(d.name)}</span>
+      <span class="kb-meta dim small">${h(A.fmtSize(K.docSize(d)))} · ${badge}</span>
+      <button class="icon-btn" data-kb-rename-doc="${d.id}" title="Rename">✎</button>
+      <button class="icon-btn" data-kb-del-doc="${d.id}" title="Delete">🗑</button>
+    </div>`;
+  }
+  return `<div class="kb-row" data-kb-enter-doc="${d.id}" title="${h(d.name)} — click to open">
+      <span class="kb-ico">📁</span><span class="kb-name">${h(d.name)}</span>
+      <span class="kb-meta dim small">${(d.files || []).length} files · ${badge}</span>
+      <button class="icon-btn" data-kb-edit-doc="${d.id}" title="Edit / view">⚙</button>
+      <button class="icon-btn" data-kb-rename-doc="${d.id}" title="Rename">✎</button>
+      <button class="icon-btn" data-kb-del-doc="${d.id}" title="Delete">🗑</button>
+    </div>`;
+}
+
+function kbNodeRow(doc, n) {
+  if (n.type === "dir") {
+    return `<div class="kb-row" data-kb-enter-dir="${h(n.rel)}" title="${h(n.path)} — click to open">
+      <span class="kb-ico">📁</span><span class="kb-name">${h(n.name)}</span>
+      <button class="icon-btn" data-kb-rename-node="${doc.id}" data-path="${h(n.path)}" data-dir="1" title="Rename folder">✎</button>
+      <button class="icon-btn" data-kb-del-node="${doc.id}" data-path="${h(n.path)}" data-dir="1" title="Delete folder">🗑</button>
+    </div>`;
+  }
+  return `<div class="kb-row" data-kb-open="${doc.id}" data-path="${h(n.path)}" title="${h(n.path)} — click to view">
+      <span class="kb-ico">📄</span><span class="kb-name">${h(n.name)}</span>
+      <span class="kb-meta dim small">${h(A.fmtSize((n.file && n.file.text || "").length))}</span>
+      <button class="icon-btn" data-kb-rename-node="${doc.id}" data-path="${h(n.path)}" title="Rename file">✎</button>
+      <button class="icon-btn" data-kb-del-node="${doc.id}" data-path="${h(n.path)}" title="Delete file">🗑</button>
+    </div>`;
+}
+
+function bindKnowledgeTree(list) {
+  const stop = (e) => e.stopPropagation();
+  const rowClick = (sel, fn) => list.querySelectorAll(sel).forEach((el) =>
+    el.addEventListener("click", (e) => { if (e.target.closest("button")) return; fn(el); }));
+  const btnClick = (sel, fn) => list.querySelectorAll(sel).forEach((b) =>
+    b.addEventListener("click", async (e) => { stop(e); await fn(b); }));
+  const up = list.querySelector("#kb-up");
+  if (up) up.addEventListener("click", () => {
+    if (!S.kbCwd) return;
+    if (!S.kbCwd.dir) S.kbCwd = null;
+    else S.kbCwd.dir = S.kbCwd.dir.split("/").slice(0, -1).join("/");
+    renderSidebar();
+  });
+  list.querySelectorAll("[data-kb-nav]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const v = b.dataset.kbNav;
+      if (v === "root") S.kbCwd = null;
+      else if (v === "doc") S.kbCwd.dir = "";
+      else S.kbCwd.dir = v;
+      renderSidebar();
+    })
+  );
+  rowClick("[data-kb-enter-doc]", (el) => { S.kbCwd = { docId: el.dataset.kbEnterDoc, dir: "" }; renderSidebar(); });
+  rowClick("[data-kb-enter-dir]", (el) => { S.kbCwd.dir = el.dataset.kbEnterDir; renderSidebar(); });
+  rowClick("[data-kb-open]", (el) => { const d = S.knowledge.find((x) => x.id === el.dataset.kbOpen); if (d) knowledgeViewer(d, el.dataset.path || null); });
+  rowClick("[data-kb-edit-doc]", (el) => knowledgeEditor(S.knowledge.find((x) => x.id === el.dataset.kbEditDoc)));
+  btnClick("[data-kb-rename-doc]", (b) => renameKnowledgeDoc(S.knowledge.find((x) => x.id === b.dataset.kbRenameDoc)));
+  btnClick("[data-kb-del-doc]", (b) => deleteKnowledgeDoc(S.knowledge.find((x) => x.id === b.dataset.kbDelDoc)));
+  btnClick("[data-kb-rename-node]", (b) => renameKnowledgeNode(S.knowledge.find((x) => x.id === b.dataset.kbRenameNode), b.dataset.path, b.dataset.dir === "1"));
+  btnClick("[data-kb-del-node]", (b) => deleteKnowledgeNode(S.knowledge.find((x) => x.id === b.dataset.kbDelNode), b.dataset.path, b.dataset.dir === "1"));
 }
 
 function avatarHtml(entity, size) {
@@ -1458,9 +1566,12 @@ async function generateAssistant() {
   updateSendButton();
   const maxRounds = Math.min(A.MAX_TOOL_ROUNDS, Math.max(0, Math.round(chat.settings.toolRounds ?? A.DEFAULT_TOOL_ROUNDS)));
   // Knowledge base (coding library): full-context system block + one semantic
-  // retrieval for the turn, reused across the agent loop's rounds.
+  // retrieval for the turn, reused across the agent loop's rounds. Also tell the
+  // model which live Open-Terminal sandbox directory the Files panel is browsing.
   const kbSystem = kbSystemFor(chat);
-  const kbNote = await kbContextFor(chat);
+  let kbNote = await kbContextFor(chat);
+  const sb = sandboxCwd();
+  if (sb) kbNote = (kbNote ? kbNote + "\n\n" : "") + `[Sandbox — user is currently browsing directory: ${sb}]`;
   let errored = false;
   let asst = null;
 
@@ -5003,15 +5114,16 @@ function knowledgeEditor(doc) {
 
 // Read-only document viewer — reuses the Files viewer's syntax highlighting /
 // markdown preview so knowledge docs render like any code file.
-function knowledgeViewer(doc) {
+function knowledgeViewer(doc, focusPath = null) {
   const isDir = doc.kind === "directory";
   const files = isDir ? (doc.files || []) : [{ path: doc.name, text: doc.text || "" }];
   let sel = 0;
+  if (focusPath) { const i = files.findIndex((f) => f.path === focusPath); if (i >= 0) sel = i; }
   let mdPreview = false;
   const { root } = modal(
     `<h3>${isDir ? "📁" : "📄"} ${h(doc.name)}</h3>
      <div class="modal-body">
-      ${isDir ? `<label>File</label><select id="kbv-file">${files.map((f, i) => `<option value="${i}">${h(f.path)}</option>`).join("")}</select>` : ""}
+      ${isDir ? `<label>File</label><select id="kbv-file">${files.map((f, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${h(f.path)}</option>`).join("")}</select>` : ""}
       <div class="row wrap">
         <button class="secondary small" id="kbv-md" hidden>Preview</button>
         <button class="secondary small" id="kbv-copy">⧉ Copy</button>
@@ -5054,6 +5166,81 @@ function knowledgeViewer(doc) {
     download((f.path || doc.name).split("/").pop() || doc.name, new Blob([f.text || ""], { type: "text/plain" }));
   });
   render();
+}
+
+// Small input prompt (rename). Resolves the trimmed value, or null on cancel.
+function promptDlg(title, label, value = "") {
+  return new Promise((resolve) => {
+    const { root, close } = modal(
+      `<h3>${h(title)}</h3><div class="modal-body"><label>${h(label)}</label><input id="pr-input" value="${h(value)}"></div>
+       <div class="modal-actions"><button class="secondary" data-close>Cancel</button><button class="primary" id="pr-ok">Save</button></div>`
+    );
+    const inp = root.querySelector("#pr-input");
+    inp.focus(); inp.select();
+    const done = (v) => { close(); resolve(v); };
+    root.querySelector("#pr-ok").addEventListener("click", () => done(inp.value.trim()));
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); done(inp.value.trim()); } });
+    root.querySelector("[data-close]").addEventListener("click", () => done(null));
+    root.addEventListener("click", (e) => { if (e.target === root) done(null); });
+  });
+}
+
+// Persist a knowledge doc after a rename/delete edit. Content/paths changed →
+// drop cached vectors so retrieval re-embeds lazily.
+async function saveKnowledgeDoc(d) {
+  d.updatedAt = Date.now();
+  d.chunks = [];
+  d.embedModel = "";
+  await store.put("knowledge", d);
+  const i = S.knowledge.findIndex((x) => x.id === d.id);
+  if (i >= 0) S.knowledge[i] = d;
+  renderAll();
+}
+
+async function deleteKnowledgeDoc(d) {
+  if (!d) return;
+  if (!(await confirmDlg("Delete knowledge", `<p>Delete <strong>${h(d.name)}</strong>? Chats keep their history but lose this reference.</p>`, "Delete"))) return;
+  await store.del("knowledge", d.id);
+  S.knowledge = S.knowledge.filter((x) => x.id !== d.id);
+  for (const c of S.chats) {
+    if ((c.knowledgeIds || []).includes(d.id)) {
+      c.knowledgeIds = c.knowledgeIds.filter((id) => id !== d.id);
+      await store.put("chats", c);
+    }
+  }
+  if (S.kbCwd && S.kbCwd.docId === d.id) S.kbCwd = null;
+  renderAll();
+}
+
+async function renameKnowledgeDoc(d) {
+  if (!d) return;
+  const name = await promptDlg("Rename", d.kind === "directory" ? "Folder name" : "Document name", d.name);
+  if (!name || name === d.name) return;
+  d.name = name;
+  await saveKnowledgeDoc(d);
+  toast("Renamed.", "ok");
+}
+
+async function renameKnowledgeNode(d, path, isDir) {
+  if (!d) return;
+  const oldName = path.split("/").pop();
+  const name = await promptDlg(isDir ? "Rename folder" : "Rename file", "Name", oldName);
+  if (!name || name === oldName || name.includes("/")) { if (name && name.includes("/")) toast("Name cannot contain “/”.", "warn"); return; }
+  const parent = path.slice(0, path.length - oldName.length);
+  d.files = K.renamePath(d.files, path, parent + name);
+  await saveKnowledgeDoc(d);
+  toast("Renamed.", "ok");
+}
+
+async function deleteKnowledgeNode(d, path, isDir) {
+  if (!d) return;
+  const name = path.split("/").pop();
+  if (!(await confirmDlg(isDir ? "Delete folder" : "Delete file",
+    `<p>Delete <strong>${h(name)}</strong>${isDir ? " and everything inside it" : ""} from “${h(d.name)}”?</p>`, "Delete"))) return;
+  d.files = K.removePath(d.files, path);
+  if (!d.files.length) { await deleteKnowledgeDoc(d); return; }
+  await saveKnowledgeDoc(d);
+  toast("Deleted.", "ok");
 }
 
 // Export the active library to a file the user saves in any folder they choose

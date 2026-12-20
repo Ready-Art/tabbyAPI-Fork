@@ -183,5 +183,71 @@ const semDoc = (name, text) => ({ id: name, name, kind: "file", fullContext: fal
   ok(hits.length === 1 && hits[0].path === "a.py" && hits[0].name === "Src", "directory hit carries the source file path");
 }
 
+// ---------------------------------------------------------------- filesystem tree
+
+{
+  const files = [
+    { path: "proj/src/a.py", text: "alpha a" },
+    { path: "proj/src/b.py", text: "beta b" },
+    { path: "proj/docs/readme.md", text: "gamma readme" },
+    { path: "proj/top.txt", text: "top" },
+  ];
+  const tree = K.buildFileTree(files);
+  ok(tree.some((n) => n.type === "dir" && n.name === "src"), "tree strips the shared root folder");
+  ok(tree.some((n) => n.type === "file" && n.name === "top.txt"), "root file present");
+  const src = tree.find((n) => n.name === "src");
+  ok(src.rel === "src" && src.path === "proj/src", "node carries relative + original full path");
+  ok(src.children.length === 2 && src.children.every((c) => c.type === "file"), "src children are the two files");
+  ok(tree[0].type === "dir", "dirs sort before files");
+  ok(K.treeChildren(files, "").length === tree.length, "treeChildren root = tree");
+  ok(K.treeChildren(files, "src").length === 2, "treeChildren into src");
+  ok(K.treeChildren(files, "docs")[0].name === "readme.md", "treeChildren into docs");
+  ok(K.treeChildren(files, "nope").length === 0, "missing folder → empty");
+  ok(K.treeNode(files, "src").path === "proj/src", "treeNode returns original prefix");
+  ok(K.treeNode(files, "") === null, "treeNode root → null");
+  ok(K.treeNode(files, "nope") === null, "treeNode missing → null");
+  const flat = K.buildFileTree([{ path: "a.py", text: "x" }, { path: "b.py", text: "y" }]);
+  ok(flat.length === 2 && flat.every((n) => n.type === "file"), "no shared folder → flat files");
+}
+
+// ---------------------------------------------------------------- rename / remove paths
+
+{
+  const files = [
+    { path: "proj/src/a.py", text: "a" },
+    { path: "proj/src/sub/c.py", text: "c" },
+    { path: "proj/docs/d.md", text: "d" },
+  ];
+  const renamedFolder = K.renamePath(files, "proj/src", "proj/lib");
+  ok(renamedFolder.some((f) => f.path === "proj/lib/a.py") && renamedFolder.some((f) => f.path === "proj/lib/sub/c.py"),
+    "folder rename rewrites all descendant paths");
+  ok(renamedFolder.some((f) => f.path === "proj/docs/d.md"), "unrelated files untouched by folder rename");
+  const renamedFile = K.renamePath(files, "proj/src/a.py", "proj/src/z.py");
+  ok(renamedFile.some((f) => f.path === "proj/src/z.py") && !renamedFile.some((f) => f.path === "proj/src/a.py"), "file rename");
+  const removedFolder = K.removePath(files, "proj/src");
+  ok(removedFolder.length === 1 && removedFolder[0].path === "proj/docs/d.md", "folder remove drops descendants only");
+  const removedFile = K.removePath(files, "proj/src/a.py");
+  ok(removedFile.length === 2 && !removedFile.some((f) => f.path === "proj/src/a.py"), "file remove drops just that file");
+  ok(removedFile.some((f) => f.path === "proj/src/sub/c.py"), "file remove keeps sibling subfolder");
+}
+
+// ---------------------------------------------------------------- retrieval scoping (active dir)
+
+{
+  const { embeddings } = makeEmbedder();
+  const deps = { embeddings, put: noopPut };
+  const dir = { id: "D", name: "Src", kind: "directory", fullContext: false,
+    files: [{ path: "Src/alpha/a.py", text: "alpha code" }, { path: "Src/beta/b.py", text: "beta code" }],
+    chunks: [], embedModel: "" };
+  const other = semDoc("Other", "alpha other doc");
+  const chat = { settings: { ...store.defaultChatSettings() } };
+  const hits = await K.retrieveKB(chat, [dir, other], "alpha", "m", deps, { docId: "D", prefix: "Src/alpha" });
+  ok(hits.length === 1 && hits[0].path === "Src/alpha/a.py", "scope restricts to the active folder's chunks");
+  const hits2 = await K.retrieveKB(chat, [dir, other], "alpha", "m", deps, { docId: "D", prefix: "" });
+  ok(hits2.every((h) => h.name === "Src"), "doc-level scope excludes other documents");
+  const hits3 = await K.retrieveKB(chat, [dir, other], "alpha", "m", deps, null);
+  ok(hits3.some((h) => h.name === "Other"), "no scope retrieves across all attached docs");
+}
+
 console.log(`test_knowledge: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
