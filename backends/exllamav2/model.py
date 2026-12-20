@@ -1091,9 +1091,13 @@ class ExllamaV2Container(BaseModelContainer):
             self.reasoning_effort_aliases = {"high": "xhigh"}
             if (
                 self.reasoning
-                and self.reasoning_start_token == ""
-                and self.reasoning_end_token == ""
+                and self.reasoning_start_token == "<think>"
+                and self.reasoning_end_token == "</think>"
             ):
+                # The constructor defaults are "<think>" / "</think>" (not ""),
+                # so the override must match those -- same contract as the Gemma-4
+                # block above. With the wrong tags the reasoning budget never arms
+                # on Muse's real opener and the thought phase runs unbounded.
                 self.reasoning_start_token = " to=self<|message|>"
                 self.reasoning_end_token = "<|eom|>"
                 xlogger.info(
