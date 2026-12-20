@@ -1080,6 +1080,32 @@ class ExllamaV2Container(BaseModelContainer):
                     "Mistral Medium 3.5 detected: defaulting tool_format to 'mistral'."
                 )
 
+        # Muse-Glimmer conveniences (meta-models/Muse-Glimmer-1.5-30B): reasoning is a
+        # "to=self" channel (<|start|>assistant to=self<|message|>...<|eom|>), the answer
+        # is to=user/commentary, and tool calls are to=<tool> channels carrying an
+        # <atem:function_calls> XML block (the 'muse' format). The generation prompt ends
+        # at "<|start|>assistant"; the model continues " to=self<|message|>" (leading
+        # space). reasoning_effort uses low/medium/high/xhigh (OAI "high" -> "xhigh").
+        self.is_muse = (_hf_cfg.model_type or "").startswith("muse_glimmer") or any(
+            "museglimmer" in arch.lower() for arch in (_hf_cfg.architectures or [])
+        )
+        if self.is_muse:
+            self.reasoning_effort_aliases = {"high": "xhigh"}
+            if (
+                self.reasoning
+                and self.reasoning_start_token == ""
+                and self.reasoning_end_token == ""
+            ):
+                self.reasoning_start_token = " to=self<|message|>"
+                self.reasoning_end_token = "<|eom|>"
+                xlogger.info(
+                    "Muse-Glimmer detected: using to=self channel reasoning tags "
+                    "(' to=self<|message|>' / '<|eom|>')."
+                )
+            if not self.tool_format:
+                self.tool_format = "muse"
+                xlogger.info("Muse-Glimmer detected: defaulting tool_format to 'muse'.")
+
         # Return the created instance
         return self
 

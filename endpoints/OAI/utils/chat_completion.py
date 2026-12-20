@@ -49,6 +49,7 @@ from endpoints.OAI.utils.tools import (
     get_toolcall_tags,
     parse_toolcalls,
 )
+from endpoints.OAI.utils.toolcall_formats.muse import MuseChannelParser
 from endpoints.OAI.utils.common_ import aggregate_usage_stats, get_usage_stats
 
 
@@ -465,11 +466,20 @@ async def _chat_stream_collector(
     t_tool_start = t_tool_start if use_tool else None
     t_tool_end = t_tool_end if use_tool else None
 
-    use_think = mc.reasoning and bool(mc.reasoning_start_token)
+    # Muse-Glimmer: its reasoning opener " to=self<|message|>" spans multiple tokens, so
+    # the generic per-chunk think-tag splitter cannot detect it reliably. A dedicated
+    # channel parser routes the whole stream: to=self -> reasoning, to=user/commentary ->
+    # content, to=<tool> -> tool call. Disable generic think splitting for Muse.
+    is_muse = getattr(mc, "is_muse", False)
+    use_think = mc.reasoning and bool(mc.reasoning_start_token) and not is_muse
     t_think_start = mc.reasoning_start_token if use_think else None
     t_think_end = mc.reasoning_end_token if use_think else None
     t_suppress_header = mc.reasoning_suppress_header if use_think else None
     t_suppress = t_suppress_header
+
+    muse_parser = MuseChannelParser(start_in_reasoning_mode) if is_muse else None
+    if is_muse:
+        in_reasoning = False
 
     # Regex to identify tool/think tags that may or may not arrive with other text
     splits = [re.escape(s) for s in [t_tool_start, t_tool_end, t_think_start, t_think_end] if s]
@@ -532,8 +542,19 @@ async def _chat_stream_collector(
                             sub = held_whitespace + sub
                             held_whitespace = ""
                             post_reasoning_whitespace = False
-                    delta_content += sub
-                    full_content += sub
+                    if muse_parser is not None:
+                        # Route Muse channels: self -> reasoning, user/commentary ->
+                        # content, tool -> tool call.
+                        m_reason, m_content, m_tool = muse_parser.feed(sub)
+                        delta_reasoning += m_reason
+                        full_reasoning += m_reason
+                        delta_content += m_content
+                        full_content += m_content
+                        delta_tool += m_tool
+                        full_tool += m_tool
+                    else:
+                        delta_content += sub
+                        full_content += sub
 
                 # Track output phase. No nesting is expected, except tools may occur in
                 # reasoning content
@@ -555,6 +576,17 @@ async def _chat_stream_collector(
                         full_tool += tag
                     elif tag == t_tool_end:
                         in_tool = False
+
+            # End of stream: flush any buffered Muse channel body so the final answer
+            # (and any trailing tool channel) is emitted before the finish chunk.
+            if finish_reason and muse_parser is not None:
+                m_reason, m_content, m_tool = muse_parser.flush()
+                delta_reasoning += m_reason
+                full_reasoning += m_reason
+                delta_content += m_content
+                full_content += m_content
+                delta_tool += m_tool
+                full_tool += m_tool
 
             # Collect logprobs in content span only. Also make sure we're not just coming
             # out of a </think> tag

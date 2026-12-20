@@ -11,10 +11,12 @@ from endpoints.OAI.utils.toolcall_formats import (
     mistral_old,
     mistral,
     gemma4,
+    muse,
 )
 
 ALL_TOOLCALL_FORMATS = {
     "gemma4": gemma4,
+    "muse": muse,
     "glm4_5": glm4_5,
     "glm4_6": glm4_5,
     "glm4_7": glm4_5,
