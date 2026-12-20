@@ -67,6 +67,22 @@ export function chunkDoc(doc, size = 900) {
   return out;
 }
 
+// Eagerly embed a whole document at upload/save time so its vectors are ready
+// before any chat (the default for semantic docs). Full-context ("persistent")
+// documents are injected whole into the prompt and need no embedding — skipped.
+// Chunks + vectors + embedModel are cached on the record. Throws on API failure
+// so the caller can fall back to lazy embedding at first retrieval.
+export async function embedDoc(doc, embedModel = "", deps = null) {
+  if (!doc || doc.fullContext) return doc;
+  const embed = (deps && deps.embeddings) || api.embeddings;
+  const chunks = chunkDoc(doc);
+  if (!chunks.length) { doc.chunks = []; doc.embedModel = embedModel; return doc; }
+  const vecs = await embed(chunks.map((c) => c.text.slice(0, 4000)));
+  doc.chunks = chunks.map((c, i) => ({ ...c, vector: vecs[i] }));
+  doc.embedModel = embedModel;
+  return doc;
+}
+
 // Semantic retrieval over the attached, non-fullContext documents. Embeds any
 // chunks lacking a vector (cached on the record; re-embedded when the embedding
 // model changes), scores the query against them, optionally reranks, and caps

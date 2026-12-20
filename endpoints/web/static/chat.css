@@ -510,6 +510,7 @@ ul.plain li { padding: 2px 0; }
 .kb-file-row .mono { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kbv-body { margin-top: 6px; }
 .kbv-body .file-code-wrap { max-height: 55vh; }
+.kbv-edit { width: 100%; min-height: 320px; max-height: 55vh; resize: vertical; font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.5; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
 /* Knowledge filesystem browser: breadcrumb nav + directory/file rows */
 .kb-nav { display: flex; align-items: center; gap: 4px; padding: 2px 2px 6px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
 .kb-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; }

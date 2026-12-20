@@ -32,7 +32,7 @@ const S = {
   mcpTools: {}, // serverId -> {tools, ts, error} runtime cache (not persisted)
   // Files panel (assistant file viewer over MCP list_files/read_file).
   // Runtime-only state; seq guards against out-of-order responses.
-  files: { serverId: null, path: ".", dir: null, file: null, loading: false, error: "", shown: A.FILE_PAGE_LINES, mdPreview: false, seq: 0 },
+  files: { serverId: null, path: ".", dir: null, file: null, loading: false, error: "", shown: A.FILE_PAGE_LINES, mdPreview: true, editing: false, seq: 0 },
   // Knowledge browser current directory: null = library root; else {docId, dir}
   // where dir is a folder path RELATIVE to that document's root ("" = doc root).
   // Fed to the LLM (awareness) and used to scope semantic retrieval.
@@ -67,7 +67,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261220d");
+console.info("[chat] build v=20261220e");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -2946,6 +2946,14 @@ function fileServer() {
   return S.mcpServers.find((s) => s.id === S.files.serverId) || null;
 }
 
+// Whether the browsed MCP server exposes write_file (gates the Files editor).
+function fileWriteSupport() {
+  const srv = fileServer();
+  const entry = srv && S.mcpTools[srv.id];
+  const tools = entry && Array.isArray(entry.tools) ? entry.tools : [];
+  return tools.some((t) => t && t.name === "write_file");
+}
+
 function fileCrumbsHtml(path) {
   if (!path || path === "." || !path.startsWith("/")) return "";
   const parts = path.split("/").filter(Boolean);
@@ -2961,14 +2969,23 @@ function fileViewHtml(f) {
   const name = f.path.split("/").pop() || f.path;
   const lang = A.langForPath(f.path);
   const isMd = lang === "markdown";
+  const editing = S.files.editing;
   const actions = [];
-  if (isMd) actions.push(`<button class="secondary small" id="files-md">${S.files.mdPreview ? "Source" : "Preview"}</button>`);
-  if (f.text) {
-    actions.push(`<button class="secondary small" id="files-copy">⧉ Copy</button>`);
-    actions.push(`<button class="secondary small" id="files-dl">⬇ Download</button>`);
+  if (editing) {
+    actions.push(`<button class="primary small" id="files-save">Save</button>`);
+    actions.push(`<button class="secondary small" id="files-cancel">Cancel</button>`);
+  } else {
+    if (isMd) actions.push(`<button class="secondary small" id="files-md">${S.files.mdPreview ? "Source" : "Preview"}</button>`);
+    if (fileWriteSupport() && !(f.images && f.images.length)) actions.push(`<button class="secondary small" id="files-edit">✎ Edit</button>`);
+    if (f.text) {
+      actions.push(`<button class="secondary small" id="files-copy">⧉ Copy</button>`);
+      actions.push(`<button class="secondary small" id="files-dl">⬇ Download</button>`);
+    }
   }
   let body;
-  if (f.images && f.images.length) {
+  if (editing) {
+    body = `<textarea id="files-edit-area" class="kbv-edit" spellcheck="false">${h(f.text || "")}</textarea>`;
+  } else if (f.images && f.images.length) {
     body = `<div class="file-imgs">${f.images.map((u) => `<img src="${h(u)}" alt="${h(name)}" title="Click to enlarge">`).join("")}</div>`;
   } else if (!f.text) {
     body = `<div class="empty">(empty file)</div>`;
@@ -3102,7 +3119,7 @@ async function openFilePath(path) {
     const parsed = A.parseFileRead(res.content);
     f.file = { path: parsed.path || path, text: parsed.text, totalLines: parsed.totalLines, images: parsed.images };
     f.path = f.file.path;
-    f.shown = A.FILE_PAGE_LINES; f.mdPreview = false; f.loading = false;
+    f.shown = A.FILE_PAGE_LINES; f.mdPreview = true; f.editing = false; f.loading = false;
   } catch (e) {
     if (seq !== f.seq) return;
     f.loading = false; f.file = null; f.error = api.featureNotice(e);
@@ -4106,11 +4123,27 @@ function bindPanel(body) {
   on("files-goto-tools", () => { S.panelTab = "tools"; renderPanel(); });
   on("files-back", () => {
     const fp = S.files.file ? S.files.file.path : null;
-    S.files.file = null; S.files.error = "";
+    S.files.file = null; S.files.error = ""; S.files.editing = false;
     if (S.files.dir) filesRender();
     else void loadFileDir(A.parentPath(fp || S.files.path));
   });
   on("files-md", () => { S.files.mdPreview = !S.files.mdPreview; filesRender(); });
+  on("files-edit", () => { S.files.editing = true; filesRender(); });
+  on("files-cancel", () => { S.files.editing = false; filesRender(); });
+  on("files-save", async () => {
+    const f = S.files.file; const srv = fileServer();
+    const ta = document.querySelector("#files-edit-area");
+    if (!f || !srv || !ta) return;
+    const content = ta.value;
+    try {
+      const res = await api.mcpCall(srv.url, srv.headers, "write_file", { path: f.path, content });
+      if (res.isError) throw new Error(A.toolResultText(res.content).slice(0, 300));
+      f.text = content; f.totalLines = content.split("\n").length;
+      S.files.editing = false;
+      toast("File saved.", "ok");
+    } catch (e) { toast("Save failed: " + api.featureNotice(e), "bad", 6000); }
+    filesRender();
+  });
   on("files-more", () => { S.files.shown += A.FILE_PAGE_LINES; filesRender(); });
   on("files-all", () => { S.files.shown = Number.MAX_SAFE_INTEGER; filesRender(); });
   on("files-copy", () => {
@@ -5101,15 +5134,25 @@ function knowledgeEditor(doc) {
     const cur = collect();
     if (cur) knowledgeViewer(cur);
   });
-  root.querySelector("#kb-save").addEventListener("click", async () => {
+  const saveBtn = root.querySelector("#kb-save");
+  saveBtn.addEventListener("click", async () => {
     const rec = collect();
     if (!rec) return;
+    // Embed eagerly at upload (default for semantic docs) so vectors are ready
+    // before any chat. Full-context ("persistent") docs need no embedding.
+    let embedded = false;
+    if (!rec.fullContext && S.feat.embeddings && K.docText(rec).trim()) {
+      saveBtn.disabled = true; saveBtn.textContent = "Embedding…";
+      try { await K.embedDoc(rec, embedModelId()); embedded = true; }
+      catch { /* embeddings failed → fall back to lazy embedding at first use */ }
+      saveBtn.disabled = false; saveBtn.textContent = "Save";
+    }
     await store.put("knowledge", rec);
     const i = S.knowledge.findIndex((x) => x.id === rec.id);
     if (i >= 0) S.knowledge[i] = rec; else S.knowledge.push(rec);
     close();
     renderAll();
-    toast(`Saved "${rec.name}".`, "ok");
+    toast(`Saved "${rec.name}"${embedded ? " (embedded)" : rec.fullContext ? " (full context)" : ""}.`, "ok");
   });
 }
 
@@ -5120,15 +5163,19 @@ function knowledgeViewer(doc, focusPath = null) {
   const files = isDir ? (doc.files || []) : [{ path: doc.name, text: doc.text || "" }];
   let sel = 0;
   if (focusPath) { const i = files.findIndex((f) => f.path === focusPath); if (i >= 0) sel = i; }
-  let mdPreview = false;
+  let mdPreview = true;   // default: rendered Markdown, not plain text
+  let editing = false;
   const { root } = modal(
     `<h3>${isDir ? "📁" : "📄"} ${h(doc.name)}</h3>
      <div class="modal-body">
       ${isDir ? `<label>File</label><select id="kbv-file">${files.map((f, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${h(f.path)}</option>`).join("")}</select>` : ""}
       <div class="row wrap">
-        <button class="secondary small" id="kbv-md" hidden>Preview</button>
+        <button class="secondary small" id="kbv-md" hidden>Source</button>
+        <button class="secondary small" id="kbv-edit">✎ Edit</button>
         <button class="secondary small" id="kbv-copy">⧉ Copy</button>
         <button class="secondary small" id="kbv-dl">⬇ Download</button>
+        <button class="primary small" id="kbv-save" hidden>Save</button>
+        <button class="secondary small" id="kbv-cancel" hidden>Cancel</button>
         <span class="dim small" id="kbv-meta"></span>
       </div>
       <div id="kbv-body" class="kbv-body"></div>
@@ -5139,30 +5186,60 @@ function knowledgeViewer(doc, focusPath = null) {
   const body = root.querySelector("#kbv-body");
   const meta = root.querySelector("#kbv-meta");
   const mdBtn = root.querySelector("#kbv-md");
+  const editBtn = root.querySelector("#kbv-edit");
+  const copyBtn = root.querySelector("#kbv-copy");
+  const dlBtn = root.querySelector("#kbv-dl");
+  const saveBtn = root.querySelector("#kbv-save");
+  const cancelBtn = root.querySelector("#kbv-cancel");
   function render() {
     const f = files[sel] || { path: "", text: "" };
     const text = f.text || "";
     const lang = A.langForPath(f.path);
     const isMd = lang === "markdown";
-    mdBtn.hidden = !isMd;
+    mdBtn.hidden = editing || !isMd;
     mdBtn.textContent = mdPreview ? "Source" : "Preview";
+    editBtn.hidden = editing;
+    copyBtn.hidden = editing;
+    dlBtn.hidden = editing;
+    saveBtn.hidden = !editing;
+    cancelBtn.hidden = !editing;
     const lines = text.split("\n");
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     meta.textContent = `${lines.length.toLocaleString()} lines · ${A.fmtSize(text.length)}`;
-    if (isMd && mdPreview) {
+    if (editing) {
+      body.innerHTML = `<textarea id="kbv-edit-area" class="kbv-edit" spellcheck="false">${h(text)}</textarea>`;
+      const ta = body.querySelector("#kbv-edit-area");
+      ta.focus();
+    } else if (isMd && mdPreview) {
       body.innerHTML = `<div class="md md-assistant">${mdAssistant(text)}</div>`;
     } else {
       const gutter = Array.from({ length: Math.max(1, lines.length) }, (_, i) => i + 1).join("\n");
       body.innerHTML = `<div class="file-code-wrap"><pre class="file-gutter">${gutter}</pre><pre class="file-code"><code>${highlight(text, lang)}</code></pre></div>`;
     }
   }
-  if (isDir) root.querySelector("#kbv-file").addEventListener("change", (e) => { sel = parseInt(e.target.value, 10) || 0; mdPreview = false; render(); });
+  async function saveEdit() {
+    const ta = root.querySelector("#kbv-edit-area");
+    if (!ta) return;
+    const newText = ta.value;
+    if (isDir) doc.files[sel].text = newText; else doc.text = newText;
+    files[sel].text = newText;
+    saveBtn.disabled = true; saveBtn.textContent = "Saving…";
+    await saveKnowledgeDoc(doc);
+    saveBtn.disabled = false; saveBtn.textContent = "Save";
+    editing = false;
+    render();
+    toast("Saved.", "ok");
+  }
+  if (isDir) root.querySelector("#kbv-file").addEventListener("change", (e) => { sel = parseInt(e.target.value, 10) || 0; mdPreview = true; editing = false; render(); });
   mdBtn.addEventListener("click", () => { mdPreview = !mdPreview; render(); });
-  root.querySelector("#kbv-copy").addEventListener("click", async () => {
+  editBtn.addEventListener("click", () => { editing = true; render(); });
+  cancelBtn.addEventListener("click", () => { editing = false; render(); });
+  saveBtn.addEventListener("click", saveEdit);
+  copyBtn.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText((files[sel] || {}).text || ""); toast("Copied.", "ok"); }
     catch { toast("Copy failed.", "warn"); }
   });
-  root.querySelector("#kbv-dl").addEventListener("click", () => {
+  dlBtn.addEventListener("click", () => {
     const f = files[sel] || { path: doc.name, text: "" };
     download((f.path || doc.name).split("/").pop() || doc.name, new Blob([f.text || ""], { type: "text/plain" }));
   });
@@ -5187,14 +5264,17 @@ function promptDlg(title, label, value = "") {
 }
 
 // Persist a knowledge doc after a rename/delete edit. Content/paths changed →
-// drop cached vectors so retrieval re-embeds lazily.
+// re-embed eagerly so vectors stay ready (lazy fallback if embeddings fail).
 async function saveKnowledgeDoc(d) {
   d.updatedAt = Date.now();
   d.chunks = [];
   d.embedModel = "";
+  if (!d.fullContext && S.feat.embeddings && K.docText(d).trim()) {
+    try { await K.embedDoc(d, embedModelId()); } catch { /* lazy fallback */ }
+  }
   await store.put("knowledge", d);
   const i = S.knowledge.findIndex((x) => x.id === d.id);
-  if (i >= 0) S.knowledge[i] = d;
+  if (i >= 0) S.knowledge[i] = d; else S.knowledge.push(d);
   renderAll();
 }
 

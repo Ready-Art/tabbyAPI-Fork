@@ -249,5 +249,35 @@ const semDoc = (name, text) => ({ id: name, name, kind: "file", fullContext: fal
   ok(hits3.some((h) => h.name === "Other"), "no scope retrieves across all attached docs");
 }
 
+// ---------------------------------------------------------------- eager embed at upload
+
+{
+  const { embeddings, calls } = makeEmbedder();
+  const deps = { embeddings };
+  const doc = semDoc("Upload", "alpha facts. " .repeat(120)); // multi-chunk
+  await K.embedDoc(doc, "embed-A", deps);
+  ok(doc.chunks.length > 1 && doc.chunks.every((c) => Array.isArray(c.vector)), "embedDoc fills every chunk vector at upload");
+  ok(doc.embedModel === "embed-A", "embedDoc records the model");
+  ok(calls.texts.length === doc.chunks.length, "embedDoc embeds all chunks in one batched call");
+  // retrieval after eager embed re-embeds only the query
+  const before = calls.texts.length;
+  const chat = { settings: { ...store.defaultChatSettings() } };
+  await K.retrieveKB(chat, [doc], "alpha", "embed-A", { embeddings, put: noopPut });
+  ok(calls.texts.length === before + 1, "after eager upload embed, retrieval embeds only the query");
+  // full-context (persistent) docs are skipped
+  const full = { ...semDoc("Full", "alpha"), fullContext: true };
+  const n = calls.texts.length;
+  await K.embedDoc(full, "embed-A", deps);
+  ok(calls.texts.length === n && full.chunks.length === 0, "full-context doc skips embedding");
+  // empty doc
+  const empty = semDoc("Empty", "   ");
+  await K.embedDoc(empty, "embed-A", deps);
+  ok(empty.chunks.length === 0 && empty.embedModel === "embed-A", "empty doc → no chunks, model recorded");
+  // failure propagates (caller falls back to lazy)
+  let threw = false;
+  try { await K.embedDoc(semDoc("X", "alpha"), "m", { embeddings: async () => { throw new Error("403"); } }); } catch { threw = true; }
+  ok(threw, "embedDoc throws on API failure (lazy fallback)");
+}
+
 console.log(`test_knowledge: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
