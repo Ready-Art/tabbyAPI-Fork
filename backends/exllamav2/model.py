@@ -409,27 +409,31 @@ class ExllamaV2Container(BaseModelContainer):
                     _sw = draft_args.get("sparse_weights")
                     if _sw is not None:
                         os.environ["EXL2_SPARSE_WEIGHTS"] = str(_sw).strip().lower()
+                    # Weight-only + own-KV precision apply to DFlash too (its drafter
+                    # reads EXL2_MTP_WEIGHTS / EXL2_EAGLE_KV). Previously gated to
+                    # non-DFlash, so DFlash silently stayed fp16 weights + fp16 draft
+                    # KV regardless of mtp_weights/mtp_kv_cache -> master GPU OOM at B>1.
+                    _mtp_wmode = _resolve_weight_mode(
+                        draft_args.get("mtp_weights"),
+                        unwrap(draft_args.get("mtp_int8_weights"), False),
+                    )
+                    os.environ["EXL2_MTP_WEIGHTS"] = _mtp_wmode
+                    os.environ["EXL2_MTP_INT8_W"] = "1" if _mtp_wmode == "int8" else "0"
+                    # Drafter OWN-KV precision, per side (fp16/int8/q6/int4).
+                    # Only set when present so a launch-time flag survives.
+                    for _ck, _env in (("mtp_kv_cache", "EXL2_EAGLE_KV"),
+                                      ("mtp_kv_cache_k", "EXL2_EAGLE_KV_K"),
+                                      ("mtp_kv_cache_v", "EXL2_EAGLE_KV_V")):
+                        _v = draft_args.get(_ck)
+                        if _v is not None:
+                            os.environ[_env] = str(_v).strip().lower()
                     if not self.use_dflash:
                         os.environ["EXL2_MTP_DRAFT_GRAPH"] = (
                             "1" if unwrap(draft_args.get("mtp_draft_graph"), True) else "0"
                         )
-                        _mtp_wmode = _resolve_weight_mode(
-                            draft_args.get("mtp_weights"),
-                            unwrap(draft_args.get("mtp_int8_weights"), False),
-                        )
-                        os.environ["EXL2_MTP_WEIGHTS"] = _mtp_wmode
-                        os.environ["EXL2_MTP_INT8_W"] = "1" if _mtp_wmode == "int8" else "0"
                         os.environ["EXL2_MTP_INT8_KV"] = (
                             "1" if unwrap(draft_args.get("mtp_int8_kv"), False) else "0"
                         )
-                        # Drafter OWN-KV precision, per side (fp16/int8/q6/int4).
-                        # Only set when present so a launch-time flag survives.
-                        for _ck, _env in (("mtp_kv_cache", "EXL2_EAGLE_KV"),
-                                          ("mtp_kv_cache_k", "EXL2_EAGLE_KV_K"),
-                                          ("mtp_kv_cache_v", "EXL2_EAGLE_KV_V")):
-                            _v = draft_args.get(_ck)
-                            if _v is not None:
-                                os.environ[_env] = str(_v).strip().lower()
                         os.environ["EXL2_MTP_TP"] = (
                             "1" if unwrap(draft_args.get("mtp_tp"), False) else "0"
                         )
@@ -2405,6 +2409,7 @@ class ExllamaV2Container(BaseModelContainer):
                 prompt, self.tokenizer,
                 self.reasoning_start_token, self.reasoning_end_token,
                 self.reasoning_suppress_header,
+                muse_channel=self.is_muse,
             )
 
         if params.json_schema:

@@ -583,18 +583,34 @@ def guard_schema_complexity(schema: dict) -> None:
 
 class ThoughtGateSpec:
     """Immutable per-job thought-phase gate config: channel tag token ids plus
-    the initial gate state derived from the rendered prompt tail."""
+    the initial gate state derived from the rendered prompt tail.
 
-    __slots__ = ("start_ids", "end_ids", "initial")
+    muse_channel: Muse-Glimmer emits EVERY phase as a recipient channel
+    " to=<recipient><|message|>": to=self is reasoning, to=user/commentary is the
+    answer, to=<tool> is a tool call. The gate must treat a non-self recipient
+    header as the start of the ANSWER (activate the grammar AFTER "<|message|>",
+    never feeding the header tokens to it) rather than "model skipped thinking"
+    -- feeding " to=commentary..." to a JSON grammar rejects the header and used
+    to crash the whole scheduler (kbnf try_accept_new_token ValueError)."""
 
-    def __init__(self, start_ids, end_ids, initial):
+    __slots__ = ("start_ids", "end_ids", "initial", "muse_channel",
+                 "to_prefix", "message_tag", "self_body")
+
+    def __init__(self, start_ids, end_ids, initial, muse_channel=False):
         self.start_ids = tuple(int(t) for t in start_ids)
         self.end_ids = tuple(int(t) for t in end_ids)
         self.initial = initial
+        self.muse_channel = muse_channel
+        # Opener layout " to" + "=self" + "<|message|>" -> prefix / delimiter /
+        # self-recipient body. A recipient body != self_body marks an answer/tool
+        # channel whose content begins right after the "<|message|>" delimiter.
+        self.to_prefix = self.start_ids[:1]
+        self.message_tag = self.start_ids[-1:]
+        self.self_body = self.start_ids[1:-1]
 
 
 def make_thought_gate(prompt, tokenizer, start_token, end_token,
-                      suppress_header=None):
+                      suppress_header=None, muse_channel=False):
     """Build the thought-phase gate for a structured-output job, or None when
     the model has no reasoning channel configured.
 
@@ -628,7 +644,7 @@ def make_thought_gate(prompt, tokenizer, start_token, end_token,
         initial = "thought"
     else:
         initial = "armed"
-    return ThoughtGateSpec(start_ids, end_ids, initial)
+    return ThoughtGateSpec(start_ids, end_ids, initial, muse_channel=muse_channel)
 
 
 class ThoughtPhaseFilter(ExLlamaV2Filter):
@@ -661,7 +677,16 @@ class ThoughtPhaseFilter(ExLlamaV2Filter):
         if feed_pending:
             self.inner.begin("")
             for t in self.pending:
-                self.inner.feed(int(t))
+                try:
+                    self.inner.feed(int(t))
+                except Exception:
+                    # The buffered tokens were generated while the gate was inert
+                    # (unmasked), so they need not fit the grammar -- e.g. a Muse
+                    # recipient header or a stray thought token. A rejection here
+                    # must NOT propagate (it used to terminate every job): reset
+                    # the engine and constrain from the next live token instead.
+                    self.inner.begin("")
+                    break
         self.pending = []
 
     def feed(self, token):
@@ -680,12 +705,31 @@ class ThoughtPhaseFilter(ExLlamaV2Filter):
             elif (self.spec.start_ids[:len(p)] == p
                   or self.spec.end_ids[:len(p)] == p):
                 pass                      # still a possible tag prefix
+            elif self.spec.muse_channel and p[:1] == self.spec.to_prefix:
+                # A non-self Muse recipient header (" to=commentary/user/<tool>
+                # <|message|>") -- the ANSWER/tool phase, not "skipped thinking".
+                # Skip the header and activate on the content after "<|message|>".
+                self.state = "header"
             else:
                 self._activate(True)      # model skipped thinking
+        elif self.state == "header":
+            # Accumulate the recipient header through its "<|message|>" delimiter,
+            # then activate the grammar on the answer content (header not fed).
+            p = tuple(self.pending)
+            if len(p) >= 2 and p[-1:] == self.spec.message_tag:
+                self._activate(False)
+            elif len(p) > 16:
+                self._activate(True)      # no delimiter -- treat as prose answer
         else:                             # "thought": watch for the closer
             n = len(self.spec.end_ids)
             if len(self.pending) >= n and tuple(self.pending[-n:]) == self.spec.end_ids:
-                self._activate(False)
+                if self.spec.muse_channel:
+                    # Muse closes thought with "<|eom|>" then opens the answer
+                    # channel " to=commentary<|message|>"; skip that header too.
+                    self.state = "header"
+                    self.pending = []
+                else:
+                    self._activate(False)
             elif len(self.pending) >= n:
                 self.pending = self.pending[-(n - 1):] if n > 1 else []
 
