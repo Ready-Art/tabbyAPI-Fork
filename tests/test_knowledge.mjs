@@ -1,0 +1,187 @@
+// Knowledge base guards (Roleplay Chat /chat) — pure Node, no browser.
+// Covers: separate roleplay/coding libraries (record.mode), per-chat attachment,
+// full-context vs semantic injection, chunking/provenance, retrieval (threshold,
+// top-k, budget, rerank, vector caching, model-change re-embed, degradation).
+// Run: node tests/test_knowledge.mjs
+
+import * as store from "../endpoints/web/static/chat/store.js";
+import * as K from "../endpoints/web/static/chat/knowledge.js";
+
+let pass = 0, fail = 0;
+function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:", label); } }
+
+// ---------------------------------------------------------------- records & separation
+
+{
+  const f = store.newKnowledgeRecord("ns", { mode: "roleplay", name: "World bible", kind: "file", text: "lore" });
+  ok(f.mode === "roleplay" && f.kind === "file" && f.text === "lore", "roleplay file record");
+  ok(f.fullContext === false && Array.isArray(f.chunks) && f.chunks.length === 0, "defaults: semantic, empty chunks");
+  ok(Array.isArray(f.files) && f.files.length === 0, "file record has no files array entries");
+  const d = store.newKnowledgeRecord("ns", { mode: "assistant", name: "API", kind: "directory", files: [{ path: "a.py", text: "x" }, { path: "b.py", text: "y" }] });
+  ok(d.mode === "assistant" && d.kind === "directory" && d.files.length === 2, "coding directory record");
+  ok(d.text === "", "directory record carries files, not text");
+  const bad = store.newKnowledgeRecord("ns", { mode: "weird", kind: "weird" });
+  ok(bad.mode === "roleplay" && bad.kind === "file", "unknown mode/kind fall back to roleplay/file");
+}
+
+{
+  const c = store.newChatRecord("ns", { title: "RP" });
+  ok(Array.isArray(c.knowledgeIds) && c.knowledgeIds.length === 0, "roleplay chat starts with empty knowledgeIds");
+  ok(c.settings.kbSemantic === true && c.settings.kbTopK === 4 && c.settings.kbBudget === 2000, "roleplay KB settings defaults");
+  const a = store.newAssistantChatRecord("ns", { title: "Code" });
+  ok(Array.isArray(a.knowledgeIds) && a.knowledgeIds.length === 0, "assistant chat starts with empty knowledgeIds");
+  ok(a.settings.kbSemantic === true && a.settings.kbThreshold === 0.5, "assistant KB settings defaults");
+  const c2 = store.newChatRecord("ns", { knowledgeIds: ["k1"] });
+  ok(c2.knowledgeIds.length === 1 && c2.knowledgeIds[0] === "k1", "provided knowledgeIds survive creation");
+}
+
+// ---------------------------------------------------------------- doc text / size
+
+{
+  ok(K.docText({ kind: "file", text: "hello" }) === "hello", "file docText");
+  const dir = { kind: "directory", files: [{ path: "a.py", text: "AAA" }, { path: "b.py", text: "BBB" }] };
+  const t = K.docText(dir);
+  ok(t.includes("### a.py") && t.includes("AAA") && t.includes("### b.py") && t.includes("BBB"), "directory docText carries path headers");
+  ok(K.docSize(dir) === t.length, "docSize = docText length");
+  ok(K.docText(null) === "" && K.docText({}) === "", "null/empty doc tolerated");
+}
+
+// ---------------------------------------------------------------- full-context system block
+
+{
+  const full = { name: "Bible", kind: "file", fullContext: true, text: "The world is round." };
+  const sem = { name: "Notes", kind: "file", fullContext: false, text: "secret" };
+  const block = K.buildKBSystemBlock([full, sem]);
+  ok(block.includes("## Knowledge base") && block.includes("The world is round."), "full-context doc in system block");
+  ok(!block.includes("secret"), "semantic doc NOT in system block");
+  ok(K.buildKBSystemBlock([sem]) === "", "no full-context docs → empty block");
+  ok(K.buildKBSystemBlock([]) === "" && K.buildKBSystemBlock(null) === "", "empty/null → empty block");
+  const dirBlock = K.buildKBSystemBlock([{ name: "Src", kind: "directory", fullContext: true, files: [{ path: "m.py", text: "code" }] }]);
+  ok(dirBlock.includes("(directory)") && dirBlock.includes("### m.py"), "directory full-context block");
+}
+
+// ---------------------------------------------------------------- chunking
+
+{
+  const long = "Sentence one. Sentence two. " .repeat(60);
+  const chunks = K.chunkDoc({ kind: "file", name: "doc", text: long }, 200);
+  ok(chunks.length > 1, "long file splits into multiple chunks");
+  ok(chunks.every((c) => c.path === "doc"), "file chunks carry the doc name as path");
+  ok(chunks.every((c) => c.text.length <= 220), "chunks respect the size target");
+  const dirChunks = K.chunkDoc({ kind: "directory", files: [{ path: "a.py", text: "alpha" }, { path: "b.py", text: "beta" }] });
+  ok(dirChunks.some((c) => c.path === "a.py") && dirChunks.some((c) => c.path === "b.py"), "directory chunks keep per-file provenance");
+  ok(K.chunkDoc({ kind: "file", text: "   " }).length === 0, "blank text → no chunks");
+}
+
+// ---------------------------------------------------------------- context block + query
+
+{
+  ok(K.buildKBContextBlock([]) === "" && K.buildKBContextBlock(null) === "", "no hits → empty context block");
+  const blk = K.buildKBContextBlock([{ name: "Doc", path: "Doc", text: "excerpt" }]);
+  ok(blk.includes("[Knowledge base") && blk.includes("[Doc]") && blk.includes("excerpt"), "context block formats hits");
+  const blk2 = K.buildKBContextBlock([{ name: "Src", path: "a.py", text: "code" }]);
+  ok(blk2.includes("Src · a.py"), "directory hit shows file path");
+}
+
+{
+  const chat = { messages: [
+    { role: "user", kind: "normal", content: "first" },
+    { role: "assistant", kind: "normal", content: "reply" },
+    { role: "user", kind: "lore", content: "[Lore: x]" },
+    { role: "user", kind: "summary", content: "summary" },
+    { role: "user", kind: "normal", content: "latest question" },
+  ] };
+  ok(K.latestUserText(chat) === "latest question", "latest real user message is the query");
+  ok(K.latestUserText({ messages: [{ role: "user", kind: "normal", content: [{ type: "text", text: "part" }, { type: "image_url" }] }] }) === "part", "array content → text parts");
+  ok(K.latestUserText({ messages: [] }) === "" && K.latestUserText({}) === "", "no user message → empty query");
+}
+
+// ---------------------------------------------------------------- retrieval (fake embeddings)
+
+// Fake embedder: presence vector over three keywords. cosine(query, chunk) is 1
+// when they share a keyword, 0 otherwise — predictable scoring.
+function makeEmbedder() {
+  const calls = { texts: [] };
+  const vec = (t) => {
+    const s = String(t).toLowerCase();
+    return [s.includes("alpha") ? 1 : 0, s.includes("beta") ? 1 : 0, s.includes("gamma") ? 1 : 0];
+  };
+  const embeddings = async (texts) => { calls.texts.push(...texts); return texts.map(vec); };
+  return { embeddings, calls };
+}
+const noopPut = async () => {};
+const semDoc = (name, text) => ({ id: name, name, kind: "file", fullContext: false, text, chunks: [], embedModel: "" });
+
+{
+  const { embeddings, calls } = makeEmbedder();
+  const deps = { embeddings, put: noopPut };
+  const chat = { settings: { ...store.defaultChatSettings() } };
+  const docs = [semDoc("A", "alpha facts here"), semDoc("B", "beta facts here")];
+  const hits = await K.retrieveKB(chat, docs, "tell me about alpha", "m1", deps);
+  ok(hits.length === 1 && hits[0].name === "A", "retrieves the matching doc, not the other");
+  ok(hits[0].text.includes("alpha"), "hit carries the chunk text");
+  ok(docs[0].chunks.length >= 1 && Array.isArray(docs[0].chunks[0].vector), "vectors cached on the record");
+  ok(docs[0].embedModel === "m1", "embed model recorded");
+  const before = calls.texts.length;
+  await K.retrieveKB(chat, docs, "alpha again", "m1", deps);
+  ok(calls.texts.length === before + 1, "second call re-embeds only the query (chunks cached)");
+  await K.retrieveKB(chat, docs, "alpha again", "m2", deps);
+  ok(calls.texts.length > before + 1, "embedding-model change re-embeds chunks");
+}
+
+{
+  const { embeddings } = makeEmbedder();
+  const deps = { embeddings, put: noopPut };
+  const chat = { settings: { ...store.defaultChatSettings(), kbSemantic: false } };
+  ok((await K.retrieveKB(chat, [semDoc("A", "alpha")], "alpha", "m", deps)).length === 0, "kbSemantic off → no retrieval");
+  const chat2 = { settings: { ...store.defaultChatSettings() } };
+  ok((await K.retrieveKB(chat2, [{ ...semDoc("F", "alpha"), fullContext: true }], "alpha", "m", deps)).length === 0, "full-context docs excluded from semantic retrieval");
+  ok((await K.retrieveKB(chat2, [semDoc("A", "alpha")], "  ", "m", deps)).length === 0, "blank query → no retrieval");
+  ok((await K.retrieveKB(chat2, [], "alpha", "m", deps)).length === 0, "no docs → no retrieval");
+}
+
+{
+  const { embeddings } = makeEmbedder();
+  const deps = { embeddings, put: noopPut };
+  // threshold filters non-matching; topK caps; budget caps.
+  const docs = [semDoc("A", "alpha sentence. ".repeat(120))]; // >900 chars → several chunks
+  const chat = { settings: { ...store.defaultChatSettings(), kbThreshold: 0.5, kbTopK: 2, kbBudget: 100000 } };
+  const hits = await K.retrieveKB(chat, docs, "alpha", "m", deps);
+  ok(hits.length === 2, "topK caps the number of excerpts (multi-chunk doc)");
+  const chatLow = { settings: { ...store.defaultChatSettings(), kbThreshold: 1.1 } };
+  ok((await K.retrieveKB(chatLow, [semDoc("A", "alpha")], "alpha", "m", deps)).length === 0, "threshold above max cosine → nothing");
+  const chatBudget = { settings: { ...store.defaultChatSettings(), kbBudget: 1 } };
+  ok((await K.retrieveKB(chatBudget, [semDoc("A", "alpha content that is long enough to cost tokens")], "alpha", "m", deps)).length === 0, "tiny token budget → nothing fits");
+}
+
+{
+  const { embeddings } = makeEmbedder();
+  // rerank reverses the cosine order.
+  const rerank = async (q, texts, n) => texts.map((_, i) => ({ index: n - 1 - i, relevance_score: 1 }));
+  const deps = { embeddings, rerank, put: noopPut };
+  const docs = [semDoc("A", "alpha aaa"), semDoc("B", "alpha bbb")];
+  const chat = { settings: { ...store.defaultChatSettings(), kbRerank: true, kbTopK: 2 } };
+  const hits = await K.retrieveKB(chat, docs, "alpha", "m", deps);
+  ok(hits.length === 2, "rerank path returns both");
+  const noRerank = await K.retrieveKB({ settings: { ...store.defaultChatSettings(), kbRerank: false, kbTopK: 2 } }, docs, "alpha", "m", deps);
+  ok(noRerank[0].name === "A" && hits[0].name === "B", "rerank reverses the cosine-tie ordering");
+}
+
+{
+  // degradation: embeddings unavailable → [] (full-context still works elsewhere).
+  const deps = { embeddings: async () => { throw new Error("403"); }, put: noopPut };
+  const chat = { settings: { ...store.defaultChatSettings() } };
+  ok((await K.retrieveKB(chat, [semDoc("A", "alpha")], "alpha", "m", deps)).length === 0, "embeddings failure degrades to no semantic block");
+}
+
+{
+  // directory retrieval keeps per-file provenance in hits.
+  const { embeddings } = makeEmbedder();
+  const deps = { embeddings, put: noopPut };
+  const dir = { id: "D", name: "Src", kind: "directory", fullContext: false, files: [{ path: "a.py", text: "alpha code" }, { path: "b.py", text: "beta code" }], chunks: [], embedModel: "" };
+  const hits = await K.retrieveKB({ settings: { ...store.defaultChatSettings() } }, [dir], "alpha", "m", deps);
+  ok(hits.length === 1 && hits[0].path === "a.py" && hits[0].name === "Src", "directory hit carries the source file path");
+}
+
+console.log(`test_knowledge: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

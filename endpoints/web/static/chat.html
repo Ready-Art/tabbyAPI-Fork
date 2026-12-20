@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/web/static/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/web/static/icons/icon-180.png">
 <script src="/web/static/theme.js?v=20261219d"></script>
-<link rel="stylesheet" href="/web/static/chat.css?v=20261219g">
+<link rel="stylesheet" href="/web/static/chat.css?v=20261220a">
 </head>
 <body class="chat-body">
 
@@ -44,6 +44,7 @@
         <button data-tab="characters">Characters</button>
         <button data-tab="books">Books</button>
         <button data-tab="personas">Personas</button>
+        <button data-tab="knowledge">Knowledge</button>
       </nav>
       <div id="side-list"></div>
       <div class="side-foot">
@@ -52,6 +53,8 @@
         <button id="side-gen" class="secondary" hidden>✨ Generate character</button>
         <button id="btn-import-card" class="secondary small">Import character card (JSON/PNG)</button>
         <button id="btn-import-book" class="secondary small">Import lorebook (JSON)</button>
+        <button id="kb-export" class="secondary small" hidden>⬇ Export library (content + embeddings)</button>
+        <button id="kb-import" class="secondary small" hidden>⬆ Import library</button>
       </div>
     </aside>
 
@@ -88,7 +91,7 @@
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261219n"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261220b"></script>
 <script src="/web/static/register-sw.js?v=20261219d" defer></script>
 </body>
 </html>

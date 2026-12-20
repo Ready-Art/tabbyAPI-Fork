@@ -11,6 +11,7 @@ import * as CG from "./chargen.js";
 import * as PR from "./presets.js";
 import * as D from "./dice.js";
 import * as A from "./assistant.js";
+import * as K from "./knowledge.js";
 import * as T from "./transcript.js";
 import { mdAssistant } from "./markdown.js";
 import { highlight } from "./highlight.js";
@@ -24,7 +25,7 @@ const S = {
   limits: null,
   ns: null, key: null, keyLabel: "",
   bnetOnly: false, // public BeaverNet-only mode: LLM chat only, no TabbyAPI login
-  chats: [], characters: [], books: [], personas: [],
+  chats: [], characters: [], books: [], personas: [], knowledge: [],
   chat: null,
   mode: "roleplay", // "roleplay" | "assistant" (topbar switch; per-user pref)
   mcpServers: [], // user-provided MCP servers (browser-only kv pref)
@@ -62,7 +63,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261219p");
+console.info("[chat] build v=20261220b");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -327,6 +328,28 @@ function persona() {
 function chatBooks() {
   return S.chat ? P.collectBooks(S.chat, S.books, cast()) : [];
 }
+// Knowledge base: the current mode's library (roleplay and coding are separate
+// record.mode populations) and the documents attached to a chat.
+function knowledgeLibrary() {
+  return S.knowledge.filter((d) => (d.mode || "roleplay") === S.mode);
+}
+function chatKnowledge(chat) {
+  if (!chat) return [];
+  const ids = new Set(chat.knowledgeIds || []);
+  return S.knowledge.filter((d) => ids.has(d.id) && (d.mode || "roleplay") === (chat.mode || "roleplay"));
+}
+function kbSystemFor(chat) {
+  return K.buildKBSystemBlock(chatKnowledge(chat));
+}
+function embedModelId() {
+  const e = S.info && S.info.aux_models && S.info.aux_models.embeddings;
+  return (e && (e.model || e.id)) || "";
+}
+// Ephemeral semantic KB block for this turn (empty when nothing retrieved).
+async function kbContextFor(chat) {
+  const hits = await K.retrieveKB(chat, chatKnowledge(chat), K.latestUserText(chat), embedModelId());
+  return K.buildKBContextBlock(hits);
+}
 function castByName(name) {
   const n = (name || "").toLowerCase();
   return cast().find((c) => c.name.toLowerCase() === n) || null;
@@ -494,11 +517,12 @@ async function enter(key, label, remember) {
 }
 
 async function loadData() {
-  [S.chats, S.characters, S.books, S.personas] = await Promise.all([
+  [S.chats, S.characters, S.books, S.personas, S.knowledge] = await Promise.all([
     store.allByNs("chats", S.ns),
     store.allByNs("characters", S.ns),
     store.allByNs("books", S.ns),
     store.allByNs("personas", S.ns),
+    store.allByNs("knowledge", S.ns),
   ]);
   S.chats.sort((a, b) => b.updatedAt - a.updatedAt);
   S.samplerPresets = (await store.getPref(S.ns, "samplerPresets", {})) || {};
@@ -573,7 +597,7 @@ function logout() {
 function renderSidebar() {
   const asst = isAssistant();
   document.querySelectorAll("#side-tabs button").forEach((b) => {
-    b.hidden = asst && b.dataset.tab !== "chats";
+    b.hidden = asst && !["chats", "knowledge"].includes(b.dataset.tab);
     b.classList.toggle("active", b.dataset.tab === S.sideTab);
   });
   const list = $("side-list");
@@ -584,6 +608,8 @@ function renderSidebar() {
   $("side-scenario").hidden = asst || S.sideTab !== "chats";
   $("btn-import-card").hidden = asst;
   $("btn-import-book").hidden = asst;
+  $("kb-export").hidden = S.sideTab !== "knowledge";
+  $("kb-import").hidden = S.sideTab !== "knowledge";
   if (S.sideTab === "chats") {
     const chats = modeChats();
     newBtn.textContent = asst ? "+ New assistant chat" : "+ New chat";
@@ -705,7 +731,7 @@ function renderSidebar() {
         renderAll();
       })
     );
-  } else {
+  } else if (S.sideTab === "personas") {
     newBtn.textContent = "+ New persona";
     list.innerHTML = S.personas.length
       ? S.personas
@@ -733,6 +759,44 @@ function renderSidebar() {
         if (!(await confirmDlg("Delete persona", `<p>Delete <strong>${h(p.name)}</strong>?</p>`, "Delete"))) return;
         await store.del("personas", p.id);
         S.personas = S.personas.filter((x) => x.id !== p.id);
+        renderAll();
+      })
+    );
+  } else if (S.sideTab === "knowledge") {
+    newBtn.textContent = "+ Add knowledge";
+    const docs = knowledgeLibrary();
+    list.innerHTML = docs.length
+      ? docs
+          .map((d) => {
+            const icon = d.kind === "directory" ? "📁" : "📄";
+            const sub = `${d.kind === "directory" ? (d.files || []).length + " files" : A.fmtSize(K.docSize(d))} · ${d.fullContext ? "full context" : "semantic"}`;
+            return `<div class="side-item" data-id="${d.id}">
+                <div class="si-main"><div class="si-title">${icon} ${h(d.name)}</div>
+                <div class="si-sub">${h(sub)}</div></div>
+                <button class="icon-btn si-del" data-id="${d.id}" title="Delete">🗑</button>
+              </div>`;
+          })
+          .join("")
+      : `<div class="empty">No knowledge documents yet. Add files or a directory (local upload), then attach them to a chat in the Knowledge panel tab. Roleplay and coding libraries are separate.</div>`;
+    list.querySelectorAll(".side-item").forEach((el) =>
+      el.addEventListener("click", (e) => {
+        if (e.target.closest(".si-del")) return;
+        knowledgeEditor(S.knowledge.find((d) => d.id === el.dataset.id));
+      })
+    );
+    list.querySelectorAll(".si-del").forEach((b) =>
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const d = S.knowledge.find((x) => x.id === b.dataset.id);
+        if (!(await confirmDlg("Delete knowledge", `<p>Delete <strong>${h(d.name)}</strong>? Chats keep their history but lose this reference.</p>`, "Delete"))) return;
+        await store.del("knowledge", d.id);
+        S.knowledge = S.knowledge.filter((x) => x.id !== d.id);
+        for (const c of S.chats) {
+          if ((c.knowledgeIds || []).includes(d.id)) {
+            c.knowledgeIds = c.knowledgeIds.filter((id) => id !== d.id);
+            await store.put("chats", c);
+          }
+        }
         renderAll();
       })
     );
@@ -1131,11 +1195,11 @@ function ctxStats() {
   if (!S.chat) return { used: 0, budget: 1 };
   if (isAssistant()) {
     return {
-      used: A.assistantTokenEstimate(S.chat),
+      used: A.assistantTokenEstimate(S.chat, kbSystemFor(S.chat)),
       budget: P.contextBudget(S.info, S.chat, activeContextLen()),
     };
   }
-  let used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks());
+  let used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks(), kbSystemFor(S.chat));
   const slot = C.assistantReplyCount(S.chat) + 1;
   if (castActive(S.chat) && S.chat.cast) {
     // Ephemeral request-time cast note (pure peek — no state mutation).
@@ -1184,15 +1248,15 @@ function updateCtxMeter() {
 // message, never persisted into history and never in the system prompt. The
 // raw history stays a valid cached prefix — only the note's own tail tokens
 // are ever recomputed.
-function buildRequest(chat, chars, pers, books, castNote = "", castFix = "") {
+function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbNote = "", kbSystem = "") {
   const s = chat.settings;
   const body = {
-    messages: P.buildMessages(chat, chars, pers, books),
+    messages: P.buildMessages(chat, chars, pers, books, kbSystem),
   };
   const slot = C.assistantReplyCount(chat) + 1;
   const personaNote = PB.breakthroughBlock(
     chat, chars, slot, (t) => P.macros(t, { persona: pers, characters: chars }));
-  const extra = [personaNote, castNote, castFix].filter(Boolean).join("\n\n");
+  const extra = [personaNote, castNote, castFix, kbNote].filter(Boolean).join("\n\n");
   if (extra) {
     const last = body.messages[body.messages.length - 1];
     if (last && last.role === "user" && typeof last.content === "string") {
@@ -1339,9 +1403,20 @@ async function sendAssistant() {
   await generateAssistant();
 }
 
-function buildAssistantRequest(chat, tools) {
+function buildAssistantRequest(chat, tools, kbNote = "", kbSystem = "") {
   const s = chat.settings;
-  const body = { messages: A.buildAssistantMessages(chat) };
+  const body = { messages: A.buildAssistantMessages(chat, kbSystem) };
+  // Ephemeral semantic KB excerpts ride the last user message (depth0), never
+  // persisted — keeps the tool sequence and the append-only prefix intact.
+  if (kbNote) {
+    for (let i = body.messages.length - 1; i >= 0; i--) {
+      const m = body.messages[i];
+      if (m.role !== "user") continue;
+      if (typeof m.content === "string") m.content += (m.content ? "\n\n" : "") + kbNote;
+      else if (Array.isArray(m.content)) m.content.push({ type: "text", text: kbNote });
+      break;
+    }
+  }
   if (s.maxTokens > 0) body.max_tokens = s.maxTokens;
   for (const [k, v] of Object.entries(s.samplers || {})) {
     if (v !== null && v !== undefined && v !== "") body[k] = v;
@@ -1382,13 +1457,17 @@ async function generateAssistant() {
   S.abort = new AbortController();
   updateSendButton();
   const maxRounds = Math.min(A.MAX_TOOL_ROUNDS, Math.max(0, Math.round(chat.settings.toolRounds ?? A.DEFAULT_TOOL_ROUNDS)));
+  // Knowledge base (coding library): full-context system block + one semantic
+  // retrieval for the turn, reused across the agent loop's rounds.
+  const kbSystem = kbSystemFor(chat);
+  const kbNote = await kbContextFor(chat);
   let errored = false;
   let asst = null;
 
   try {
     for (let round = 0; ; round++) {
       const { tools, map } = await assistantToolDefs(chat);
-      const body = buildAssistantRequest(chat, tools);
+      const body = buildAssistantRequest(chat, tools, kbNote, kbSystem);
       // Build the request BEFORE pushing the streaming placeholder (the
       // empty assistant turn must not appear in its own prompt).
       asst = {
@@ -1644,6 +1723,10 @@ async function generate() {
     await applyDirectorDecision(chat, pd.decision, sc);
   }
   const chars = cast(), pers = persona(), books = chatBooks();
+  // Knowledge base: full-context docs ride the system block; semantic excerpts
+  // are retrieved once for this turn and appended at depth0 (cache-safe).
+  const kbSystem = kbSystemFor(chat);
+  const kbNote = await kbContextFor(chat);
   const names = chars.map((c) => c.name);
   const castOn = sc.enabled && names.length >= 2;
   if (castOn) C.syncCast(chat, names, sc);
@@ -1660,7 +1743,7 @@ async function generate() {
     // (the next request would carry its filled content at the same index).
     const note = castOn ? C.castNote(chat, names, slot) : "";
     if (castOn) C.transitionsForSlot(chat, slot); // issue directives (badge state)
-    const body = buildRequest(chat, chars, pers, books, note, fixNote);
+    const body = buildRequest(chat, chars, pers, books, note, fixNote, kbNote, kbSystem);
     asst = {
       id: store.uid(), role: "assistant", kind: "normal",
       content: "", reasoning: "", logprobs: [], ts: Date.now(),
@@ -2559,11 +2642,11 @@ function logprobInspector(m) {
 
 const PANEL_TABS = [
   ["scene", "Scene"], ["cast", "Cast"], ["samplers", "Samplers"], ["rules", "Rules"],
-  ["lore", "Lore"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
+  ["lore", "Lore"], ["knowledge", "Knowledge"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
 const ASSISTANT_PANEL_TABS = [
-  ["system", "System"], ["tools", "Tools"], ["files", "Files"], ["samplers", "Samplers"],
+  ["system", "System"], ["knowledge", "Knowledge"], ["tools", "Tools"], ["files", "Files"], ["samplers", "Samplers"],
   ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
@@ -2584,7 +2667,7 @@ function renderPanel() {
   }
   const renderers = {
     scene: panelScene, cast: panelCast, samplers: panelSamplers, rules: panelRules,
-    lore: panelLore, images: panelImages, voice: panelVoice, provider: panelProvider,
+    lore: panelLore, knowledge: panelKnowledge, images: panelImages, voice: panelVoice, provider: panelProvider,
     advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
   };
   body.innerHTML = renderers[S.panelTab]();
@@ -3173,6 +3256,31 @@ function panelLore() {
     <div class="lore-journal">${journal.map((m) => `<div class="lore-chip" title="${h(m.content)}">📖 ${h(m.title || m.name)}</div>`).join("") || '<span class="dim small">none yet</span>'}</div>`;
 }
 
+function panelKnowledge() {
+  const s = S.chat.settings;
+  const attached = new Set(S.chat.knowledgeIds || []);
+  const docs = knowledgeLibrary();
+  const rows = docs.map((d) => {
+    const icon = d.kind === "directory" ? "📁" : "📄";
+    const meta = d.kind === "directory" ? (d.files || []).length + " files" : A.fmtSize(K.docSize(d));
+    return `<label class="check"><input type="checkbox" data-kb="${d.id}" ${attached.has(d.id) ? "checked" : ""}>
+      ${icon} ${h(d.name)} <span class="dim small">(${meta}, ${d.fullContext ? "full context" : "semantic"})</span></label>`;
+  }).join("");
+  return `
+    <h4>Attached knowledge</h4>
+    ${rows || `<div class="empty">No documents in the ${isAssistant() ? "coding" : "roleplay"} library. Add some in the sidebar (Knowledge tab).</div>`}
+    <p class="dim small"><strong>Full context</strong> documents are included whole in every prompt. <strong>Semantic</strong> documents are searched by meaning — only relevant excerpts are added to your message${S.feat.embeddings ? "" : " (embeddings unavailable on this server)"}. Toggle per document in the sidebar Knowledge tab.</p>
+    <h4>Retrieval</h4>
+    <label class="check"><input type="checkbox" data-set="kbSemantic" ${s.kbSemantic !== false ? "checked" : ""} ${S.feat.embeddings ? "" : "disabled"}> Semantic retrieval (embeddings)${S.feat.embeddings ? "" : " — unavailable"}</label>
+    <label class="check"><input type="checkbox" data-set="kbRerank" ${s.kbRerank ? "checked" : ""} ${S.feat.rerank ? "" : "disabled"}> Refine with reranker${S.feat.rerank ? "" : " — unavailable"}</label>
+    <div class="grid2">
+      <div><label>Cosine threshold</label><input type="number" step="0.05" min="0" max="1" data-set="kbThreshold" data-num="1" value="${s.kbThreshold ?? 0.5}"></div>
+      <div><label>Max excerpts (top-k)</label><input type="number" data-set="kbTopK" data-num="1" min="1" max="20" value="${s.kbTopK ?? 4}"></div>
+    </div>
+    <div class="grid2"><div><label>Knowledge token budget</label><input type="number" data-set="kbBudget" data-num="1" min="100" max="20000" value="${s.kbBudget ?? 2000}"></div></div>
+    <p class="dim small">Retrieved excerpts are added to your message at request time only — never stored in history, so the prompt cache stays intact. The roleplay and coding libraries are separate; documents never cross modes. Use the sidebar Knowledge tab's <strong>Export / Import library</strong> to move a library (content + embeddings) to another browser without re-processing.</p>`;
+}
+
 function panelImages() {
   const s = S.chat.settings;
   const chars = cast();
@@ -3518,6 +3626,17 @@ function bindPanel(body) {
       const set = new Set(S.chat.bookIds || []);
       if (inp.checked) set.add(id); else set.delete(id);
       S.chat.bookIds = [...set];
+      await saveChat();
+      updateCtxMeter();
+    })
+  );
+  // Knowledge attach
+  body.querySelectorAll("[data-kb]").forEach((inp) =>
+    inp.addEventListener("change", async () => {
+      const id = inp.dataset.kb;
+      const set = new Set(S.chat.knowledgeIds || []);
+      if (inp.checked) set.add(id); else set.delete(id);
+      S.chat.knowledgeIds = [...set];
       await saveChat();
       updateCtxMeter();
     })
@@ -4757,6 +4876,247 @@ function generateTitleDialog() {
   run();
 }
 
+// ---------------------------------------------------------------- knowledge base
+
+const KB_TEXT_CAP = 1000000; // per-file char cap on upload (keeps IndexedDB sane)
+
+// Local upload only — read text files (images are skipped; knowledge is text).
+async function readUploadFiles(fileList, { directory = false } = {}) {
+  const out = [];
+  for (const f of fileList) {
+    if (A.isImagePath(f.name)) { toast(`Skipped image "${f.name}" — knowledge is text only.`, "warn"); continue; }
+    let text = await f.text();
+    if (text.length > KB_TEXT_CAP) { text = text.slice(0, KB_TEXT_CAP); toast(`"${f.name}" truncated to ${KB_TEXT_CAP.toLocaleString()} chars.`, "warn"); }
+    out.push({ path: directory ? (f.webkitRelativePath || f.name) : f.name, text });
+  }
+  return out;
+}
+
+function pickDirectory() {
+  return new Promise((resolve) => {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.webkitdirectory = true;
+    inp.multiple = true;
+    inp.addEventListener("change", () => resolve([...inp.files]));
+    inp.click();
+  });
+}
+
+function knowledgeEditor(doc) {
+  const isNew = !doc;
+  const d = doc || store.newKnowledgeRecord(S.ns, { mode: S.mode, name: "", kind: "file" });
+  let kind = d.kind;
+  let files = (d.files || []).map((f) => ({ ...f }));
+  const { root, close } = modal(
+    `<h3>${isNew ? "Add knowledge" : "Edit knowledge"} <span class="dim small">(${S.mode === "assistant" ? "coding" : "roleplay"} library)</span></h3>
+     <div class="modal-body">
+      <label>Name</label><input id="kb-name" maxlength="120" value="${h(d.name)}" placeholder="e.g. World bible / API reference">
+      <label>Type</label>
+      <select id="kb-kind" ${isNew ? "" : "disabled"}>
+        <option value="file" ${kind === "file" ? "selected" : ""}>Single file / text</option>
+        <option value="directory" ${kind === "directory" ? "selected" : ""}>Directory (multiple files)</option>
+      </select>
+      <label class="check"><input type="checkbox" id="kb-full" ${d.fullContext ? "checked" : ""}> Full context — include the whole document in every prompt (otherwise semantic retrieval)</label>
+      <div id="kb-file-area">
+        <label>Content</label>
+        <textarea id="kb-text" rows="10" placeholder="Paste text, or upload a file…">${h(d.text || "")}</textarea>
+        <button class="secondary small" id="kb-upload">⬆ Upload file</button>
+      </div>
+      <div id="kb-dir-area" hidden>
+        <label>Files</label>
+        <div id="kb-files" class="kb-files"></div>
+        <button class="secondary small" id="kb-upload-dir">⬆ Upload directory</button>
+      </div>
+      <p class="dim small">Local upload only. Full-context documents sit in the system prompt (editing re-prefills once); semantic documents are embedded and searched by meaning, adding only relevant excerpts to your message. Roleplay and coding libraries are separate.</p>
+     </div>
+     <div class="modal-actions">
+       <button class="secondary" id="kb-view">👁 View</button>
+       <span class="spacer"></span>
+       <button class="secondary" data-close>Cancel</button>
+       <button class="primary" id="kb-save">Save</button>
+     </div>`,
+    { wide: true }
+  );
+  const nameInp = root.querySelector("#kb-name");
+  const kindSel = root.querySelector("#kb-kind");
+  const fullCb = root.querySelector("#kb-full");
+  const fileArea = root.querySelector("#kb-file-area");
+  const dirArea = root.querySelector("#kb-dir-area");
+  const textTa = root.querySelector("#kb-text");
+  const filesDiv = root.querySelector("#kb-files");
+  function renderFiles() {
+    filesDiv.innerHTML = files.length
+      ? files.map((f, i) => `<div class="kb-file-row"><span class="mono small">${h(f.path)}</span><span class="dim small">${A.fmtSize(f.text.length)}</span><button class="icon-btn kb-file-del" data-i="${i}" title="Remove">✕</button></div>`).join("")
+      : '<div class="dim small">No files yet.</div>';
+    filesDiv.querySelectorAll(".kb-file-del").forEach((b) =>
+      b.addEventListener("click", () => { files.splice(parseInt(b.dataset.i, 10), 1); renderFiles(); }));
+  }
+  function syncKind() {
+    kind = kindSel.value;
+    fileArea.hidden = kind !== "file";
+    dirArea.hidden = kind !== "directory";
+    if (kind === "directory") renderFiles();
+  }
+  kindSel.addEventListener("change", syncKind);
+  syncKind();
+  root.querySelector("#kb-upload").addEventListener("click", async () => {
+    const f = await pickFile("text/*,.md,.markdown,.json,.js,.mjs,.ts,.py,.c,.cpp,.h,.cs,.rs,.go,.java,.rb,.php,.sql,.sh,.yml,.yaml,.html,.css,.xml,.toml,.ini,.log,.csv");
+    if (!f) return;
+    const [r] = await readUploadFiles([f]);
+    if (!r) return;
+    textTa.value = r.text;
+    if (!nameInp.value.trim()) nameInp.value = f.name;
+  });
+  root.querySelector("#kb-upload-dir").addEventListener("click", async () => {
+    const fs = await pickDirectory();
+    if (!fs.length) return;
+    const rs = await readUploadFiles(fs, { directory: true });
+    files.push(...rs);
+    if (!nameInp.value.trim() && rs.length) nameInp.value = rs[0].path.split("/")[0] || "Directory";
+    renderFiles();
+  });
+  function collect() {
+    const name = nameInp.value.trim();
+    if (!name) { toast("Name is required.", "warn"); return null; }
+    if (kind === "file") {
+      return { ...d, name, kind, fullContext: fullCb.checked, text: textTa.value, files: [], chunks: [], embedModel: "", updatedAt: Date.now() };
+    }
+    if (!files.length) { toast("Add at least one file.", "warn"); return null; }
+    return { ...d, name, kind, fullContext: fullCb.checked, text: "", files: files.map((f) => ({ ...f })), chunks: [], embedModel: "", updatedAt: Date.now() };
+  }
+  root.querySelector("#kb-view").addEventListener("click", () => {
+    const cur = collect();
+    if (cur) knowledgeViewer(cur);
+  });
+  root.querySelector("#kb-save").addEventListener("click", async () => {
+    const rec = collect();
+    if (!rec) return;
+    await store.put("knowledge", rec);
+    const i = S.knowledge.findIndex((x) => x.id === rec.id);
+    if (i >= 0) S.knowledge[i] = rec; else S.knowledge.push(rec);
+    close();
+    renderAll();
+    toast(`Saved "${rec.name}".`, "ok");
+  });
+}
+
+// Read-only document viewer — reuses the Files viewer's syntax highlighting /
+// markdown preview so knowledge docs render like any code file.
+function knowledgeViewer(doc) {
+  const isDir = doc.kind === "directory";
+  const files = isDir ? (doc.files || []) : [{ path: doc.name, text: doc.text || "" }];
+  let sel = 0;
+  let mdPreview = false;
+  const { root } = modal(
+    `<h3>${isDir ? "📁" : "📄"} ${h(doc.name)}</h3>
+     <div class="modal-body">
+      ${isDir ? `<label>File</label><select id="kbv-file">${files.map((f, i) => `<option value="${i}">${h(f.path)}</option>`).join("")}</select>` : ""}
+      <div class="row wrap">
+        <button class="secondary small" id="kbv-md" hidden>Preview</button>
+        <button class="secondary small" id="kbv-copy">⧉ Copy</button>
+        <button class="secondary small" id="kbv-dl">⬇ Download</button>
+        <span class="dim small" id="kbv-meta"></span>
+      </div>
+      <div id="kbv-body" class="kbv-body"></div>
+     </div>
+     <div class="modal-actions"><span class="spacer"></span><button class="primary" data-close>Close</button></div>`,
+    { wide: true }
+  );
+  const body = root.querySelector("#kbv-body");
+  const meta = root.querySelector("#kbv-meta");
+  const mdBtn = root.querySelector("#kbv-md");
+  function render() {
+    const f = files[sel] || { path: "", text: "" };
+    const text = f.text || "";
+    const lang = A.langForPath(f.path);
+    const isMd = lang === "markdown";
+    mdBtn.hidden = !isMd;
+    mdBtn.textContent = mdPreview ? "Source" : "Preview";
+    const lines = text.split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    meta.textContent = `${lines.length.toLocaleString()} lines · ${A.fmtSize(text.length)}`;
+    if (isMd && mdPreview) {
+      body.innerHTML = `<div class="md md-assistant">${mdAssistant(text)}</div>`;
+    } else {
+      const gutter = Array.from({ length: Math.max(1, lines.length) }, (_, i) => i + 1).join("\n");
+      body.innerHTML = `<div class="file-code-wrap"><pre class="file-gutter">${gutter}</pre><pre class="file-code"><code>${highlight(text, lang)}</code></pre></div>`;
+    }
+  }
+  if (isDir) root.querySelector("#kbv-file").addEventListener("change", (e) => { sel = parseInt(e.target.value, 10) || 0; mdPreview = false; render(); });
+  mdBtn.addEventListener("click", () => { mdPreview = !mdPreview; render(); });
+  root.querySelector("#kbv-copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText((files[sel] || {}).text || ""); toast("Copied.", "ok"); }
+    catch { toast("Copy failed.", "warn"); }
+  });
+  root.querySelector("#kbv-dl").addEventListener("click", () => {
+    const f = files[sel] || { path: doc.name, text: "" };
+    download((f.path || doc.name).split("/").pop() || doc.name, new Blob([f.text || ""], { type: "text/plain" }));
+  });
+  render();
+}
+
+// Export the active library to a file the user saves in any folder they choose
+// (File System Access API picker where available, else a normal download). The
+// bundle carries original content AND cached embeddings.
+async function exportKnowledgeLib() {
+  const docs = knowledgeLibrary();
+  if (!docs.length) { toast("Nothing to export — this library is empty.", "warn"); return; }
+  const bundle = await store.exportKnowledge(S.ns, S.mode);
+  const json = JSON.stringify(bundle);
+  const fname = `rpchat-knowledge-${S.mode}-${new Date().toISOString().slice(0, 10)}.json`;
+  const note = `Exported ${docs.length} document${docs.length === 1 ? "" : "s"} (content + embeddings).`;
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: fname,
+        types: [{ description: "Knowledge bundle", accept: { "application/json": [".json"] } }],
+      });
+      const w = await handle.createWritable();
+      await w.write(json);
+      await w.close();
+      toast(note, "ok", 6000);
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return; // user cancelled the picker
+      // any other failure → fall back to a download
+    }
+  }
+  download(fname, new Blob([json], { type: "application/json" }));
+  toast(note, "ok", 6000);
+}
+
+// Import a knowledge bundle into the ACTIVE library (roleplay or coding).
+// Vectors ride along, so a new browser on the same embedding model never
+// re-processes the documents.
+async function importKnowledgeLib() {
+  let text = null;
+  if (window.showOpenFilePicker) {
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        types: [{ description: "Knowledge bundle", accept: { "application/json": [".json"] } }],
+        multiple: false,
+      });
+      text = await (await handle.getFile()).text();
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+  }
+  if (text === null) {
+    const f = await pickFile(".json,application/json");
+    if (!f) return;
+    text = await f.text();
+  }
+  try {
+    const n = await store.importKnowledge(S.ns, text, S.mode);
+    S.knowledge = await store.allByNs("knowledge", S.ns);
+    renderAll();
+    toast(`Imported ${n} document${n === 1 ? "" : "s"} into the ${S.mode === "assistant" ? "coding" : "roleplay"} library (embeddings preserved).`, "ok", 7000);
+  } catch (e) {
+    toast("Knowledge import failed: " + e.message, "bad", 7000);
+  }
+}
+
 // ---------------------------------------------------------------- composer
 
 function autoGrow() {
@@ -4998,12 +5358,15 @@ function wire() {
     if (S.sideTab === "chats") newChatDialog();
     else if (S.sideTab === "characters") characterEditor(null);
     else if (S.sideTab === "books") bookEditor(null);
+    else if (S.sideTab === "knowledge") knowledgeEditor(null);
     else personaEditor(null);
   });
   $("side-gen").addEventListener("click", () =>
     S.sideTab === "books" ? generateBookDialog()
       : S.sideTab === "personas" ? generatePersonaDialog() : generateCharacterDialog());
   $("side-scenario").addEventListener("click", scenarioDialog);
+  $("kb-export").addEventListener("click", exportKnowledgeLib);
+  $("kb-import").addEventListener("click", importKnowledgeLib);
   $("btn-send").addEventListener("click", () => {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();

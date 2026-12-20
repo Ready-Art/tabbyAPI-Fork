@@ -68,7 +68,7 @@ function characterBlock(c, persona, chars) {
   return parts.join("\n");
 }
 
-export function buildSystem(chat, characters, persona, books) {
+export function buildSystem(chat, characters, persona, books, kbSystem = "") {
   if (chat.systemOverride && chat.systemOverride.trim()) {
     return macros(chat.systemOverride, { persona, characters });
   }
@@ -102,6 +102,9 @@ export function buildSystem(chat, characters, persona, books) {
     }
   }
   if (constant.length) blocks.push(`## World facts\n${constant.join("\n\n")}`);
+  // Full-context knowledge-base documents live in the stable block (like
+  // constant lore). Semantic KB excerpts are ephemeral depth-0, not here.
+  if (kbSystem) blocks.push(kbSystem);
   if (chat.settings.emotions) {
     blocks.push(
       `## Expression format\nWhen a character speaks, write exactly: **Name** [emotion]: "dialogue"\n` +
@@ -122,8 +125,8 @@ export function buildSystem(chat, characters, persona, books) {
 
 // Append-only history → OAI messages. Lore/summary messages are ordinary
 // history items; nothing is ever reordered or removed here.
-export function buildMessages(chat, characters, persona, books) {
-  const msgs = [{ role: "system", content: buildSystem(chat, characters, persona, books) }];
+export function buildMessages(chat, characters, persona, books, kbSystem = "") {
+  const msgs = [{ role: "system", content: buildSystem(chat, characters, persona, books, kbSystem) }];
   for (const msg of chat.messages) {
     if (msg.role === "assistant") {
       const out = { role: "assistant", content: msg.content || "" };
@@ -147,8 +150,8 @@ export function estimateTokens(text, calib) {
   return Math.ceil(chars * (calib > 0 ? calib : 1 / 3.8));
 }
 
-export function chatTokenEstimate(chat, characters, persona, books) {
-  const sys = buildSystem(chat, characters, persona, books);
+export function chatTokenEstimate(chat, characters, persona, books, kbSystem = "") {
+  const sys = buildSystem(chat, characters, persona, books, kbSystem);
   let chars = sys.length;
   for (const m of chat.messages) chars += (m.content || "").length + 24; // role/template overhead
   const tokens = Math.ceil(chars * (chat.calib > 0 ? chat.calib : 1 / 3.8));

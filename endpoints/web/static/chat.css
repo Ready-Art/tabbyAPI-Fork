@@ -502,6 +502,13 @@ ul.plain li { padding: 2px 0; }
 .file-imgs img { max-width: 100%; max-height: 320px; cursor: zoom-in; border: 1px solid var(--border); border-radius: 6px; }
 .file-md { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 10px 12px; margin: 6px 0; max-height: 60vh; overflow-y: auto; }
 
+/* ---------- knowledge base ---------- */
+.kb-files { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; margin: 4px 0; background: var(--bg); }
+.kb-file-row { display: flex; align-items: center; gap: 8px; }
+.kb-file-row .mono { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kbv-body { margin-top: 6px; }
+.kbv-body .file-code-wrap { max-height: 55vh; }
+
 /* ---------- PWA / standalone (iOS notch + home indicator) ---------- */
 #topbar { padding-top: calc(6px + env(safe-area-inset-top)); }
 @media (display-mode: standalone) {

@@ -56,13 +56,15 @@ export const MAX_TOOL_ROUNDS = 24;
 
 // ---------------------------------------------------------------- prompt
 
-export function assistantSystem(chat) {
+export function assistantSystem(chat, kbSystem = "") {
   const s = chat && typeof chat.systemPrompt === "string" ? chat.systemPrompt.trim() : "";
-  return s || DEFAULT_ASSISTANT_SYSTEM;
+  const base = s || DEFAULT_ASSISTANT_SYSTEM;
+  // Full-context knowledge-base documents ride the stable system block.
+  return kbSystem ? base + "\n\n" + kbSystem : base;
 }
 
-export function buildAssistantMessages(chat) {
-  const msgs = [{ role: "system", content: assistantSystem(chat) }];
+export function buildAssistantMessages(chat, kbSystem = "") {
+  const msgs = [{ role: "system", content: assistantSystem(chat, kbSystem) }];
   for (const m of chat.messages || []) {
     if (m.kind === "summary") {
       msgs.push({ role: "user", content: m.content || "" });
@@ -130,8 +132,8 @@ export function repairToolSequence(msgs) {
   return out;
 }
 
-export function assistantTokenEstimate(chat) {
-  let chars = assistantSystem(chat).length;
+export function assistantTokenEstimate(chat, kbSystem = "") {
+  let chars = assistantSystem(chat, kbSystem).length;
   for (const m of chat.messages || []) {
     chars += (m.content || "").length + 24;
     if (m.toolCalls) {

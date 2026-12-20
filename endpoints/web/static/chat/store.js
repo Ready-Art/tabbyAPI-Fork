@@ -5,8 +5,8 @@
 import { randomSeedInt } from "./chargen.js";
 
 const DB_NAME = "rpchat";
-const DB_VERSION = 1;
-const STORES = ["chats", "characters", "books", "personas", "assets", "kv"];
+const DB_VERSION = 2;
+const STORES = ["chats", "characters", "books", "personas", "assets", "kv", "knowledge"];
 
 let dbPromise = null;
 
@@ -233,6 +233,7 @@ export async function exportBundle(ns, { includeAssets = false, chatId = null, i
     characters: await grab("characters"),
     books: await grab("books"),
     personas: await grab("personas"),
+    knowledge: await grab("knowledge"),
   };
   if (includeAssets) {
     const assets = await allByNs("assets", ns);
@@ -311,14 +312,14 @@ export async function importBundle(ns, raw, { replace = false } = {}) {
   // A full-state REPLACE restore erases the current namespace first (the caller
   // confirms this explicitly). Merge (default) adds alongside existing data.
   if (replace) await clearNs(ns);
-  const counts = { chats: 0, characters: 0, books: 0, personas: 0, assets: 0, prefs: 0 };
+  const counts = { chats: 0, characters: 0, books: 0, personas: 0, knowledge: 0, assets: 0, prefs: 0 };
   const idMap = new Map();
   const remap = (id) => {
     if (typeof id !== "string" || !id) return id;
     if (!idMap.has(id)) idMap.set(id, uid());
     return idMap.get(id);
   };
-  for (const store of ["characters", "books", "personas", "chats"]) {
+  for (const store of ["characters", "books", "personas", "knowledge", "chats"]) {
     for (const rec of raw[store] || []) {
       if (!rec || typeof rec !== "object") continue;
       const copy = { ...rec, id: remap(rec.id), ns };
@@ -331,6 +332,7 @@ export async function importBundle(ns, raw, { replace = false } = {}) {
         }
         copy.personaId = copy.personaId ? remap(copy.personaId) : null;
         copy.bookIds = (copy.bookIds || []).map(remap);
+        copy.knowledgeIds = (copy.knowledgeIds || []).map(remap);
         if (copy.parentId) copy.parentId = remap(copy.parentId);
         if (copy.backgroundAsset) copy.backgroundAsset = remap(copy.backgroundAsset);
         // Lore activation uids are "bookId:entryId" — remap the book prefix so
@@ -371,6 +373,49 @@ export async function importBundle(ns, raw, { replace = false } = {}) {
   return counts;
 }
 
+// ---------------------------------------------------------------- knowledge export/import
+
+// Portable knowledge library: ONE self-contained JSON file carrying both the
+// ORIGINAL content (text / files) and the EMBEDDED version (chunks + vectors +
+// embedModel), so importing on another browser never re-embeds when the same
+// embedding model is loaded. Export is per-mode (roleplay and coding libraries
+// stay separate); import targets the active library.
+export async function exportKnowledge(ns, mode) {
+  const docs = (await allByNs("knowledge", ns)).filter((d) => (d.mode || "roleplay") === mode);
+  return { rpchatKnowledge: 1, mode, exportedAt: new Date().toISOString(), docs };
+}
+
+export async function importKnowledge(ns, raw, mode) {
+  if (typeof raw === "string") {
+    if (raw.length > 200 * 1024 * 1024) throw new Error("Knowledge bundle too large (200 MB cap).");
+    raw = JSON.parse(raw);
+  }
+  raw = sanitize(raw);
+  if (!raw || raw.rpchatKnowledge !== 1 || !Array.isArray(raw.docs)) {
+    throw new Error("Not a Roleplay Chat knowledge bundle.");
+  }
+  const targetMode = mode === "assistant" ? "assistant" : "roleplay";
+  let count = 0;
+  for (const rec of raw.docs) {
+    if (!rec || typeof rec !== "object") continue;
+    // Fresh id (merge alongside existing docs); keep original content AND the
+    // cached vectors verbatim so retrieval skips re-embedding.
+    const copy = {
+      ...rec,
+      id: uid(),
+      ns,
+      mode: targetMode,
+      chunks: Array.isArray(rec.chunks) ? rec.chunks : [],
+      embedModel: typeof rec.embedModel === "string" ? rec.embedModel : "",
+      createdAt: rec.createdAt || Date.now(),
+      updatedAt: Date.now(),
+    };
+    await put("knowledge", copy);
+    count++;
+  }
+  return count;
+}
+
 // ---------------------------------------------------------------- defaults
 
 export function defaultSamplers() {
@@ -398,6 +443,11 @@ export function defaultChatSettings() {
     loreRerank: false,
     loreThreshold: 0.6,
     loreBudget: 1500,
+    kbSemantic: true,     // knowledge base: semantic retrieval for non-fullContext docs
+    kbRerank: false,
+    kbThreshold: 0.5,
+    kbTopK: 4,
+    kbBudget: 2000,
     compactEnabled: false, // user-enabled opt-in (roleplay only); OFF = story continuation offered instead
     compactThreshold: 0.85,
     compactKeep: 8,
@@ -432,6 +482,11 @@ export function defaultAssistantSettings() {
     useTools: true,
     toolRounds: 8,
     toolImagesToModel: false, // opt-in: tool-result images enter the prompt (vision)
+    kbSemantic: true,     // knowledge base (coding library): semantic retrieval
+    kbRerank: false,
+    kbThreshold: 0.5,
+    kbTopK: 4,
+    kbBudget: 2000,
     compactThreshold: 0.85,
     compactKeep: 8,
   };
@@ -451,6 +506,7 @@ export function newAssistantChatRecord(ns, fields) {
     updatedAt: now,
     systemPrompt: fields.systemPrompt || "",
     settings: { ...defaultAssistantSettings(), ...(fields.settings || {}) },
+    knowledgeIds: fields.knowledgeIds || [],
     messages: [],
     calib: 0,
     lastCompactTs: 0,
@@ -485,6 +541,7 @@ export function newChatRecord(ns, fields) {
     charJoinReply: Object.fromEntries((fields.characterIds || []).map((id) => [id, 0])),
     personaId: fields.personaId || null,
     bookIds: fields.bookIds || [],
+    knowledgeIds: fields.knowledgeIds || [],
     universe: fields.universe || "",
     narrationMode: fields.narrationMode !== false,
     narrationPrompt: fields.narrationPrompt || "",
@@ -500,5 +557,33 @@ export function newChatRecord(ns, fields) {
     lastCompactTs: 0,
     lastCompactTokens: 0,
     turnsSinceCompact: 0,
+  };
+}
+
+// Knowledge-base document (both modes). mode separates the roleplay and
+// coding/assistant libraries — a document belongs to exactly one. kind "file"
+// carries text; kind "directory" carries files:[{path,text}]. fullContext=true
+// injects the whole document into the system prompt every turn; false uses
+// semantic retrieval (chunks + cached vectors, knowledge.js). Local upload only.
+export function newKnowledgeRecord(ns, fields) {
+  const now = Date.now();
+  const kind = fields.kind === "directory" ? "directory" : "file";
+  const files = kind === "directory"
+    ? (fields.files || []).map((f) => ({ path: String(f.path || ""), text: String(f.text || "") }))
+    : [];
+  const text = kind === "file" ? String(fields.text || "") : "";
+  return {
+    id: uid(),
+    ns,
+    mode: fields.mode === "assistant" ? "assistant" : "roleplay",
+    name: fields.name || (kind === "directory" ? "New directory" : "New document"),
+    kind,
+    fullContext: !!fields.fullContext,
+    text,
+    files,
+    chunks: [],       // [{path, text, vector}] — embedded lazily, cached here
+    embedModel: "",   // embedding model id that produced the vectors
+    createdAt: now,
+    updatedAt: now,
   };
 }
