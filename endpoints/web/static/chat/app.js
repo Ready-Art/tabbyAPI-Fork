@@ -67,7 +67,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261220f");
+console.info("[chat] build v=20261220g");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -848,9 +848,10 @@ function kbBrowserHtml() {
 function kbRootRow(d) {
   const badge = d.fullContext ? "full context" : "semantic";
   if (d.kind !== "directory") {
-    return `<div class="kb-row" data-kb-edit-doc="${d.id}" title="${h(d.name)} — click to edit">
+    return `<div class="kb-row" data-kb-view-doc="${d.id}" title="${h(d.name)} — click to view">
       <span class="kb-ico">📄</span><span class="kb-name">${h(d.name)}</span>
       <span class="kb-meta dim small">${h(A.fmtSize(K.docSize(d)))} · ${badge}</span>
+      <button class="icon-btn" data-kb-edit-doc="${d.id}" title="Edit details / full context / re-upload">⚙</button>
       <button class="icon-btn" data-kb-rename-doc="${d.id}" title="Rename">✎</button>
       <button class="icon-btn" data-kb-del-doc="${d.id}" title="Delete">🗑</button>
     </div>`;
@@ -905,7 +906,8 @@ function bindKnowledgeTree(list) {
   rowClick("[data-kb-enter-doc]", (el) => { S.kbCwd = { docId: el.dataset.kbEnterDoc, dir: "" }; renderSidebar(); });
   rowClick("[data-kb-enter-dir]", (el) => { S.kbCwd.dir = el.dataset.kbEnterDir; renderSidebar(); });
   rowClick("[data-kb-open]", (el) => { const d = S.knowledge.find((x) => x.id === el.dataset.kbOpen); if (d) knowledgeViewer(d, el.dataset.path || null); });
-  rowClick("[data-kb-edit-doc]", (el) => knowledgeEditor(S.knowledge.find((x) => x.id === el.dataset.kbEditDoc)));
+  rowClick("[data-kb-view-doc]", (el) => { const d = S.knowledge.find((x) => x.id === el.dataset.kbViewDoc); if (d) knowledgeViewer(d); });
+  btnClick("[data-kb-edit-doc]", (b) => knowledgeEditor(S.knowledge.find((x) => x.id === b.dataset.kbEditDoc)));
   btnClick("[data-kb-rename-doc]", (b) => renameKnowledgeDoc(S.knowledge.find((x) => x.id === b.dataset.kbRenameDoc)));
   btnClick("[data-kb-del-doc]", (b) => deleteKnowledgeDoc(S.knowledge.find((x) => x.id === b.dataset.kbDelDoc)));
   btnClick("[data-kb-rename-node]", (b) => renameKnowledgeNode(S.knowledge.find((x) => x.id === b.dataset.kbRenameNode), b.dataset.path, b.dataset.dir === "1"));
