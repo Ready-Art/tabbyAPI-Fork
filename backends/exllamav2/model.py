@@ -90,6 +90,11 @@ except ImportError:
     ExLlamaV2Cache_Qwen4Exp = None
 
 try:
+    from exllamav2.cache import ExLlamaV2Cache_Nemo
+except ImportError:
+    ExLlamaV2Cache_Nemo = None
+
+try:
     from exllamav2.mtp_qwen35 import Qwen35MTPDrafter
 except ImportError:
     Qwen35MTPDrafter = None
@@ -98,6 +103,11 @@ try:
     from exllamav2.mtp_qwen4exp import Qwen4ExpMTPDrafter
 except ImportError:
     Qwen4ExpMTPDrafter = None
+
+try:
+    from exllamav2.mtp_nemochonk import NemoChonkMTPDrafter
+except ImportError:
+    NemoChonkMTPDrafter = None
 
 try:
     from exllamav2.mtp_builtin_mp import BuiltinMTPMPAdapter
@@ -1478,8 +1488,13 @@ class ExllamaV2Container(BaseModelContainer):
         # Hybrid linear-attention backbone needs the GDN-state cache. newplan.md P6.
         if self.is_hybrid:
             cache_class = ExLlamaV2Cache_Hybrid
+            # NemoChonk GDP needs the Householder-expanded conv channels + DSA indexer
+            # keys (ExLlamaV2Cache_Nemo); the generic Hybrid cache uses the GDN conv
+            # formula (2k+v) and mismatches the GDP conv staging (k+k*hh+v*hh).
+            if getattr(self.config.arch.lm, "nemochonk", False) and ExLlamaV2Cache_Nemo is not None:
+                cache_class = ExLlamaV2Cache_Nemo
             # Qwen3.8-Flash-Next adds indexer keys + PLE conv state (P7).
-            if getattr(self.config.arch.lm, "hc_residual", False) and ExLlamaV2Cache_Qwen4Exp is not None:
+            elif getattr(self.config.arch.lm, "hc_residual", False) and ExLlamaV2Cache_Qwen4Exp is not None:
                 cache_class = ExLlamaV2Cache_Qwen4Exp
             if self.cache_mode != "FP16":
                 xlogger.warning("Hybrid models support FP16 cache only; forcing FP16.")
@@ -1504,7 +1519,9 @@ class ExllamaV2Container(BaseModelContainer):
                 gpu_split,
                 max_seq_len=self.config.max_seq_len,
                 cache_tokens=self.cache_size,
-                cache_base_name=("ExLlamaV2Cache_Qwen4Exp"
+                cache_base_name=("ExLlamaV2Cache_Nemo"
+                                 if getattr(self.config.arch.lm, "nemochonk", False)
+                                 else "ExLlamaV2Cache_Qwen4Exp"
                                  if getattr(self.config.arch.lm, "hc_residual", False)
                                  else "ExLlamaV2Cache_Hybrid") if self.is_hybrid
                 else ("ExLlamaV2Cache_SWA" if self.is_swa else "ExLlamaV2Cache"),
@@ -1608,7 +1625,11 @@ class ExllamaV2Container(BaseModelContainer):
             # W=3 is the proven throughput sweet spot.
             self.mtp_window = unwrap(getattr(self, "_draft_window_cfg", None), 3)
             _hc = getattr(self.config.arch.lm, "hc_residual", False)
-            _cls = Qwen4ExpMTPDrafter if _hc else Qwen35MTPDrafter
+            _nemo = getattr(self.config.arch.lm, "nemochonk", False)
+            if _nemo:
+                _cls = NemoChonkMTPDrafter
+            else:
+                _cls = Qwen4ExpMTPDrafter if _hc else Qwen35MTPDrafter
             if self.use_tp and self.tp_group is None:
                 xlogger.warning(
                     "Built-in MTP supports single-GPU / autosplit / MP; "
