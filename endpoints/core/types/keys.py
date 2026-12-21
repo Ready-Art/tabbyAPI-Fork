@@ -24,6 +24,15 @@ class KeyAddRequest(BaseModel):
     allow_mcp: bool = Field(
         default=False, description="Allow this key to use the MCP bridge (/v1/web/mcp/*)"
     )
+    mcp_allowed_urls: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Optional MCP URL narrowing for this key (same entry grammar as config "
+            "mcp.allowed_urls: exact URL / origin / hostname / IP / CIDR). Non-empty "
+            "intersects with the global allowlist; null/empty inherits the global "
+            "boundary only."
+        ),
+    )
 
 
 class KeyRemoveRequest(BaseModel):
@@ -63,6 +72,14 @@ class KeyComfyuiRequest(BaseModel):
 class KeyMcpRequest(BaseModel):
     key: str
     allowed: bool = True
+    allowed_urls: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "When present, sets the key's MCP URL narrowing list (same entry grammar "
+            "as config mcp.allowed_urls). [] clears the narrowing; a non-empty list "
+            "intersects with the global allowlist. Absent leaves the list unchanged."
+        ),
+    )
 
 
 class KeyLimitsRequest(BaseModel):
@@ -88,6 +105,7 @@ class KeyInfo(BaseModel):
     allow_tts: bool = False
     allow_comfyui: bool = False
     allow_mcp: bool = False
+    mcp_allowed_urls: Optional[List[str]] = None
     ip: Optional[str] = None
     max_tokens: Optional[int] = None
     max_prompt_tokens: Optional[int] = None

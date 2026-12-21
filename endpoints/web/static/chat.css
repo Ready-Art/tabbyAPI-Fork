@@ -54,7 +54,28 @@ body.chat-body {
   background: var(--bg); color: var(--fg);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 15px; line-height: 1.5; overflow: hidden;
+  /* Firefox: standard-width (not thin), always-visible scrollbars with a
+     high-contrast thumb. scrollbar-width/color inherit to every scroll box
+     (right options panel, chat list, sidebar, modals). */
+  scrollbar-width: auto;
+  scrollbar-color: var(--fg-dim) var(--bg3);
 }
+
+/* ---------- scrollbars: wide, visible, easy to grab (all panels) ----------
+   Chrome/Edge/Safari ignore scrollbar-width/color; the webkit rules below
+   force classic (non-overlay) 16px scrollbars with a chunky rounded thumb
+   that stays easy to grab even when the content is very long. */
+::-webkit-scrollbar { width: 16px; height: 16px; }
+::-webkit-scrollbar-track { background: var(--bg3); border-radius: 8px; }
+::-webkit-scrollbar-thumb {
+  background: var(--fg-dim); border-radius: 8px;
+  border: 3px solid var(--bg3); min-height: 48px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--fg); }
+::-webkit-scrollbar-thumb:active { background: var(--accent); }
+::-webkit-scrollbar-corner { background: var(--bg3); }
+/* The horizontal panel-tab strip keeps a slightly shorter bar. */
+#panel-tabs::-webkit-scrollbar { height: 12px; }
 .hidden { display: none !important; }
 /* The hidden attribute must win over author display rules (#vote-banner /
    #compact-banner / #pending-roll set display:flex/inline-flex, which would
@@ -236,7 +257,7 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* ---------- right panel ---------- */
 #panel { border-left: 1px solid var(--border); background: var(--bg2); display: flex; flex-direction: column; min-height: 0; }
-#panel-tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--border); flex: 0 0 auto; scrollbar-width: thin; }
+#panel-tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
 #panel-tabs button { border: none; border-radius: 0; background: none; font-size: 12.5px; padding: 10px 10px; min-height: 42px; color: var(--fg-dim); white-space: nowrap; }
 #panel-tabs button.active { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 #panel-body { flex: 1; overflow-y: auto; padding: 4px 14px 24px; }
@@ -279,6 +300,11 @@ ul.plain li { padding: 2px 0; }
 .modal-body { font-size: 14px; }
 .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .char-editor { display: grid; grid-template-columns: 200px 1fr; gap: 16px; }
+/* Character editor: grouped sections (Profile / Scenario & dialogue /
+   Appearance / Tastes) so the long field list reads as clear blocks. */
+.ce-group { border: 1px solid var(--border); border-radius: 8px; padding: 2px 12px 10px; margin: 0 0 12px; }
+.ce-group h4 { margin-top: 10px; }
+.ce-avatar-btns { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .entry { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
 .entry summary { cursor: pointer; font-size: 13.5px; }
 

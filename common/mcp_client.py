@@ -24,9 +24,13 @@ words about the user's own request).
 
 import asyncio
 import hashlib
+import ipaddress
 import itertools
 import json
+import re
+import socket
 import time
+from functools import lru_cache
 from typing import Optional
 from urllib.parse import urljoin, urlsplit
 
@@ -34,7 +38,15 @@ import aiohttp
 from fastapi import HTTPException
 
 from common.logger import xlogger
-from common.tabby_config import config
+
+
+def _mcp_cfg():
+    # Lazy: config_models imports this module's allowlist parser for its field
+    # validator, so a module-level config import would cycle (tabby_config
+    # builds the config object at import time).
+    from common.tabby_config import config
+
+    return config.mcp
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 _CLIENT_INFO = {"name": "tabbyapi-chat-bridge", "version": "1.0"}
@@ -98,6 +110,195 @@ def clean_headers(headers) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- URL allowlist
+#
+# Two layers: a GLOBAL boundary (config mcp.allowed_urls — binds every key,
+# including legacy api/admin keys and DISABLE_AUTH servers) and optional
+# PER-KEY narrowing (UserKey.mcp_allowed_urls — intersection with the global
+# list; legacy keys bypass this layer only). Empty/absent lists = unrestricted
+# (byte-identical legacy behavior).
+#
+# Entry grammar: exact URL (scheme+host+port+path; query/fragment ignored),
+# origin (scheme+host+port, any path), hostname (any port, http or https),
+# IP literal (any port/path), CIDR (v4/v6). A hostname URL checked against
+# IP/CIDR entries resolves at check time and requires ALL resolved addresses
+# to match. (DNS TOCTOU vs aiohttp's connect-time resolution is a documented
+# residual — prefer IP/CIDR/origin entries for anything sensitive.)
+
+
+class _UrlRule:
+    __slots__ = ("kind", "scheme", "host", "port", "path", "addr", "network")
+
+    def __init__(self, kind, scheme=None, host=None, port=None, path=None,
+                 addr=None, network=None):
+        self.kind = kind          # url | origin | host | ip | cidr
+        self.scheme = scheme
+        self.host = host          # normalized ip_address OR lowercase name
+        self.port = port
+        self.path = path
+        self.addr = addr
+        self.network = network
+
+
+def _norm_ip(host: str):
+    """ip_address for an IP literal (IPv4-mapped IPv6 normalized to v4),
+    None for a hostname. Brackets stripped, case folded."""
+    h = (host or "").lower().strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    try:
+        a = ipaddress.ip_address(h)
+    except ValueError:
+        return None
+    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return a
+
+
+_HOSTNAME_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+
+
+def parse_allowlist_entry(entry: str) -> _UrlRule:
+    """One allowlist entry -> rule. Raises ValueError on malformed entries
+    (bad scheme, embedded credentials, wildcards, bad CIDR, junk)."""
+    if not isinstance(entry, str) or not entry.strip():
+        raise ValueError("empty allowlist entry")
+    e = entry.strip()
+    if len(e) > _MAX_URL_LEN:
+        raise ValueError("allowlist entry too long")
+    if "://" in e:
+        parts = urlsplit(e)
+        scheme = parts.scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"allowlist URL scheme must be http/https: {e}")
+        if parts.username or parts.password:
+            raise ValueError(f"allowlist URL must not embed credentials: {e}")
+        host = (parts.hostname or "").lower()
+        if not host:
+            raise ValueError(f"allowlist URL has no host: {e}")
+        addr = _norm_ip(host)
+        if "*" in host or (addr is None and not _HOSTNAME_RE.match(host)):
+            raise ValueError(f"allowlist URL host is invalid: {e}")
+        try:
+            port = parts.port or (443 if scheme == "https" else 80)
+        except ValueError:
+            raise ValueError(f"allowlist URL port is invalid: {e}") from None
+        path = (parts.path or "").rstrip("/")
+        norm_host = addr if addr is not None else host
+        if not path:
+            return _UrlRule("origin", scheme=scheme, host=norm_host, port=port)
+        return _UrlRule("url", scheme=scheme, host=norm_host, port=port, path=path)
+    if "/" in e:
+        try:
+            net = ipaddress.ip_network(e, strict=False)
+        except ValueError:
+            raise ValueError(f"allowlist entry is not a valid CIDR network: {e}") from None
+        if net.num_addresses == 1:
+            a = net.network_address
+            if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped:
+                a = a.ipv4_mapped
+            return _UrlRule("ip", addr=a)
+        return _UrlRule("cidr", network=net)
+    addr = _norm_ip(e)
+    if addr is not None:
+        return _UrlRule("ip", addr=addr)
+    host = e.lower()
+    if "*" in host or not _HOSTNAME_RE.match(host):
+        raise ValueError(f"allowlist entry is not a valid hostname/IP/CIDR: {e}")
+    return _UrlRule("host", host=host)
+
+
+@lru_cache(maxsize=64)
+def _parse_rules(entries: tuple) -> tuple:
+    return tuple(parse_allowlist_entry(e) for e in entries)
+
+
+def _match_addr(addr, rules) -> bool:
+    for r in rules:
+        if r.kind == "ip" and addr == r.addr:
+            return True
+        if r.kind == "cidr" and addr.version == r.network.version and addr in r.network:
+            return True
+    return False
+
+
+def _match_url_direct(parts, rules) -> bool:
+    """Match without DNS: URL/origin/hostname rules, and IP-literal URLs
+    against IP/CIDR rules."""
+    scheme = parts.scheme.lower()
+    addr = _norm_ip(parts.hostname or "")
+    host = addr if addr is not None else (parts.hostname or "").lower()
+    try:
+        port = parts.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return False
+    path = (parts.path or "").rstrip("/")
+    for r in rules:
+        if r.kind == "host":
+            if addr is None and host == r.host:
+                return True
+        elif r.kind in ("ip", "cidr"):
+            if addr is not None and _match_addr(addr, (r,)):
+                return True
+        elif r.kind == "origin":
+            if scheme == r.scheme and host == r.host and port == r.port:
+                return True
+        elif r.kind == "url":
+            if (scheme == r.scheme and host == r.host and port == r.port
+                    and path == r.path):
+                return True
+    return False
+
+
+async def _url_allowed(url: str, rules: tuple) -> bool:
+    parts = urlsplit(url)
+    if _match_url_direct(parts, rules):
+        return True
+    host = parts.hostname
+    if host and _norm_ip(host) is None and any(r.kind in ("ip", "cidr") for r in rules):
+        # Hostname URL vs IP/CIDR entries: resolve (off-loop) and require ALL
+        # addresses to match an IP/CIDR entry.
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.run_in_executor(None, socket.getaddrinfo, host, None)
+        except OSError:
+            return False
+        addrs = [a for a in (_norm_ip(i[4][0]) for i in infos) if a is not None]
+        if not addrs:
+            return False
+        ip_rules = tuple(r for r in rules if r.kind in ("ip", "cidr"))
+        return all(_match_addr(a, ip_rules) for a in addrs)
+    return False
+
+
+async def _enforce_allowlist(url: str, key: Optional[str]):
+    """Global boundary + per-key narrowing; 403 names the denying layer.
+    Runs before any connection and on every POST target (including the
+    server-controlled legacy-SSE endpoint URL)."""
+    from common import auth
+
+    entries = _mcp_cfg().allowed_urls or []
+    if entries:
+        try:
+            rules = _parse_rules(tuple(entries))
+        except ValueError:
+            raise _http_error(403, "MCP allowlist is misconfigured; all MCP URLs are denied.") from None
+        if not await _url_allowed(url, rules):
+            raise _http_error(
+                403, "MCP server URL is not in this server's MCP allowlist (mcp.allowed_urls)."
+            )
+    key_entries = auth.mcp_urls_for_key(key)
+    if key_entries:
+        try:
+            rules = _parse_rules(tuple(key_entries))
+        except ValueError:
+            raise _http_error(
+                403, "This API key's MCP URL list is misconfigured; all MCP URLs are denied for it."
+            ) from None
+        if not await _url_allowed(url, rules):
+            raise _http_error(403, "MCP server URL is not permitted for this API key.")
+
+
 def _key_id(key: Optional[str]) -> str:
     return hashlib.sha256((key or "anon").encode("utf8")).hexdigest()[:32]
 
@@ -115,9 +316,10 @@ def _session_key(key: Optional[str], url: str, headers: dict) -> str:
 class _Session:
     """One live MCP session (streamable or legacy-SSE) to one server."""
 
-    def __init__(self, url: str, headers: dict):
+    def __init__(self, url: str, headers: dict, key: Optional[str] = None):
         self.url = url
         self.headers = headers
+        self.key = key
         self.session_id: Optional[str] = None
         self.protocol: Optional[str] = None
         self.transport = "http"  # or "sse"
@@ -145,7 +347,7 @@ def reset_for_tests():
 
 
 def _evict_idle(now: float):
-    idle = float(config.mcp.session_idle or 600)
+    idle = float(_mcp_cfg().session_idle or 600)
     dead = [k for k, s in _sessions.items() if now - s.last_used > idle]
     for k in dead:
         s = _sessions.pop(k)
@@ -172,9 +374,9 @@ def _get_session(key: Optional[str], url: str, headers: dict) -> _Session:
     sk = _session_key(key, url, headers)
     s = _sessions.get(sk)
     if s is None:
-        s = _Session(url, headers)
+        s = _Session(url, headers, key)
         _sessions[sk] = s
-        _cap_sessions(int(config.mcp.max_servers_per_key or 10))
+        _cap_sessions(int(_mcp_cfg().max_servers_per_key or 10))
     s.last_used = now
     return s
 
@@ -184,7 +386,7 @@ def _get_session(key: Optional[str], url: str, headers: dict) -> _Session:
 
 def _timeout() -> aiohttp.ClientTimeout:
     return aiohttp.ClientTimeout(
-        total=float(config.mcp.timeout or 120), connect=10
+        total=float(_mcp_cfg().timeout or 120), connect=10
     )
 
 
@@ -204,6 +406,8 @@ def _base_headers(s: _Session) -> dict:
 async def _post_json(s: _Session, url: str, payload: dict) -> aiohttp.ClientResponse:
     from endpoints.proxy.client import get_session
 
+    # Every POST target is re-checked (ping replies, re-init, derived paths).
+    await _enforce_allowlist(url, s.key)
     try:
         return await get_session().request(
             "POST", url,
@@ -396,6 +600,13 @@ async def _initialize_legacy_sse(s: _Session):
     if not endpoint:
         resp.close()
         raise McpError(502, "MCP SSE stream never sent its endpoint event.")
+    # The endpoint event is a SERVER-CONTROLLED URL (urljoin can cross hosts) —
+    # it must pass the same allowlist before it is stored or POSTed to.
+    try:
+        await _enforce_allowlist(endpoint, s.key)
+    except Exception:
+        resp.close()
+        raise
     s.sse_resp = resp
     s.post_url = endpoint
     s.transport = "sse"
@@ -479,6 +690,8 @@ async def _with_session(key: Optional[str], url: str, headers: dict, fn):
     A broken legacy stream is discarded and re-initialized once."""
     url = validate_url(url)
     headers = clean_headers(headers)
+    # Global boundary + per-key narrowing, before any connection is made.
+    await _enforce_allowlist(url, key)
     s = _get_session(key, url, headers)
     async with s.lock:
         try:

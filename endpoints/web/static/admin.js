@@ -249,6 +249,14 @@ function renderKeys() {
           } catch (e) { setMsg(msg, e.message, false); cb.checked = !cb.checked; }
         };
         td.appendChild(cb);
+        if (field === "allow_mcp") {
+          const n = (k.mcp_allowed_urls || []).length;
+          const ub = el("button", "secondary small", n ? `URLs (${n})` : "URLs…");
+          ub.title = "Per-key MCP URL allowlist — narrows the server's global mcp.allowed_urls boundary";
+          ub.style.marginLeft = "4px";
+          ub.onclick = () => openMcpUrls(k, cb);
+          td.appendChild(ub);
+        }
         tr.appendChild(td);
       }
 
@@ -360,6 +368,42 @@ async function doAddKey(ev) {
     const res = await api("/v1/auth/keys/add", { method: "POST", body: JSON.stringify({ user }) });
     setMsg(msg, `Key created for ${res.user}: ${res.key} (copy it now — share only with the owner).`, true);
     $("addkey-user").value = "";
+    refreshKeys();
+  } catch (e) {
+    setMsg(msg, e.message, false);
+  }
+}
+
+/* ---------------------------------------------------------------- MCP URLs editor */
+let mcpUrlsKey = null;
+let mcpUrlsCb = null;
+
+function openMcpUrls(k, cb) {
+  mcpUrlsKey = k.key;
+  mcpUrlsCb = cb;
+  $("mcp-urls-user").textContent = k.user || "(unnamed)";
+  $("mcp-urls-text").value = (k.mcp_allowed_urls || []).join("\n");
+  setMsg($("mcp-urls-msg"), "", true);
+  $("mcp-urls-dialog").showModal();
+}
+
+async function saveMcpUrls(clear) {
+  const msg = $("mcp-urls-msg");
+  const lines = clear ? []
+    : $("mcp-urls-text").value.split("\n").map((s) => s.trim()).filter(Boolean);
+  try {
+    await api("/v1/auth/keys/mcp", {
+      method: "POST",
+      body: JSON.stringify({
+        key: mcpUrlsKey,
+        allowed: mcpUrlsCb ? mcpUrlsCb.checked : true,
+        allowed_urls: lines,
+      }),
+    });
+    $("mcp-urls-dialog").close();
+    setMsg($("keys-msg"), clear
+      ? "MCP URL narrowing cleared — the key inherits the server boundary."
+      : "MCP URLs saved — effective immediately.", true);
     refreshKeys();
   } catch (e) {
     setMsg(msg, e.message, false);
@@ -524,6 +568,9 @@ $("keys-search").addEventListener("input", renderKeys);
 $("addkey-form").addEventListener("submit", doAddKey);
 $("limits-form").addEventListener("submit", doSaveLimits);
 $("limits-key").addEventListener("change", renderLimitFields);
+$("mcp-urls-save").addEventListener("click", () => saveMcpUrls(false));
+$("mcp-urls-clear").addEventListener("click", () => saveMcpUrls(true));
+$("mcp-urls-cancel").addEventListener("click", () => $("mcp-urls-dialog").close());
 $("model-switch-btn").addEventListener("click", doModelSwitch);
 $("vote-cancel-btn").addEventListener("click", doVoteCancel);
 $("model-cfg-load").addEventListener("click", () => loadModelConfig(false));

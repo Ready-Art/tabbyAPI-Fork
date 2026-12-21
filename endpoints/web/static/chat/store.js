@@ -546,6 +546,7 @@ export function newChatRecord(ns, fields) {
     narrationMode: fields.narrationMode !== false,
     narrationPrompt: fields.narrationPrompt || "",
     systemOverride: "",
+    topSystem: fields.topSystem || "",
     settings,
     messages: [],
     activated: [],

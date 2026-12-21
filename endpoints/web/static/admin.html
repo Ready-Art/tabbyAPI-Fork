@@ -132,6 +132,23 @@
 
   <footer class="page"><span class="dim">Admin actions are logged server-side. Keys are secrets — share them only with their owner.</span></footer>
 </div>
-<script src="/web/static/admin.js?v=20261219d"></script>
+
+<dialog id="mcp-urls-dialog" style="max-width:560px;padding:16px;border:1px solid #8884;border-radius:8px">
+  <h3 style="margin-top:0">MCP URLs — <span id="mcp-urls-user"></span></h3>
+  <p class="small dim">One entry per line: exact URL (<code>http://host:port/path</code>),
+  origin (<code>http://host:port</code>), hostname, IP, or CIDR. Empty = this key inherits
+  the server's global MCP boundary only. A non-empty list narrows it (intersection with
+  the server's <code>mcp.allowed_urls</code>). Effective immediately.</p>
+  <textarea id="mcp-urls-text" rows="8" spellcheck="false" style="width:100%;font-family:monospace;font-size:12.5px" placeholder="http://10.0.0.50:8001/mcp&#10;mcp.example.com&#10;10.0.0.0/24"></textarea>
+  <div class="msg" id="mcp-urls-msg"></div>
+  <div class="search-row" style="margin-top:8px">
+    <button type="button" id="mcp-urls-save">Save</button>
+    <button type="button" class="secondary small" id="mcp-urls-clear">Clear</button>
+    <span class="spacer"></span>
+    <button type="button" class="secondary small" id="mcp-urls-cancel">Cancel</button>
+  </div>
+</dialog>
+
+<script src="/web/static/admin.js?v=20261221a"></script>
 </body>
 </html>

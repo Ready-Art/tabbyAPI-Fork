@@ -60,6 +60,7 @@ class MockMcp:
         self.app.router.add_get("/sse", self.legacy_sse)
         self.app.router.add_post("/messages", self.legacy_message)
         self.app.router.add_post("/redirect", self.redirect)
+        self.app.router.add_get("/sse-bad", self.legacy_sse_bad_endpoint)
         self.runner = None
         self.port = None
 
@@ -213,6 +214,135 @@ class MockMcp:
 
     async def redirect(self, request):
         return web.Response(status=302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+
+    async def legacy_sse_bad_endpoint(self, request):
+        # Legacy SSE whose server-controlled endpoint event points at a
+        # DIFFERENT host:port (the cross-host bypass the allowlist must close).
+        out = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await out.prepare(request)
+        s = self.sep
+        try:
+            await out.write(b"event: endpoint" + s + b"data: http://127.0.0.1:1/messages" + s + s)
+            await asyncio.sleep(1.0)
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        return out
+
+
+class TestAllowlistMatcher(unittest.IsolatedAsyncioTestCase):
+    """Pure entry-grammar / matching cases (no server)."""
+
+    def _rules(self, *entries):
+        return tuple(mcp_client.parse_allowlist_entry(e) for e in entries)
+
+    def _direct(self, url, *entries):
+        from urllib.parse import urlsplit
+        return mcp_client._match_url_direct(urlsplit(url), self._rules(*entries))
+
+    async def _allowed(self, url, *entries):
+        return await mcp_client._url_allowed(url, self._rules(*entries))
+
+    def test_exact_url(self):
+        e = "http://10.0.0.50:8001/mcp"
+        self.assertTrue(self._direct("http://10.0.0.50:8001/mcp", e))
+        # Query / fragment ignored on exact URLs.
+        self.assertTrue(self._direct("http://10.0.0.50:8001/mcp?x=1#f", e))
+        self.assertFalse(self._direct("http://10.0.0.50:8001/other", e))
+        self.assertFalse(self._direct("http://10.0.0.50:8002/mcp", e))
+        self.assertFalse(self._direct("https://10.0.0.50:8001/mcp", e))
+        # Trailing slash normalized on both sides.
+        self.assertTrue(self._direct("http://10.0.0.50:8001/mcp/", e))
+        self.assertTrue(self._direct("http://10.0.0.50:8001/mcp", e + "/"))
+
+    def test_origin(self):
+        e = "http://10.0.0.50:8001"
+        self.assertTrue(self._direct("http://10.0.0.50:8001/mcp", e))
+        self.assertTrue(self._direct("http://10.0.0.50:8001/any/path", e))
+        self.assertTrue(self._direct("http://10.0.0.50:8001/", e))
+        self.assertFalse(self._direct("http://10.0.0.50:8002/mcp", e))
+        self.assertFalse(self._direct("https://10.0.0.50:8001/mcp", e))
+        # Origin with trailing slash == origin.
+        self.assertTrue(self._direct("http://10.0.0.50:8001/x", e + "/"))
+
+    def test_default_ports_and_case(self):
+        self.assertTrue(self._direct("https://example.com:443/x", "https://example.com"))
+        self.assertTrue(self._direct("http://example.com/x", "http://example.com:80"))
+        self.assertTrue(self._direct("http://example.com/MCP", "HTTP://EXAMPLE.com/MCP"))
+        self.assertFalse(self._direct("http://example.com/mcp", "http://example.com/MCP"))
+
+    def test_hostname(self):
+        e = "mcp.example.com"
+        self.assertTrue(self._direct("http://mcp.example.com/mcp", e))
+        self.assertTrue(self._direct("https://mcp.example.com:9443/x", e))
+        self.assertFalse(self._direct("http://sub.mcp.example.com/mcp", e))
+        self.assertFalse(self._direct("http://10.0.0.50/mcp", e))  # no reverse DNS
+
+    def test_ip_literal(self):
+        e = "10.0.0.50"
+        self.assertTrue(self._direct("http://10.0.0.50/mcp", e))
+        self.assertTrue(self._direct("https://10.0.0.50:9443/x", e))
+        self.assertFalse(self._direct("http://10.0.0.51/mcp", e))
+
+    def test_cidr_v4_v6(self):
+        self.assertTrue(self._direct("http://10.0.0.50:8001/mcp", "10.0.0.0/24"))
+        self.assertFalse(self._direct("http://10.0.1.1/mcp", "10.0.0.0/24"))
+        self.assertTrue(self._direct("http://[2001:db8::1]:8001/mcp", "2001:db8::/32"))
+        self.assertFalse(self._direct("http://[2001:db9::1]/mcp", "2001:db8::/32"))
+        # /32 single-address network behaves as an IP entry.
+        self.assertTrue(self._direct("http://10.0.0.50/mcp", "10.0.0.50/32"))
+
+    def test_ipv4_mapped_v6(self):
+        self.assertTrue(self._direct("http://[::ffff:10.0.0.50]:8001/mcp", "10.0.0.50"))
+        self.assertTrue(self._direct("http://[::ffff:10.0.0.50]/mcp", "10.0.0.0/24"))
+        self.assertTrue(self._direct("http://10.0.0.50/mcp", "::ffff:10.0.0.50"))
+
+    def test_malformed_entries_rejected(self):
+        for bad in ("", "   ", "ftp://x/mcp", "http://u:p@h/mcp", "*.example.com",
+                    "10.0.0.0/99", "not a host!", "http://[bad", "10.0.0.0/24x",
+                    "http://x:99999/mcp"):
+            with self.assertRaises(ValueError, msg=bad):
+                mcp_client.parse_allowlist_entry(bad)
+
+    async def test_hostname_resolves_into_cidr(self):
+        import socket
+        from unittest.mock import patch
+
+        def fake(host, port, *a, **kw):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0))]
+
+        with patch.object(mcp_client.socket, "getaddrinfo", fake):
+            self.assertTrue(await self._allowed("http://mcp.example.com/mcp", "10.0.0.0/24"))
+            self.assertFalse(await self._allowed("http://mcp.example.com/mcp", "10.0.1.0/24"))
+
+    async def test_hostname_all_addresses_must_match(self):
+        import socket
+        from unittest.mock import patch
+
+        def fake(host, port, *a, **kw):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("11.0.0.1", 0)),
+            ]
+
+        with patch.object(mcp_client.socket, "getaddrinfo", fake):
+            self.assertFalse(await self._allowed("http://mcp.example.com/mcp", "10.0.0.0/24"))
+
+    async def test_hostname_resolution_failure_denies(self):
+        import socket
+        from unittest.mock import patch
+
+        def fake(host, port, *a, **kw):
+            raise socket.gaierror("no such host")
+
+        with patch.object(mcp_client.socket, "getaddrinfo", fake):
+            self.assertFalse(await self._allowed("http://mcp.example.com/mcp", "10.0.0.0/24"))
+
+    async def test_hostname_rule_needs_no_resolution(self):
+        from unittest.mock import patch
+
+        with patch.object(mcp_client.socket, "getaddrinfo",
+                          side_effect=AssertionError("must not resolve")):
+            self.assertTrue(await self._allowed("http://mcp.example.com/mcp", "mcp.example.com"))
 
 
 class TestMcpBridge(unittest.IsolatedAsyncioTestCase):
@@ -505,6 +635,116 @@ class TestMcpBridge(unittest.IsolatedAsyncioTestCase):
             "arguments": "not an object",
         })
         self.assertIn(resp.status, (400, 422))  # pydantic rejects non-dict args
+
+    # ---------------------------------------------------------------- allowlist
+
+    def _mcp_cfg(self, allowed_urls):
+        config.mcp = McpConfig(enable=True, timeout=15, allowed_urls=allowed_urls)
+
+    async def test_global_deny_before_connect(self):
+        self._mcp_cfg(["http://127.0.0.1:1/other"])
+        resp = await self._post("key-a", "/v1/web/mcp/test", {
+            "url": self.mock.url(), "headers": {},
+        })
+        self.assertEqual(resp.status, 403)
+        self.assertIn("server's MCP allowlist", (await resp.json())["detail"])
+        self.assertEqual(self.mock.init_count, 0)  # refused BEFORE connecting
+
+    async def test_global_allow_origin(self):
+        self._mcp_cfg([f"http://127.0.0.1:{self.mock.port}"])
+        resp = await self._post("key-a", "/v1/web/mcp/test", {
+            "url": self.mock.url(), "headers": {},
+        })
+        self.assertEqual(resp.status, 200, await resp.text())
+
+    async def test_global_exact_url_path_scoped(self):
+        self._mcp_cfg([self.mock.url()])  # exact /mcp only
+        resp = await self._post("key-a", "/v1/web/mcp/test", {
+            "url": self.mock.url(), "headers": {},
+        })
+        self.assertEqual(resp.status, 200, await resp.text())
+        resp = await self._post("key-a", "/v1/web/mcp/test", {
+            "url": self.mock.url("/mcp-sse"), "headers": {},
+        })
+        self.assertEqual(resp.status, 403)
+
+    async def test_legacy_sse_endpoint_bypass_closed(self):
+        # The initial /sse-bad URL is inside the allowed origin, but its
+        # server-controlled endpoint event points at a denied host:port.
+        self._mcp_cfg([f"http://127.0.0.1:{self.mock.port}"])
+        resp = await self._post("key-a", "/v1/web/mcp/test", {
+            "url": self.mock.url("/sse-bad"), "headers": {},
+        })
+        self.assertEqual(resp.status, 403)
+        self.assertIn("server's MCP allowlist", (await resp.json())["detail"])
+        self.assertEqual(self.mock.init_count, 0)
+
+    async def test_per_key_narrowing(self):
+        auth.set_user_key_mcp("key-a", True, urls=[self.mock.url()])
+        auth.set_user_key_mcp("key-b", True, urls=["http://127.0.0.1:1/x"])
+        r1 = await self._call("key-a")
+        self.assertEqual(r1.status, 200, await r1.text())
+        r2 = await self._call("key-b")
+        self.assertEqual(r2.status, 403)
+        self.assertIn("not permitted for this API key", (await r2.json())["detail"])
+
+    async def test_global_wins_over_per_key(self):
+        self._mcp_cfg(["http://127.0.0.1:1/other"])
+        auth.set_user_key_mcp("key-a", True, urls=[self.mock.url()])
+        resp = await self._call("key-a")
+        self.assertEqual(resp.status, 403)
+        self.assertIn("server's MCP allowlist", (await resp.json())["detail"])
+
+    async def test_legacy_keys_subject_to_global_only(self):
+        self._mcp_cfg(["http://127.0.0.1:1/other"])
+        resp = await self._call("legacy-api")
+        self.assertEqual(resp.status, 403)  # layer 1 binds legacy keys too
+        self._mcp_cfg([f"http://127.0.0.1:{self.mock.port}"])
+        resp = await self._call("legacy-admin")
+        self.assertEqual(resp.status, 200, await resp.text())
+
+    async def test_disable_auth_global_still_enforced(self):
+        auth.DISABLE_AUTH = True
+        self._mcp_cfg(["http://127.0.0.1:1/other"])
+        resp = await self._post(None, "/v1/web/mcp/test", {
+            "url": self.mock.url(), "headers": {},
+        })
+        self.assertEqual(resp.status, 403)
+        self.assertIn("server's MCP allowlist", (await resp.json())["detail"])
+
+    async def test_hot_url_narrowing_cached_session(self):
+        resp = await self._call("key-a")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(self.mock.init_count, 1)
+        # Narrow to a denied URL: the CACHED session fails on its next call.
+        auth.set_user_key_mcp("key-a", True, urls=["http://127.0.0.1:1/x"])
+        resp = await self._call("key-a")
+        self.assertEqual(resp.status, 403)
+        # Clear the narrowing: the same session works again, no re-init.
+        auth.set_user_key_mcp("key-a", True, urls=[])
+        resp = await self._call("key-a")
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual(self.mock.init_count, 1)
+
+    async def test_post_json_target_enforced(self):
+        # Defense-in-depth layer: every POST target is re-checked, not just
+        # the initial URL (covers ping replies / re-init / derived paths).
+        from fastapi import HTTPException
+        s = mcp_client._get_session("key-a", self.mock.url(), {})
+        auth.set_user_key_mcp("key-a", True, urls=[self.mock.url()])
+        with self.assertRaises(HTTPException) as cm:
+            await mcp_client._post_json(s, "http://127.0.0.1:1/x", {})
+        self.assertEqual(cm.exception.status_code, 403)
+
+    async def test_malformed_global_list_fails_closed(self):
+        # The config validator rejects bad entries at load; simulate a bad
+        # list reaching runtime anyway (model_construct bypasses validation).
+        config.mcp = McpConfig.model_construct(
+            enable=True, timeout=15, allowed_urls=["*.example.com"]
+        )
+        resp = await self._call("key-a")
+        self.assertEqual(resp.status, 403)
+        self.assertIn("misconfigured", (await resp.json())["detail"])
 
     # ---------------------------------------------------------------- limits
 

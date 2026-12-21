@@ -18,6 +18,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import common.auth as auth
 from common.auth import AuthKeys, UserKey
 
+# The core router pulls the full backend stack (torch); probe once so the
+# endpoint-level tests run on the rig and skip on GPU-free dev boxes.
+try:
+    import common.model  # noqa: F401  (import order resolves a backend cycle)
+    from endpoints.core import router as core_router
+    _HAVE_CORE_ROUTER = True
+except Exception:
+    _HAVE_CORE_ROUTER = False
+
 
 class TestMultiApiKeys(unittest.TestCase):
     def setUp(self):
@@ -119,6 +128,85 @@ class TestMultiApiKeys(unittest.TestCase):
         self.assertTrue(auth.reload_auth_keys())
         self.assertEqual(auth.AUTH_KEYS.user_keys, [])
         self.assertTrue(auth.AUTH_KEYS.verify_key("old-api", "api_key"))
+
+    # ---------------------------------------------------------------- MCP URL narrowing
+
+    def test_mcp_urls_set_clear_persist(self):
+        auth.add_user_key("bob", key="mcp-key", allow_mcp=True)
+        self.assertIsNone(auth.mcp_urls_for_key("mcp-key"))
+        self.assertTrue(auth.set_user_key_mcp("mcp-key", True, urls=["http://10.0.0.50:8001/mcp"]))
+        self.assertEqual(auth.mcp_urls_for_key("mcp-key"), ["http://10.0.0.50:8001/mcp"])
+        # A bool-only call leaves the list untouched (backward compat).
+        self.assertTrue(auth.set_user_key_mcp("mcp-key", False))
+        self.assertEqual(auth.mcp_urls_for_key("mcp-key"), ["http://10.0.0.50:8001/mcp"])
+        # Persistence round-trip through api_tokens.yml.
+        self.assertTrue(auth.reload_auth_keys())
+        self.assertEqual(auth.mcp_urls_for_key("mcp-key"), ["http://10.0.0.50:8001/mcp"])
+        # [] clears the narrowing.
+        self.assertTrue(auth.set_user_key_mcp("mcp-key", True, urls=[]))
+        self.assertIsNone(auth.mcp_urls_for_key("mcp-key"))
+        self.assertTrue(auth.reload_auth_keys())
+        self.assertIsNone(auth.mcp_urls_for_key("mcp-key"))
+
+    def test_mcp_urls_legacy_unknown_disabled(self):
+        self.assertIsNone(auth.mcp_urls_for_key("legacy-api"))
+        self.assertIsNone(auth.mcp_urls_for_key("legacy-admin"))
+        self.assertIsNone(auth.mcp_urls_for_key("nope"))
+        self.assertIsNone(auth.mcp_urls_for_key(None))
+        auth.DISABLE_AUTH = True
+        self.assertIsNone(auth.mcp_urls_for_key("legacy-api"))
+
+    def test_add_with_mcp_urls(self):
+        uk = auth.add_user_key("dan", key="dan-key", allow_mcp=True,
+                               mcp_allowed_urls=["10.0.0.0/24"])
+        self.assertEqual(uk.mcp_allowed_urls, ["10.0.0.0/24"])
+        self.assertEqual(auth.mcp_urls_for_key("dan-key"), ["10.0.0.0/24"])
+        # KeyInfo exposes the field (GET /v1/auth/keys shape).
+        from endpoints.core.types.keys import KeyInfo
+        info = KeyInfo(**uk.model_dump())
+        self.assertEqual(info.mcp_allowed_urls, ["10.0.0.0/24"])
+
+    @unittest.skipUnless(_HAVE_CORE_ROUTER, "core router needs the full backend stack")
+    def test_keys_mcp_endpoint_urls(self):
+        import asyncio
+        from fastapi import HTTPException
+        from endpoints.core.types.keys import KeyMcpRequest, KeyAddRequest
+
+        auth.add_user_key("bob", key="ep-key", allow_mcp=True)
+        # Malformed entry -> 400, list untouched.
+        with self.assertRaises(HTTPException) as cm:
+            asyncio.run(core_router.keys_mcp(
+                KeyMcpRequest(key="ep-key", allowed=True, allowed_urls=["ftp://x"])))
+        self.assertEqual(cm.exception.status_code, 400)
+        self.assertIsNone(auth.mcp_urls_for_key("ep-key"))
+        # Valid list -> set; absent -> unchanged; [] -> cleared.
+        r = asyncio.run(core_router.keys_mcp(
+            KeyMcpRequest(key="ep-key", allowed=True, allowed_urls=["10.0.0.0/24"])))
+        self.assertTrue(r.success)
+        self.assertEqual(auth.mcp_urls_for_key("ep-key"), ["10.0.0.0/24"])
+        r = asyncio.run(core_router.keys_mcp(KeyMcpRequest(key="ep-key", allowed=False)))
+        self.assertTrue(r.success)
+        self.assertEqual(auth.mcp_urls_for_key("ep-key"), ["10.0.0.0/24"])
+        r = asyncio.run(core_router.keys_mcp(
+            KeyMcpRequest(key="ep-key", allowed=True, allowed_urls=[])))
+        self.assertTrue(r.success)
+        self.assertIsNone(auth.mcp_urls_for_key("ep-key"))
+
+    @unittest.skipUnless(_HAVE_CORE_ROUTER, "core router needs the full backend stack")
+    def test_keys_add_endpoint_urls(self):
+        import asyncio
+        from fastapi import HTTPException
+        from endpoints.core.types.keys import KeyAddRequest
+
+        with self.assertRaises(HTTPException) as cm:
+            asyncio.run(core_router.keys_add(
+                KeyAddRequest(user="x", mcp_allowed_urls=["bad entry!"])))
+        self.assertEqual(cm.exception.status_code, 400)
+        r = asyncio.run(core_router.keys_add(
+            KeyAddRequest(user="x", key="add-url-key", allow_mcp=True,
+                          mcp_allowed_urls=["mcp.example.com"])))
+        self.assertEqual(r.key, "add-url-key")
+        self.assertEqual(auth.mcp_urls_for_key("add-url-key"), ["mcp.example.com"])
 
 
 if __name__ == "__main__":

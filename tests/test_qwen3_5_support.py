@@ -125,7 +125,7 @@ class ReasoningEffortAliasTests(unittest.IsolatedAsyncioTestCase):
             captured.update(template_vars)
             return "prompt", None, template_vars
 
-        container = SimpleNamespace(force_enable_thinking=False)
+        container = SimpleNamespace(force_enable_thinking=False, force_thought_block=False)
         if aliases is not None:
             container.reasoning_effort_aliases = aliases
         with (

@@ -2002,6 +2002,36 @@ class McpConfig(BaseConfigModel):
             "re-initialized on next use (default: 600)."
         ),
     )
+    allowed_urls: Optional[List[str]] = Field(
+        default_factory=list,
+        description=(
+            "Global MCP URL allowlist (default: empty = unrestricted). When\n"
+            "non-empty, DEFAULT-DENY: every MCP server URL (including the legacy\n"
+            "SSE endpoint event and every POST target) must match an entry or the\n"
+            "bridge refuses it with 403 before connecting. Binds ALL keys,\n"
+            "including legacy api/admin keys and disable_auth servers. Entries:\n"
+            "exact URL (http://host:port/path, query/fragment ignored), origin\n"
+            "(http://host:port, any path), hostname (any port, http/https), IP\n"
+            "literal, or CIDR (v4/v6). Hostname URLs against IP/CIDR entries must\n"
+            "resolve entirely inside the listed ranges. Per-key narrowing\n"
+            "(UserKey.mcp_allowed_urls) intersects with this list. Changing it\n"
+            "requires a restart, like all config."
+        ),
+    )
+
+    @field_validator("allowed_urls")
+    @classmethod
+    def _validate_allowed_urls(cls, v):
+        if not v:
+            return v
+        from common.mcp_client import parse_allowlist_entry
+
+        for entry in v:
+            try:
+                parse_allowlist_entry(entry)
+            except ValueError as e:
+                raise ValueError(f"mcp.allowed_urls: {e}") from None
+        return v
 
 
 class ProxyConfig(BaseConfigModel):

@@ -531,6 +531,17 @@ async def key_permission(request: Request) -> AuthPermissionResponse:
 # ---- Multi-user API key management (admin only, hot — no restart) ----
 
 
+def _validate_mcp_url_entries(entries):
+    """Reject malformed MCP allowlist entries at the API boundary (400)."""
+    from common.mcp_client import parse_allowlist_entry
+
+    for e in entries:
+        try:
+            parse_allowlist_entry(e)
+        except ValueError as exc:
+            raise ValueError(f"invalid MCP allowlist entry: {exc}") from None
+
+
 @router.get("/v1/auth/keys", dependencies=[Depends(check_admin_key)])
 async def keys_list() -> KeyListResponse:
     """List user API keys with their identifiers, ban state, embedding/rerank/
@@ -542,9 +553,11 @@ async def keys_list() -> KeyListResponse:
 async def keys_add(data: KeyAddRequest) -> KeyAddResponse:
     """Add a user API key (generated if absent). Effective immediately."""
     try:
+        if data.mcp_allowed_urls is not None:
+            _validate_mcp_url_entries(data.mcp_allowed_urls)
         uk = add_user_key(data.user, data.key, data.allow_embeddings, data.allow_rerank,
                           data.allow_vision, data.allow_tts, data.allow_comfyui,
-                          data.allow_mcp)
+                          data.allow_mcp, mcp_allowed_urls=data.mcp_allowed_urls)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return KeyAddResponse(key=uk.key, user=uk.user)
@@ -607,8 +620,14 @@ async def keys_comfyui(data: KeyComfyuiRequest) -> KeyOpResponse:
 @router.post("/v1/auth/keys/mcp", dependencies=[Depends(check_admin_key)])
 async def keys_mcp(data: KeyMcpRequest) -> KeyOpResponse:
     """Grant or revoke MCP-bridge access (/v1/web/mcp/*) for a user key.
-    Effective immediately (no restart)."""
-    ok = set_user_key_mcp(data.key, data.allowed)
+    ``allowed_urls`` (optional) also sets the key's MCP URL narrowing list
+    ([] clears it; absent leaves it unchanged). Effective immediately."""
+    try:
+        if data.allowed_urls is not None:
+            _validate_mcp_url_entries(data.allowed_urls)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    ok = set_user_key_mcp(data.key, data.allowed, data.allowed_urls)
     return KeyOpResponse(success=ok, detail="" if ok else "key not found")
 
 

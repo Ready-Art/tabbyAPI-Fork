@@ -310,6 +310,7 @@ async def admin_usage():
             "allow_tts": uk.allow_tts,
             "allow_comfyui": uk.allow_comfyui,
             "allow_mcp": uk.allow_mcp,
+            "mcp_allowed_urls": uk.mcp_allowed_urls,
             "ip": uk.ip,
             "limits": key_limits.limits_for_key(uk.key),
             "window_usage": key_limits.usage_snapshot(uk.key),

@@ -70,6 +70,9 @@ class UserKey(BaseModel):
     ``allow_comfyui`` gates the /v1/comfyui/* ComfyUI proxy and ``allow_mcp``
     gates the /v1/web/mcp/* MCP bridge for this key
     (opt-in per key; the legacy api_key/admin_key always have access).
+    ``mcp_allowed_urls`` optionally narrows the MCP URLs this key may reach
+    (same entry grammar as config mcp.allowed_urls; None/empty = inherit the
+    global boundary only; non-empty = intersection with the global list).
 
     Per-key abuse limits (None = fall back to config ``limits:`` defaults;
     0 = unlimited): max_tokens, max_prompt_tokens, token_budget_per_min/hour
@@ -89,6 +92,7 @@ class UserKey(BaseModel):
     allow_tts: bool = False
     allow_comfyui: bool = False
     allow_mcp: bool = False
+    mcp_allowed_urls: Optional[List[str]] = None
     max_tokens: Optional[int] = None
     max_prompt_tokens: Optional[int] = None
     token_budget_per_min: Optional[int] = None
@@ -328,6 +332,7 @@ def add_user_key(
     allow_tts: bool = False,
     allow_comfyui: bool = False,
     allow_mcp: bool = False,
+    mcp_allowed_urls: Optional[List[str]] = None,
     ip: Optional[str] = None,
     limits: Optional[dict] = None,
 ) -> UserKey:
@@ -335,7 +340,8 @@ def add_user_key(
     duplicate key. Persists immediately; effective without restart.
 
     ``ip`` (registrant client IP) is written once here and never mutated later.
-    ``limits`` optionally sets per-key abuse limits at creation."""
+    ``limits`` optionally sets per-key abuse limits at creation.
+    ``mcp_allowed_urls`` optionally narrows the key's MCP URLs at creation."""
     if AUTH_KEYS is None:
         raise ValueError("Auth is disabled; no key store")
     key = key or secrets.token_hex(16)
@@ -350,7 +356,8 @@ def add_user_key(
             key=key, user=user or "", banned=False,
             allow_embeddings=allow_embeddings, allow_rerank=allow_rerank,
             allow_vision=allow_vision, allow_tts=allow_tts,
-            allow_comfyui=allow_comfyui, allow_mcp=allow_mcp, ip=ip, **limit_fields,
+            allow_comfyui=allow_comfyui, allow_mcp=allow_mcp,
+            mcp_allowed_urls=mcp_allowed_urls or None, ip=ip, **limit_fields,
         )
         AUTH_KEYS.user_keys = AUTH_KEYS.user_keys + [uk]
         _persist_keys()
@@ -671,9 +678,14 @@ async def check_comfyui_permission():
         )
 
 
-def set_user_key_mcp(key: str, allowed: bool) -> bool:
+def set_user_key_mcp(key: str, allowed: bool, urls: Optional[List[str]] = None) -> bool:
     """Grant/revoke MCP-bridge access (/v1/web/mcp/*) for a user key. Returns
-    False if not found. Persists; effective on the next request (no restart)."""
+    False if not found. Persists; effective on the next request (no restart).
+
+    ``urls`` (when not None) also sets the key's MCP URL narrowing list:
+    [] clears the narrowing (inherit the global boundary only); a non-empty
+    list intersects with config mcp.allowed_urls. None leaves the list as-is
+    (backward compatible with {key, allowed}-only callers)."""
     if AUTH_KEYS is None:
         return False
     with _key_lock:
@@ -681,7 +693,10 @@ def set_user_key_mcp(key: str, allowed: bool) -> bool:
         new_list = []
         for uk in AUTH_KEYS.user_keys:
             if uk.key == key:
-                uk = uk.model_copy(update={"allow_mcp": allowed})
+                update = {"allow_mcp": allowed}
+                if urls is not None:
+                    update["mcp_allowed_urls"] = urls or None
+                uk = uk.model_copy(update=update)
                 found = True
             new_list.append(uk)
         if not found:
@@ -689,6 +704,20 @@ def set_user_key_mcp(key: str, allowed: bool) -> bool:
         AUTH_KEYS.user_keys = new_list
         _persist_keys()
     return True
+
+
+def mcp_urls_for_key(test_key: Optional[str]) -> Optional[List[str]]:
+    """The key's MCP URL narrowing list (None = inherit the global boundary
+    only). Legacy api/admin keys, auth-disabled servers and unknown keys have
+    no narrowing; the global allowlist still applies to everyone."""
+    if DISABLE_AUTH or AUTH_KEYS is None or test_key is None:
+        return None
+    if test_key in (AUTH_KEYS.api_key, AUTH_KEYS.admin_key):
+        return None
+    for uk in AUTH_KEYS.user_keys:
+        if uk.key == test_key:
+            return uk.mcp_allowed_urls or None
+    return None
 
 
 def mcp_allowed_for_key(test_key: Optional[str]) -> bool:

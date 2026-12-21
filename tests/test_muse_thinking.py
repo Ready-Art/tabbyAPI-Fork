@@ -137,9 +137,81 @@ def test_start_in_reasoning():
         _check(f"prefilled chunk={cs} content", c == "ANSWER")
 
 
+# Mirrors the container's is_muse block (backends/exllamav2/model.py). The Muse
+# template accepts ONLY low/medium/high/xhigh and RAISES on anything else, so
+# the /chat generators' reasoning_effort "none" must alias to the smallest
+# supported tier instead of 400ing every generator call.
+MUSE_ALIASES = {"high": "xhigh", "none": "low", "minimal": "low"}
+
+
+def test_effort_aliases():
+    print("Muse reasoning_effort aliases (generator tools fix):")
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    try:
+        from endpoints.OAI.utils import chat_completion as cc
+        from endpoints.OAI.types.chat_completion import (
+            ChatCompletionMessage, ChatCompletionRequest,
+        )
+    except ModuleNotFoundError as e:
+        # The request path pulls the full backend stack (torch); on GPU-free
+        # dev boxes this runs on the rig instead.
+        print(f"  SKIP  alias rendering ({e}); parser tests still ran")
+        return
+
+    async def render(effort):
+        captured = {}
+
+        async def fake_format(messages, template_vars):
+            captured.update(template_vars)
+            return "prompt", None, template_vars
+
+        container = SimpleNamespace(
+            force_enable_thinking=False, force_thought_block=False,
+            reasoning_effort_aliases=MUSE_ALIASES,
+        )
+        req = ChatCompletionRequest(
+            messages=[ChatCompletionMessage(content="hi")], reasoning_effort=effort
+        )
+        with (
+            patch.object(cc.model, "container", container),
+            patch.object(cc, "format_messages_with_template", fake_format),
+        ):
+            await cc.apply_chat_template(req)
+        return captured
+
+    for effort, want in (("none", "low"), ("minimal", "low"), ("high", "xhigh"),
+                         ("low", "low"), ("medium", "medium"), ("xhigh", "xhigh")):
+        vars_ = asyncio.run(render(effort))
+        _check(f"{effort} -> {want}", vars_["reasoning_effort"] == want)
+        _check(f"{effort} thinking on", vars_["enable_thinking"] is True)
+
+
+def test_detection():
+    print("Muse detection predicate:")
+    from common.transformers_utils import HuggingFaceConfig
+
+    def is_muse(cfg):
+        return (cfg.model_type or "").startswith("muse_glimmer") or any(
+            "museglimmer" in arch.lower() for arch in (cfg.architectures or [])
+        )
+
+    m = HuggingFaceConfig.model_validate(
+        {"architectures": ["MuseGlimmerForConditionalGeneration"], "model_type": "muse_glimmer"}
+    )
+    other = HuggingFaceConfig.model_validate(
+        {"architectures": ["LlamaForCausalLM"], "model_type": "llama"}
+    )
+    _check("muse detected", is_muse(m))
+    _check("llama not muse", not is_muse(other))
+
+
 if __name__ == "__main__":
     test_parse_toolcalls()
     test_channels()
     test_chunked()
     test_start_in_reasoning()
+    test_effort_aliases()
+    test_detection()
     print("\nALL MUSE THINKING TESTS PASS")

@@ -76,9 +76,20 @@ function characterBlock(c, persona, chars) {
   return parts.join("\n");
 }
 
-export function buildSystem(chat, characters, persona, books, kbSystem = "") {
+// The user's top-level system prompt: a per-chat override replaces the global
+// default; empty fields fall through. Returned trimmed ("" = none).
+export function effectiveTopSystem(chat, globalTop) {
+  const own = ((chat && chat.topSystem) || "").trim();
+  return own || (globalTop || "").trim();
+}
+
+export function buildSystem(chat, characters, persona, books, kbSystem = "", topSystem = "") {
+  // The top prompt sits ABOVE everything — including a full systemOverride.
+  const top = topSystem && topSystem.trim()
+    ? macros(topSystem, { persona, characters }) + "\n\n"
+    : "";
   if (chat.systemOverride && chat.systemOverride.trim()) {
-    return macros(chat.systemOverride, { persona, characters });
+    return top + macros(chat.systemOverride, { persona, characters });
   }
   const m = (t) => macros(t, { persona, characters });
   const blocks = [];
@@ -128,13 +139,13 @@ export function buildSystem(chat, characters, persona, books, kbSystem = "") {
     `Write in third person past or present tense consistently with the story. Never speak, act or decide for the user's persona. ` +
     `End the reply when the user is expected to act or speak.`
   );
-  return blocks.join("\n\n");
+  return top + blocks.join("\n\n");
 }
 
 // Append-only history → OAI messages. Lore/summary messages are ordinary
 // history items; nothing is ever reordered or removed here.
-export function buildMessages(chat, characters, persona, books, kbSystem = "") {
-  const msgs = [{ role: "system", content: buildSystem(chat, characters, persona, books, kbSystem) }];
+export function buildMessages(chat, characters, persona, books, kbSystem = "", topSystem = "") {
+  const msgs = [{ role: "system", content: buildSystem(chat, characters, persona, books, kbSystem, topSystem) }];
   for (const msg of chat.messages) {
     if (msg.role === "assistant") {
       const out = { role: "assistant", content: msg.content || "" };
@@ -158,8 +169,8 @@ export function estimateTokens(text, calib) {
   return Math.ceil(chars * (calib > 0 ? calib : 1 / 3.8));
 }
 
-export function chatTokenEstimate(chat, characters, persona, books, kbSystem = "") {
-  const sys = buildSystem(chat, characters, persona, books, kbSystem);
+export function chatTokenEstimate(chat, characters, persona, books, kbSystem = "", topSystem = "") {
+  const sys = buildSystem(chat, characters, persona, books, kbSystem, topSystem);
   let chars = sys.length;
   for (const m of chat.messages) chars += (m.content || "").length + 24; // role/template overhead
   const tokens = Math.ceil(chars * (chat.calib > 0 ? chat.calib : 1 / 3.8));

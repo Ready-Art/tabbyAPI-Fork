@@ -49,6 +49,7 @@ const S = {
   customModels: [], customLoaded: false, customLoading: false, customStatus: "",
   imgQueue: Promise.resolve(),
   autoAvatar: true, // global per-user pref: auto-generate avatars for new characters
+  topSystem: "", // global per-user pref: top-level roleplay system prompt (all chats)
   speakingMsg: null,
   pendingRoll: null, // { chatId, roll, judge, dc, attempt } — committed on Send
   diceTrayOpen: false,
@@ -543,6 +544,7 @@ async function loadData() {
   if (S.custom.enabled) S.bnet.enabled = false;
   S.customModels = []; S.customLoaded = false; S.customStatus = "";
   S.autoAvatar = (await store.getPref(S.ns, "autoAvatar", true)) !== false;
+  S.topSystem = (await store.getPref(S.ns, "topSystem", "")) || "";
   S.mcpServers = (await store.getPref(S.ns, "mcpServers", [])) || [];
   S.mcpTools = {};
   const savedMode = await store.getPref(S.ns, "chatMode", "roleplay");
@@ -1310,7 +1312,8 @@ function ctxStats() {
       budget: P.contextBudget(S.info, S.chat, activeContextLen()),
     };
   }
-  let used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks(), kbSystemFor(S.chat));
+  let used = P.chatTokenEstimate(S.chat, cast(), persona(), chatBooks(), kbSystemFor(S.chat),
+                                 P.effectiveTopSystem(S.chat, S.topSystem));
   const slot = C.assistantReplyCount(S.chat) + 1;
   if (castActive(S.chat) && S.chat.cast) {
     // Ephemeral request-time cast note (pure peek — no state mutation).
@@ -1362,7 +1365,8 @@ function updateCtxMeter() {
 function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbNote = "", kbSystem = "") {
   const s = chat.settings;
   const body = {
-    messages: P.buildMessages(chat, chars, pers, books, kbSystem),
+    messages: P.buildMessages(chat, chars, pers, books, kbSystem,
+                              P.effectiveTopSystem(chat, S.topSystem)),
   };
   const slot = C.assistantReplyCount(chat) + 1;
   const personaNote = PB.breakthroughBlock(
@@ -1654,6 +1658,16 @@ async function generateAssistant() {
         };
         chat.messages.push(rec);
         renderMessages();
+        // MCP runs ONLY through the TabbyAPI backend with full key permissions.
+        // BeaverNet/Custom API are browser-direct text endpoints with no MCP
+        // path — never execute tool calls their streams emit (defense in depth
+        // on top of the empty tool map assistantToolDefs returns for remotes).
+        if (remoteActive()) {
+          rec.content = "(not executed — MCP tools run only on the local TabbyAPI server)";
+          rec.isError = true;
+          rec.status = "error";
+          continue;
+        }
         const target = map[tc.name];
         const srv = target && S.mcpServers.find((s) => s.id === target.serverId);
         if (!srv) {
@@ -2269,7 +2283,8 @@ async function compactChat() {
     return;
   }
   const asst = isAssistant();
-  const estimate = asst ? A.assistantTokenEstimate(chat) : P.chatTokenEstimate(chat, cast(), persona(), chatBooks());
+  const estimate = asst ? A.assistantTokenEstimate(chat)
+    : P.chatTokenEstimate(chat, cast(), persona(), chatBooks(), "", P.effectiveTopSystem(chat, S.topSystem));
   const newTokens = estimate - (chat.lastCompactTokens || 0);
   if (chat.lastCompactTs && newTokens < 2000) {
     toast("Not enough new content since the last compaction (2000-token minimum).", "warn");
@@ -2295,7 +2310,7 @@ async function compactChat() {
         { role: "user", content: "Summarize the conversation so far into a dense working summary: the user's goals, key facts and decisions, code snippets or file paths that matter, tool results worth remembering, and the current task state. Plain prose, no preamble. Keep every fact that matters for continuing the work." },
       ]
     : [
-        { role: "system", content: P.buildSystem(chat, chars, pers, books) },
+        { role: "system", content: P.buildSystem(chat, chars, pers, books, "", P.effectiveTopSystem(chat, S.topSystem)) },
         ...toCompact.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content || "" })),
         { role: "user", content: "Summarize the story so far into a dense continuity summary: key events, revelations, relationships, emotional states, locations, unresolved threads and important items. Third person, plain prose, no preamble. Keep every fact that matters for continuing the story." },
       ];
@@ -2312,7 +2327,8 @@ async function compactChat() {
     ];
     chat.activated = [];
     chat.lastCompactTs = Date.now();
-    chat.lastCompactTokens = asst ? A.assistantTokenEstimate(chat) : P.chatTokenEstimate(chat, chars, pers, books);
+    chat.lastCompactTokens = asst ? A.assistantTokenEstimate(chat)
+      : P.chatTokenEstimate(chat, chars, pers, books, "", P.effectiveTopSystem(chat, S.topSystem));
     chat.turnsSinceCompact = 0;
     await saveChat();
     renderMessages();
@@ -2364,7 +2380,7 @@ async function continueStory(auto = false) {
   S.streaming = true;
   updateSendButton();
   const msgs = [
-    { role: "system", content: P.buildSystem(chat, chars, pers, books) },
+    { role: "system", content: P.buildSystem(chat, chars, pers, books, "", P.effectiveTopSystem(chat, S.topSystem)) },
     ...chat.messages.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content || "" })),
     { role: "user", content: `Summarize the ENTIRE story so far into one comprehensive continuity summary that fits within ${CONTINUE_SUMMARY_TOKENS} tokens. Third person, plain prose, no preamble. Cover the full sequence of key events and revelations; every character's arc, relationships, emotional state and current goals; locations and world facts that matter; unresolved threads, promises, secrets and important items; and the exact current scene state (where everyone is, what just happened, what is pending). The story will continue from this summary plus the most recent replies — keep every fact that matters for continuing it seamlessly. Be dense but complete; never exceed ${CONTINUE_SUMMARY_TOKENS} tokens.` },
   ];
@@ -2386,6 +2402,7 @@ async function continueStory(auto = false) {
       settings: JSON.parse(JSON.stringify(chat.settings)),
     });
     sub.systemOverride = chat.systemOverride || "";
+    sub.topSystem = chat.topSystem || "";
     sub.charJoinReply = { ...(chat.charJoinReply || {}) };
     sub.cast = chat.cast ? JSON.parse(JSON.stringify(chat.cast)) : null;
     sub.castDismissed = [...(chat.castDismissed || [])];
@@ -2703,6 +2720,41 @@ function queueAutoAvatar(c, persona = false) {
   });
 }
 
+// Manual avatar generation from the character / persona editor. Rides the
+// serialized image queue like every other generation; the result lands in
+// the editor's avatar preview (persisted on Save) and in the gallery.
+// Unlike auto-avatar this replaces an existing avatar on demand. onDone
+// receives the downscaled data-URL, or null on failure.
+function queueEditorAvatar(entity, persona, onDone) {
+  if (!S.feat.comfyui) {
+    toast("ComfyUI is not available on this server / for your key.", "warn");
+    onDone(null);
+    return;
+  }
+  const s = S.chat ? S.chat.settings : {};
+  const preset = M.IMAGE_PRESETS.portrait;
+  const prompt = portraitPrompt(entity, null);
+  S.imgQueue = S.imgQueue.then(async () => {
+    try {
+      const blob = await M.generateImage({
+        prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
+        width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
+      }, () => {});
+      await store.putAsset(S.ns, {
+        id: store.uid(), ns: S.ns, kind: "portrait",
+        chatId: S.chat ? S.chat.id : null, characterId: persona ? null : entity.id, emotion: null,
+        prompt, blob, createdAt: Date.now(),
+      });
+      const av = await M.downscaleImage(blob, persona ? 256 : 512, 0.9);
+      toast(`Avatar generated for ${entity.name || (persona ? "persona" : "character")}.`, "ok");
+      onDone(av);
+    } catch (e) {
+      toast("Avatar: " + api.featureNotice(e), "bad", 7000);
+      onDone(null);
+    }
+  });
+}
+
 async function gallery() {
   const assets = (await store.allByNs("assets", S.ns)).sort((a, b) => b.createdAt - a.createdAt);
   const { root, close } = modal(
@@ -2840,7 +2892,7 @@ function mcpServerRow(srv) {
     </div>
     <div class="mcp-btns">
       <label class="check" title="Use this server's tools in assistant chats"><input type="checkbox" data-mcp-enable="${srv.id}" ${srv.enabled !== false ? "checked" : ""}></label>
-      <button class="icon-btn mcp-test" data-id="${srv.id}" title="Test connection / refresh tools">🔌</button>
+      <button class="icon-btn mcp-test" data-id="${srv.id}" ${mcpAvailable() ? "" : "disabled"} title="${mcpAvailable() ? "Test connection / refresh tools" : "MCP needs a TabbyAPI login with MCP access (allow_mcp)"}">🔌</button>
       <button class="icon-btn mcp-edit" data-id="${srv.id}" title="Edit">✎</button>
       <button class="icon-btn mcp-del" data-id="${srv.id}" title="Remove">🗑</button>
     </div>
@@ -2885,8 +2937,9 @@ function mcpServerDialog(existing) {
      <label>Headers (one per line, "Name: value")</label>
      <textarea id="mcp-headers" rows="3" placeholder="Authorization: Bearer …">${h(A.headersToText(srv.headers))}</textarea>
      <div class="msg" id="mcp-test-status"></div>
+     ${mcpAvailable() ? "" : `<p class="dim small">Testing needs a TabbyAPI login with MCP access — the bridge runs only on this server, never through BeaverNet/Custom API.</p>`}
      <div class="modal-actions">
-       <button class="secondary" id="mcp-test-btn">Test connection</button>
+       <button class="secondary" id="mcp-test-btn" ${mcpAvailable() ? "" : "disabled"}>Test connection</button>
        <span class="spacer"></span>
        <button class="secondary" data-close>Cancel</button>
        <button class="primary" id="mcp-save">${existing ? "Save" : "Add"}</button>
@@ -3153,6 +3206,12 @@ function panelScene() {
   const s = S.chat.settings;
   const persOptions = S.personas.map((p) => `<option value="${p.id}" ${S.chat.personaId === p.id ? "selected" : ""}>${h(p.name)}</option>`).join("");
   return `
+    <h4>Top system prompt</h4>
+    <label>Global — every roleplay chat</label>
+    <textarea id="top-global" rows="3" placeholder="Prepended to the system prompt of ALL roleplay chats, above everything else. Empty = none.">${h(S.topSystem)}</textarea>
+    <label>This chat — overrides the global</label>
+    <textarea data-set="topSystem" rows="3" placeholder="Empty = use the global top prompt. Non-empty replaces it for this chat only.">${h(S.chat.topSystem || "")}</textarea>
+    <p class="dim small">Sits at the very top of the system message — above the roleplay engine instructions and any override below. {{user}}/{{char}} macros work. Assistant mode is unaffected.</p>
     <h4>Universe</h4>
     <textarea data-set="universe" rows="4" placeholder="The world the roleplay takes place in…">${h(S.chat.universe)}</textarea>
     <h4>Persona (you)</h4>
@@ -3202,7 +3261,7 @@ function panelCast() {
       </div>
       <div class="cast-btns">
         <button class="icon-btn cast-edit" title="Edit character">✎</button>
-        <button class="icon-btn cast-portrait" title="Generate portrait">🎨</button>
+        <button class="icon-btn cast-portrait" ${S.feat.comfyui ? "" : "disabled"} title="${S.feat.comfyui ? "Generate portrait" : "ComfyUI unavailable — needs a TabbyAPI key with ComfyUI access"}">🎨</button>
         <button class="icon-btn cast-remove" title="Remove from chat">✕</button>
       </div>
     </div>
@@ -3423,18 +3482,30 @@ function panelKnowledge() {
 function panelImages() {
   const s = S.chat.settings;
   const chars = cast();
+  // Image generation runs ONLY through the TabbyAPI ComfyUI proxy with full
+  // key permissions (allow_comfyui) — never through BeaverNet/Custom API.
+  const comfy = !!S.feat.comfyui;
+  const serverComfy = !!(S.info && S.info.aux_models && S.info.aux_models.comfyui
+                         && S.info.aux_models.comfyui.loaded);
+  const gateNote = comfy ? "" : (S.bnetOnly
+    ? `<p class="cast-warning">Image generation needs a TabbyAPI login with ComfyUI access (BeaverNet-only mode is text chat).</p>`
+    : serverComfy
+      ? `<p class="cast-warning">Your key lacks ComfyUI access — an admin can grant it on the console's Keys tab (Comfy column).</p>`
+      : `<p class="cast-warning">ComfyUI image generation is unavailable on this server.</p>`);
+  const dis = comfy ? "" : "disabled";
   return `
+    ${gateNote}
     <h4>Generate</h4>
     <div class="row wrap">
-      <button class="secondary small" id="img-scene">🌄 Scene image</button>
-      <button class="secondary small" id="img-bg">🏞 Background</button>
+      <button class="secondary small" id="img-scene" ${dis}>🌄 Scene image</button>
+      <button class="secondary small" id="img-bg" ${dis}>🏞 Background</button>
     </div>
     ${chars.map((c) => {
       const emo = S.chat.emotions[c.name];
       return `<div class="img-char-row"><span>${h(c.name)}</span>
-        <button class="secondary small img-portrait" data-id="${c.id}">Portrait</button>
+        <button class="secondary small img-portrait" data-id="${c.id}" ${dis}>Portrait</button>
         <select class="img-emo" data-id="${c.id}">${P.EMOTIONS.map((e) => `<option ${emo && emo.emotion === e ? "selected" : ""}>${e}</option>`).join("")}</select>
-        <button class="secondary small img-emo-gen" data-id="${c.id}">Emotion sprite</button>
+        <button class="secondary small img-emo-gen" data-id="${c.id}" ${dis}>Emotion sprite</button>
       </div>`;
     }).join("")}
     <h4>Settings</h4>
@@ -3448,7 +3519,7 @@ function panelImages() {
     </div>
     <label class="check"><input type="checkbox" id="img-auto-avatar" ${S.autoAvatar ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Auto-generate avatars for new characters &amp; personas (all chats)${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
     <label class="check"><input type="checkbox" data-set="imgReplyScene" ${s.imgReplyScene ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Scene image on every reply — generation starts before the reply, from your action + the scene${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
-    <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""}> Auto scene image every N turns</label>
+    <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Auto scene image every N turns${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
     <div class="grid2"><div><label>N turns</label><input type="number" data-set="imgAutoSceneEvery" data-num="1" min="2" max="100" value="${s.imgAutoSceneEvery || 10}"></div></div>
     <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). The style mode applies to every image — portraits, scenes, backgrounds, avatars and per-reply images; line art is the default. New characters and personas get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. The per-reply scene image shows what is happening in the scene, appears above the reply when ready and never delays the text; it supersedes the every-N-turn option. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
     <button class="secondary small" id="img-gallery">Open gallery</button>`;
@@ -3651,7 +3722,7 @@ function panelAdvanced() {
     <div class="kv"><div><span>Signed in as</span><span>${h(S.keyLabel)}</span></div>
     <div><span>Storage namespace</span><span class="mono small">${h(S.ns.slice(0, 12))}…</span></div></div>
     ${S.bnetOnly ? `
-    <p class="dim small"><strong>BeaverNet-only mode.</strong> LLM chat works; embeddings, rerank, vision, TTS and image generation are disabled. Log into the TabbyAPI server to unlock them.</p>
+    <p class="dim small"><strong>BeaverNet-only mode.</strong> LLM chat works; embeddings, rerank, vision, TTS, image generation and MCP tools are disabled. Log into the TabbyAPI server to unlock them.</p>
     <div class="row wrap">
       <button class="primary small" id="key-login-server">Login to TabbyAPI server</button>
       <button class="secondary small" id="key-logout">Sign out</button>
@@ -3677,7 +3748,7 @@ function bindPanel(body) {
       else if (inp.dataset.num) val = parseFloat(inp.value) || 0;
       else val = inp.value;
       if (key === "personaId") S.chat.personaId = val || null;
-      else if (key === "universe" || key === "narrationPrompt" || key === "systemOverride" || key === "narrationMode" || key === "systemPrompt") S.chat[key] = val;
+      else if (key === "universe" || key === "narrationPrompt" || key === "systemOverride" || key === "narrationMode" || key === "systemPrompt" || key === "topSystem") S.chat[key] = val;
       else if (key === "compactThreshold") S.chat.settings.compactThreshold = Math.min(0.95, Math.max(0.5, val / 100));
       else S.chat.settings[key] = val;
       if (key === "reasoningEffort") renderComposerOpts();
@@ -3858,6 +3929,12 @@ function bindPanel(body) {
     if (customActive() && customBase() && !S.customLoaded && !S.customLoading) refreshCustomModels();
   }
   on("narration-reset", async () => { S.chat.narrationPrompt = ""; await saveChat(); renderPanel(); });
+  const topGlobal = body.querySelector("#top-global");
+  if (topGlobal) topGlobal.addEventListener("change", async () => {
+    S.topSystem = topGlobal.value;
+    await store.setPref(S.ns, "topSystem", S.topSystem);
+    updateCtxMeter();
+  });
   on("compact-now", compactChat);
   on("continue-story", () => continueStory());
   on("cast-add", async () => {
@@ -4690,35 +4767,49 @@ function characterEditor(existing) {
      <div class="char-editor">
       <div class="ce-left">
         <div id="ce-avatar">${avatarHtml(c, 96)}</div>
-        <button class="secondary small" id="ce-avatar-btn">Upload avatar</button>
+        <div class="ce-avatar-btns">
+          <button class="secondary small" id="ce-avatar-btn">Upload avatar</button>
+          <button class="secondary small" id="ce-avatar-gen" ${S.feat.comfyui ? "" : "disabled"} title="${S.feat.comfyui ? "Generate a portrait with ComfyUI (uses the fields on the right)" : "ComfyUI unavailable on this server / for your key"}">Generate avatar</button>
+        </div>
         <label>Name</label><input id="ce-name" maxlength="80" value="${h(c.name)}">
         <label>Color</label><input id="ce-color" type="color" value="${validColor(c.color) || "#e8a33d"}">
-        <label>Voice (TTS)</label><select id="ce-voice"><option value="">narrator default</option>${voiceOpts}</select>
-        <label>Voice tone / instruct (optional)</label><input id="ce-instruct" maxlength="200" value="${h(c.voiceInstruct || "")}" placeholder="e.g. calm and warm, slightly whispering">
+        <h4>Voice (TTS)</h4>
+        <label>Voice</label><select id="ce-voice"><option value="">narrator default</option>${voiceOpts}</select>
+        <label>Tone / instruct (optional)</label><input id="ce-instruct" maxlength="200" value="${h(c.voiceInstruct || "")}" placeholder="e.g. calm and warm, slightly whispering">
         <label>Lorebook</label><select id="ce-book"><option value="">— none —</option>${bookOpts}</select>
       </div>
       <div class="ce-right">
-        <label>Description</label><textarea id="ce-desc" rows="4">${h(c.description)}</textarea>
-        <label>Backstory (formative history)</label><textarea id="ce-backstory" rows="3">${h(c.backstory || "")}</textarea>
-        <label>Personality</label><textarea id="ce-pers" rows="3">${h(c.personality)}</textarea>
-        <label>Speech style (voice, tics, signature lines)</label><textarea id="ce-speech" rows="2">${h(c.speechStyle || "")}</textarea>
-        <label>Inner personality (hidden motives)</label><textarea id="ce-inner" rows="2">${h(c.innerPersonality)}</textarea>
-        <label class="check"><input type="checkbox" id="ce-breakthrough" ${c.personaBreakthrough ? "checked" : ""}> Persona breakthrough — withhold the inner persona from the profile and let it surface from the breakthrough turn (Cast tab)</label>
-        <label>Relationships (allies, rivals, debts, family)</label><textarea id="ce-rel" rows="2">${h(c.relationships || "")}</textarea>
-        <label>Appearance (for image generation)</label><textarea id="ce-appear" rows="2">${h(c.appearance)}</textarea>
-        <h4>Outfit</h4>
-        <label>Homewear</label><textarea id="ce-outfit-home" rows="1">${h(c.outfitHomewear || "")}</textarea>
-        <label>Workwear</label><textarea id="ce-outfit-work" rows="1">${h(c.outfitWorkwear || "")}</textarea>
-        <label>Sleepwear</label><textarea id="ce-outfit-sleep" rows="1">${h(c.outfitSleepwear || "")}</textarea>
-        <label>Tops</label><textarea id="ce-outfit-tops" rows="1">${h(c.outfitTops || "")}</textarea>
-        <label>Bottoms</label><textarea id="ce-outfit-bottoms" rows="1">${h(c.outfitBottoms || "")}</textarea>
-        <h4>Accessories &amp; tastes</h4>
-        <label>Accessories</label><textarea id="ce-accessories" rows="2">${h(c.accessories || "")}</textarea>
-        <label>Favorite food &amp; drinks</label><textarea id="ce-fav-food" rows="2">${h(c.favoriteFoods || "")}</textarea>
-        <label>Disliked food &amp; drinks</label><textarea id="ce-dis-food" rows="2">${h(c.dislikedFoods || "")}</textarea>
-        <label>Scenario</label><textarea id="ce-scen" rows="2">${h(c.scenario)}</textarea>
-        <label>First message</label><textarea id="ce-first" rows="3">${h(c.firstMessage)}</textarea>
-        <label>Example dialogue</label><textarea id="ce-ex" rows="3">${h(c.exampleDialogue)}</textarea>
+        <div class="ce-group">
+          <h4>Profile</h4>
+          <label>Description</label><textarea id="ce-desc" rows="4">${h(c.description)}</textarea>
+          <label>Backstory (formative history)</label><textarea id="ce-backstory" rows="3">${h(c.backstory || "")}</textarea>
+          <label>Personality</label><textarea id="ce-pers" rows="3">${h(c.personality)}</textarea>
+          <label>Speech style (voice, tics, signature lines)</label><textarea id="ce-speech" rows="2">${h(c.speechStyle || "")}</textarea>
+          <label>Inner personality (hidden motives)</label><textarea id="ce-inner" rows="2">${h(c.innerPersonality)}</textarea>
+          <label class="check"><input type="checkbox" id="ce-breakthrough" ${c.personaBreakthrough ? "checked" : ""}> Persona breakthrough — withhold the inner persona from the profile and let it surface from the breakthrough turn (Cast tab)</label>
+          <label>Relationships (allies, rivals, debts, family)</label><textarea id="ce-rel" rows="2">${h(c.relationships || "")}</textarea>
+        </div>
+        <div class="ce-group">
+          <h4>Scenario &amp; dialogue</h4>
+          <label>Scenario</label><textarea id="ce-scen" rows="2">${h(c.scenario)}</textarea>
+          <label>First message</label><textarea id="ce-first" rows="3">${h(c.firstMessage)}</textarea>
+          <label>Example dialogue</label><textarea id="ce-ex" rows="3">${h(c.exampleDialogue)}</textarea>
+        </div>
+        <div class="ce-group">
+          <h4>Appearance (image generation)</h4>
+          <label>Appearance</label><textarea id="ce-appear" rows="2">${h(c.appearance)}</textarea>
+          <label>Outfit — homewear</label><textarea id="ce-outfit-home" rows="1">${h(c.outfitHomewear || "")}</textarea>
+          <label>Outfit — workwear</label><textarea id="ce-outfit-work" rows="1">${h(c.outfitWorkwear || "")}</textarea>
+          <label>Outfit — sleepwear</label><textarea id="ce-outfit-sleep" rows="1">${h(c.outfitSleepwear || "")}</textarea>
+          <label>Outfit — tops</label><textarea id="ce-outfit-tops" rows="1">${h(c.outfitTops || "")}</textarea>
+          <label>Outfit — bottoms</label><textarea id="ce-outfit-bottoms" rows="1">${h(c.outfitBottoms || "")}</textarea>
+          <label>Accessories</label><textarea id="ce-accessories" rows="2">${h(c.accessories || "")}</textarea>
+        </div>
+        <div class="ce-group">
+          <h4>Tastes</h4>
+          <label>Favorite food &amp; drinks</label><textarea id="ce-fav-food" rows="2">${h(c.favoriteFoods || "")}</textarea>
+          <label>Disliked food &amp; drinks</label><textarea id="ce-dis-food" rows="2">${h(c.dislikedFoods || "")}</textarea>
+        </div>
       </div>
      </div>
      <div class="modal-actions">
@@ -4736,6 +4827,25 @@ function characterEditor(existing) {
     if (!f) return;
     avatar = await M.downscaleImage(f, 512, 0.9);
     root.querySelector("#ce-avatar").innerHTML = `<img class="avatar" style="width:96px;height:96px" src="${h(avatar)}">`;
+  });
+  const ceGen = root.querySelector("#ce-avatar-gen");
+  ceGen.addEventListener("click", () => {
+    // Prompt from the CURRENT form values (unsaved edits included).
+    const snap = {
+      ...c,
+      name: root.querySelector("#ce-name").value.trim() || c.name,
+      description: root.querySelector("#ce-desc").value,
+      appearance: root.querySelector("#ce-appear").value,
+    };
+    ceGen.disabled = true;
+    ceGen.textContent = "Generating…";
+    queueEditorAvatar(snap, false, (av) => {
+      ceGen.disabled = !S.feat.comfyui;
+      ceGen.textContent = "Generate avatar";
+      if (!av) return;
+      avatar = av;
+      root.querySelector("#ce-avatar").innerHTML = `<img class="avatar" style="width:96px;height:96px" src="${h(avatar)}">`;
+    });
   });
   root.querySelector("#ce-save").addEventListener("click", async () => {
     const name = root.querySelector("#ce-name").value.trim();
@@ -4889,7 +4999,10 @@ function personaEditor(existing) {
   const { root, close } = modal(
     `<h3>${existing ? "Edit" : "New"} persona</h3>
      <div id="pe-avatar">${avatarHtml(p, 72)}</div>
-     <button class="secondary small" id="pe-avatar-btn">Upload avatar</button>
+     <div class="ce-avatar-btns">
+       <button class="secondary small" id="pe-avatar-btn">Upload avatar</button>
+       <button class="secondary small" id="pe-avatar-gen" ${S.feat.comfyui ? "" : "disabled"} title="${S.feat.comfyui ? "Generate a portrait with ComfyUI" : "ComfyUI unavailable on this server / for your key"}">Generate avatar</button>
+     </div>
      <label>Name ({{user}})</label><input id="pe-name" maxlength="80" value="${h(p.name)}">
      <label>Description</label><textarea id="pe-desc" rows="5">${h(p.description)}</textarea>
      <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="pe-save">Save</button></div>`
@@ -4900,6 +5013,23 @@ function personaEditor(existing) {
     if (!f) return;
     avatar = await M.downscaleImage(f, 256, 0.9);
     root.querySelector("#pe-avatar").innerHTML = `<img class="avatar" style="width:72px;height:72px" src="${h(avatar)}">`;
+  });
+  const peGen = root.querySelector("#pe-avatar-gen");
+  peGen.addEventListener("click", () => {
+    const snap = {
+      ...p,
+      name: root.querySelector("#pe-name").value.trim() || p.name,
+      description: root.querySelector("#pe-desc").value,
+    };
+    peGen.disabled = true;
+    peGen.textContent = "Generating…";
+    queueEditorAvatar(snap, true, (av) => {
+      peGen.disabled = !S.feat.comfyui;
+      peGen.textContent = "Generate avatar";
+      if (!av) return;
+      avatar = av;
+      root.querySelector("#pe-avatar").innerHTML = `<img class="avatar" style="width:72px;height:72px" src="${h(avatar)}">`;
+    });
   });
   root.querySelector("#pe-save").addEventListener("click", async () => {
     const name = root.querySelector("#pe-name").value.trim();

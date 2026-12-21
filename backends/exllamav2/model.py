@@ -1088,7 +1088,17 @@ class ExllamaV2Container(BaseModelContainer):
             "museglimmer" in arch.lower() for arch in (_hf_cfg.architectures or [])
         )
         if self.is_muse:
-            self.reasoning_effort_aliases = {"high": "xhigh"}
+            # The Muse template accepts ONLY low/medium/high/xhigh and raises on
+            # anything else -- there is no "off" tier. OAI "high" -> "xhigh";
+            # "none"/"minimal" (the /chat generators' JSON-only calls) -> "low",
+            # the smallest supported reasoning strength (8). The channel parser
+            # keeps that brief thought in reasoning_content, so content stays
+            # clean JSON for the generators.
+            self.reasoning_effort_aliases = {
+                "high": "xhigh",
+                "none": "low",
+                "minimal": "low",
+            }
             if (
                 self.reasoning
                 and self.reasoning_start_token == "<think>"

@@ -111,7 +111,8 @@ class ReasoningEffortTests(unittest.IsolatedAsyncioTestCase):
             captured.update(template_vars)
             return "prompt", None, template_vars
 
-        container = SimpleNamespace(force_enable_thinking=force_enable_thinking)
+        container = SimpleNamespace(force_enable_thinking=force_enable_thinking,
+                                    force_thought_block=False)
         with (
             patch.object(cc.model, "container", container),
             patch.object(cc, "format_messages_with_template", fake_format),
