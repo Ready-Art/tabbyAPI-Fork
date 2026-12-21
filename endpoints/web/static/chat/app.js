@@ -34,6 +34,7 @@ const S = {
   // Files panel (assistant file viewer over MCP list_files/read_file).
   // Runtime-only state; seq guards against out-of-order responses.
   files: { serverId: null, path: ".", dir: null, file: null, loading: false, error: "", shown: A.FILE_PAGE_LINES, mdPreview: true, editing: false, seq: 0 },
+  recentFiles: [], // assistant: files the agent touched this session [{serverId,path,ts}], most-recent first
   // Knowledge browser current directory: null = library root; else {docId, dir}
   // where dir is a folder path RELATIVE to that document's root ("" = doc root).
   // Fed to the LLM (awareness) and used to scope semantic retrieval.
@@ -358,12 +359,60 @@ function embedModelId() {
 // Ephemeral KB block for this turn: semantic excerpts (scoped to the active
 // knowledge folder) plus an awareness line telling the model where the user is
 // browsing. Empty when nothing retrieved and no folder is active.
-async function kbContextFor(chat) {
+async function kbContextForWithHits(chat) {
   const hits = await K.retrieveKB(chat, chatKnowledge(chat), K.latestUserText(chat), embedModelId(), null, kbScope());
   let block = K.buildKBContextBlock(hits);
   const label = kbCwdLabel();
   if (label) block = `[Knowledge base — user is currently browsing: ${label}]` + (block ? "\n" + block : "\n(no matching excerpts in this folder)");
-  return block;
+  return { block, hits };
+}
+async function kbContextFor(chat) {
+  return (await kbContextForWithHits(chat)).block;
+}
+
+// ---------------------------------------------------------------- assistant UX
+// Live activity banner above the transcript (assistant agent loop only).
+function setActivity(text) {
+  const el = $("agent-activity");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = false;
+}
+function clearActivity() {
+  const el = $("agent-activity");
+  if (el) { el.hidden = true; el.textContent = ""; }
+}
+
+// Session "Recent files" quick list (files the agent read/wrote/edited/showed).
+function trackRecentFile(serverId, path) {
+  if (!serverId || !path) return;
+  const list = S.recentFiles;
+  const i = list.findIndex((x) => x.serverId === serverId && x.path === path);
+  if (i >= 0) list.splice(i, 1);
+  list.unshift({ serverId, path, ts: Date.now() });
+  if (list.length > 20) list.length = 20;
+  if (isAssistant() && S.panelTab === "files") renderPanel();
+}
+
+// Clickable sandbox-cwd chip: opens the Files panel at the browsed directory.
+function updateSandboxChip() {
+  const el = $("sandbox-chip");
+  if (!el) return;
+  const dir = isAssistant() ? sandboxCwd() : "";
+  if (!dir || !mcpAvailable()) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = `<button class="sandbox-crumb mono" id="sandbox-open" title="Open this directory in the Files panel">📁 ${h(dir)}</button>`;
+  const b = el.querySelector("#sandbox-open");
+  if (b) b.addEventListener("click", () => openSandboxDir(dir));
+}
+function openSandboxDir(dir) {
+  const srv = fileServer() || S.mcpServers.find((s) => s.enabled !== false);
+  if (!srv) { toast("Connect an MCP server in ⚙ → Tools first.", "warn"); return; }
+  S.files.serverId = srv.id;
+  S.panelTab = "files";
+  $("panel").classList.add("open");
+  renderPanel();
+  void loadFileDir(dir || ".");
 }
 function castByName(name) {
   const n = (name || "").toLowerCase();
@@ -1148,22 +1197,43 @@ function toolCardHtml(m) {
   const badge = status === "running" ? '<span class="tool-status running">running…</span>'
     : status === "error" ? '<span class="tool-status error">✗ failed</span>'
     : '<span class="tool-status ok">✓ done</span>';
-  const args = JSON.stringify(toolCallArgs(S.chat, m.toolCallId), null, 2);
-  const result = m.content || (status === "running" ? "…" : "(empty result)");
+  const callArgs = toolCallArgs(S.chat, m.toolCallId);
+  const args = JSON.stringify(callArgs, null, 2);
+  const { label, icon, base } = A.toolLabel(m.name);
+  const keyArg = A.toolKeyArg(m.name, callArgs);
+  const keyShort = keyArg.length > 90 ? keyArg.slice(0, 90) + "…" : keyArg;
+  const keyHtml = keyArg ? `<span class="tool-keyarg mono" title="${h(keyArg)}">${h(keyShort)}</span>` : "";
+  const isCmd = base === "run_command";
+  const cmd = isCmd ? (m.cmd || A.parseCommandResult(m.content || "")) : null;
+  const exitBadge = isCmd && cmd && cmd.exitCode != null && status !== "running"
+    ? (cmd.exitCode === 0 ? '<span class="tool-status ok">✓ exit 0</span>'
+      : `<span class="tool-status error">✗ exit ${cmd.exitCode}</span>`) : "";
   const images = m.images && m.images.length
     ? `<div class="msg-images tool-images">${m.images.map((u) => `<img src="${h(u)}" alt="tool image" title="Click to enlarge">`).join("")}</div>`
     : "";
-  const baseTool = String(m.name || "").split("__").pop();
-  const fileBtn = (baseTool === "read_file" || baseTool === "display_file") && status === "ok"
+  const fileBtn = (base === "read_file" || base === "display_file") && status === "ok"
     ? `<button class="icon-btn act-file" data-id="${m.id}" title="Open in Files viewer">📂</button>` : "";
+  // Command output: labeled stdout/stderr, auto-open while running AND when done.
+  const openResult = status !== "ok" || isCmd;
+  let resultDetails;
+  if (isCmd && cmd) {
+    const out = cmd.stdout ? `<div class="cmd-stream"><span class="cmd-label dim small">stdout</span><pre>${h(cmd.stdout)}</pre></div>` : "";
+    const err = cmd.stderr ? `<div class="cmd-stream"><span class="cmd-label dim small">stderr</span><pre class="cmd-err">${h(cmd.stderr)}</pre></div>` : "";
+    const body = (out || err) ? out + err : `<pre>${h(status === "running" ? "…" : "(no output)")}</pre>`;
+    resultDetails = `<details class="tool-result" ${openResult ? "open" : ""}><summary>Output${m.isError ? " (error)" : ""}</summary>${body}</details>`;
+  } else {
+    const result = m.content || (status === "running" ? "…" : "(empty result)");
+    resultDetails = `<details class="tool-result" ${openResult ? "open" : ""}><summary>Result${m.isError ? " (error)" : ""}</summary><pre>${h(result)}</pre></details>`;
+  }
   return `<div class="msg tool" data-id="${m.id}">
     <div class="tool-card st-${status}">
-      <div class="tool-head">🔧 <span class="tool-name">${h(m.name || "tool")}</span> ${badge}
+      <div class="tool-head"><span class="tool-icon">${icon}</span> <span class="tool-name" title="${h(m.name || "tool")}">${h(label)}</span> ${keyHtml} ${badge}${exitBadge}
         <span class="spacer"></span>
         ${fileBtn}<button class="icon-btn act-del" data-id="${m.id}" title="Delete result">🗑</button></div>
+      <div class="tool-rawname dim small mono">${h(m.name || "tool")}</div>
       <details class="tool-args"><summary>Arguments</summary><pre>${h(args)}</pre></details>
       ${m.diff ? A.diffHtml(m.diff) : ""}
-      <details class="tool-result" ${status !== "ok" ? "open" : ""}><summary>Result${m.isError ? " (error)" : ""}</summary><pre>${h(result)}</pre></details>
+      ${resultDetails}
       ${images}
     </div>
   </div>`;
@@ -1191,6 +1261,14 @@ function assistantMsgHtml(m, isLastAssistant) {
   const thinking = m.reasoning
     ? `<details class="thought"><summary>💭 Thinking</summary><div class="md">${mdAssistant(m.reasoning)}</div></details>`
     : "";
+  // Display-only record of the knowledge injected this turn (never sent to the
+  // model — buildAssistantMessages ignores it, so the prompt cache stays intact).
+  const kbUsed = (!isUser && Array.isArray(m.kbUsed) && m.kbUsed.length)
+    ? `<details class="thought kb-used"><summary>📚 Knowledge used (${m.kbUsed.length})</summary><div class="kb-used-list">${m.kbUsed.map((k) =>
+        `<div class="kb-used-item"><span class="kb-used-name">${k.full ? "📗" : "📄"} ${h(k.name)}${k.path && k.path !== k.name ? " · " + h(k.path) : ""}</span>${k.full
+          ? '<span class="dim small">full context</span>'
+          : `<span class="dim small">${k.score != null ? "score " + Number(k.score).toFixed(2) : ""}</span><div class="kb-used-snippet dim small">${h(k.snippet || "")}</div>`}</div>`).join("")}</div></details>`
+    : "";
   const usage = m.usage
     ? `<span class="dim small">${m.usage.completion_tokens || 0} tok${m.usage.completion_tokens_per_sec ? " · " + Number(m.usage.completion_tokens_per_sec).toFixed(1) + " t/s" : ""}${m.bnetModel ? " · via " + h(m.bnetModel) : ""}</span>`
     : m.bnetModel ? `<span class="dim small">via ${h(m.bnetModel)}</span>` : "";
@@ -1209,7 +1287,7 @@ function assistantMsgHtml(m, isLastAssistant) {
       </div>`;
   return `<div class="msg ${m.role}" data-id="${m.id}">
     <div class="msg-head"><span class="msg-name">${h(name)}</span>${usage}</div>
-    ${thinking}<div class="msg-body">${bodyHtml || '<span class="dim">…</span>'}</div>${actions}
+    ${thinking}${kbUsed}<div class="msg-body">${bodyHtml || '<span class="dim">…</span>'}</div>${actions}
   </div>`;
 }
 
@@ -1323,6 +1401,7 @@ function renderMessages() {
   box.scrollTop = box.scrollHeight;
   applyBackground();
   hydrateSceneImages();
+  updateSandboxChip();
 }
 
 // Load any per-reply scene images not yet in the URL cache (e.g. after a
@@ -1711,7 +1790,12 @@ async function generateAssistant() {
   // retrieval for the turn, reused across the agent loop's rounds. Also tell the
   // model which live Open-Terminal sandbox directory the Files panel is browsing.
   const kbSystem = kbSystemFor(chat);
-  let kbNote = await kbContextFor(chat);
+  const kbRes = await kbContextForWithHits(chat);
+  let kbNote = kbRes.block;
+  // Display-only record of what knowledge this turn injected (semantic excerpts
+  // + full-context docs); attached to the first assistant record of the turn.
+  const kbUsed = kbRes.hits.map((x) => ({ name: x.name, path: x.path, score: x.score, snippet: (x.text || "").slice(0, 200) }));
+  for (const d of chatKnowledge(chat)) if (d.fullContext && K.docText(d).trim()) kbUsed.push({ name: d.name, full: true });
   const sb = sandboxCwd();
   if (sb) kbNote = (kbNote ? kbNote + "\n\n" : "") + `[Sandbox — user is currently browsing directory: ${sb}]`;
   let errored = false;
@@ -1727,8 +1811,10 @@ async function generateAssistant() {
         id: store.uid(), role: "assistant", kind: "normal",
         content: "", reasoning: "", logprobs: [], ts: Date.now(),
       };
+      if (round === 0 && kbUsed.length) asst.kbUsed = kbUsed;
       chat.messages.push(asst);
       renderMessages();
+      setActivity(`Agent round ${round + 1}/${maxRounds} · thinking…`);
       let lastPaint = 0;
       const paint = () => {
         const now = performance.now();
@@ -1793,6 +1879,7 @@ async function generateAssistant() {
         };
         chat.messages.push(rec);
         renderMessages();
+        setActivity(`Agent round ${round + 1}/${maxRounds} · ${A.toolLabel(tc.name).label}…`);
         // MCP runs ONLY through the TabbyAPI backend with full key permissions.
         // BeaverNet/Custom API are browser-direct text endpoints with no MCP
         // path — never execute tool calls their streams emit (defense in depth
@@ -1837,6 +1924,13 @@ async function generateAssistant() {
             if (imgs.length) rec.images = imgs;
             rec.isError = !!result.isError;
             rec.status = rec.isError ? "error" : "ok";
+            // Parse command output from the FULL result (rec.content is capped at
+            // 16k for the model; the card renders stdout/stderr + exit code).
+            if (A.toolLabel(tc.name).base === "run_command") rec.cmd = A.parseCommandResult(result.content);
+            if (!rec.isError) {
+              const fp = A.fileTouchPath(tc.name, tc.arguments);
+              if (fp) trackRecentFile(srv.id, fp);
+            }
             if (editInfo && !rec.isError) {
               rec.diff = editInfo.kind === "patch"
                 ? { path: editInfo.path, patch: editInfo.patch.slice(0, 20000) }
@@ -1883,6 +1977,7 @@ async function generateAssistant() {
 
   S.streaming = false;
   S.abort = null;
+  clearActivity();
   updateSendButton();
   await saveChat();
   renderMessages();
@@ -3310,6 +3405,10 @@ function panelFiles() {
       <button class="icon-btn" id="files-home" title="Server home (working directory)">⌂</button>
       <button class="icon-btn" id="files-refresh" title="Refresh">⟳</button>
     </div>
+    ${isAssistant() && S.recentFiles.length ? `<details class="recent-files" open><summary>🕘 Recent files (${S.recentFiles.length})</summary><div class="recent-list">${S.recentFiles.map((x) => {
+      const srv = S.mcpServers.find((s) => s.id === x.serverId);
+      return `<div class="recent-file" data-server="${h(x.serverId)}" data-path="${h(x.path)}" title="${h(x.path)}${srv ? " · " + h(srv.name) : ""}"><span class="file-icon">${A.isImagePath(x.path) ? "🖼" : "📄"}</span><span class="recent-name mono">${h(x.path)}</span></div>`;
+    }).join("")}</div></details>` : ""}
     ${body}`;
 }
 
@@ -3323,6 +3422,7 @@ async function ensureFileTools(srv) {
 
 function filesRender() {
   if (isAssistant() && S.panelTab === "files") renderPanel();
+  updateSandboxChip();
 }
 
 async function loadFileDir(path) {
@@ -4441,6 +4541,9 @@ function bindPanel(body) {
     const p = row.dataset.path;
     if (row.dataset.type === "directory") void loadFileDir(p);
     else void openFilePath(p);
+  }));
+  body.querySelectorAll(".recent-file").forEach((row) => row.addEventListener("click", () => {
+    openInFiles(row.dataset.server, row.dataset.path);
   }));
   body.querySelectorAll(".file-crumb").forEach((b) => b.addEventListener("click", () => void loadFileDir(b.dataset.path)));
   body.querySelectorAll(".file-imgs img").forEach((img) => img.addEventListener("click", () => {

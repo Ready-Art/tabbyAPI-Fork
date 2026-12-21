@@ -252,6 +252,103 @@ export function fileToolSupport(tools) {
   return { list: names.has("list_files"), read: names.has("read_file"), display: names.has("display_file") };
 }
 
+// ---------------------------------------------------------------- tool readability
+// Human-friendly action labels + the salient argument for a tool call, so the
+// user sees WHAT ran (command / path / pattern) without expanding Arguments.
+// Pure logic; the renderer truncates long values and keeps the full in a title.
+
+const TOOL_LABELS = {
+  run_command: ["Run command", "▶"],
+  read_file: ["Read file", "📄"],
+  write_file: ["Write file", "📝"],
+  create_file: ["Write file", "📝"],
+  edit_file: ["Edit file", "✏️"],
+  str_replace: ["Edit file", "✏️"],
+  replace_in_file: ["Edit file", "✏️"],
+  replace_file_content: ["Edit file", "✏️"],
+  apply_patch: ["Patch file", "🩹"],
+  patch_file: ["Patch file", "🩹"],
+  grep_search: ["Search content", "🔍"],
+  glob_search: ["Find files", "🗂"],
+  list_files: ["List directory", "📁"],
+  display_file: ["Show file", "🖼"],
+  manage_terminal: ["Terminal", "⌨"],
+  manage_browser: ["Browser", "🌐"],
+  manage_desktop: ["Desktop", "🖥"],
+};
+
+export function toolLabel(name) {
+  const base = String(name || "").split("__").pop();
+  const hit = TOOL_LABELS[base];
+  if (hit) return { label: hit[0], icon: hit[1], base };
+  const pretty = base.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()).trim();
+  return { label: pretty || "Tool", icon: "🔧", base };
+}
+
+// The one argument worth showing inline for a tool (command, path, pattern…).
+export function toolKeyArg(name, args) {
+  const base = String(name || "").split("__").pop();
+  const a = args && typeof args === "object" ? args : {};
+  const pick = (...keys) => {
+    for (const k of keys) if (typeof a[k] === "string" && a[k]) return a[k];
+    return "";
+  };
+  if (base === "run_command") return pick("command", "cmd", "script");
+  if (base === "grep_search") return pick("pattern", "query", "regex", "search");
+  if (base === "glob_search") return pick("pattern", "query", "glob", "path");
+  if (base === "list_files") return pick("directory", "dir", "path");
+  if (base === "manage_terminal" || base === "manage_browser" || base === "manage_desktop")
+    return pick("action", "command", "url", "text");
+  const fileish = ["read_file", "write_file", "create_file", "edit_file", "str_replace",
+    "replace_in_file", "replace_file_content", "apply_patch", "patch_file", "display_file"];
+  if (fileish.includes(base)) return pick("path", "file", "file_path", "filename");
+  // Unknown tool: first string argument, else empty.
+  for (const v of Object.values(a)) if (typeof v === "string" && v) return v;
+  return "";
+}
+
+// Path touched by a file tool (read/write/edit/display/patch), else null. Used
+// to build the "Recent files" quick list. Directory/search/command tools → null.
+export function fileTouchPath(name, args) {
+  const base = String(name || "").split("__").pop();
+  const fileish = ["read_file", "write_file", "create_file", "edit_file", "str_replace",
+    "replace_in_file", "replace_file_content", "apply_patch", "patch_file", "display_file"];
+  if (!fileish.includes(base) || !args || typeof args !== "object") return null;
+  for (const k of ["path", "file", "file_path", "filename"])
+    if (typeof args[k] === "string" && args[k]) return args[k];
+  return null;
+}
+
+// Open-Terminal run_command result → {stdout, stderr, exitCode, ok, structured}.
+// fastmcp wraps the REST JSON in a text block; handle the common field names and
+// fall back to raw text (exitCode null) when the result isn't structured JSON.
+export function parseCommandResult(content) {
+  const v = mcpJson(content);
+  if (v && typeof v === "object") {
+    const stdout = v.stdout ?? v.output ?? v.result ?? v.text ?? "";
+    const stderr = v.stderr ?? v.error ?? "";
+    let exitCode = v.exit_code ?? v.exitCode ?? v.returncode ?? v.code ?? null;
+    if (exitCode != null) exitCode = Number(exitCode);
+    const ok = exitCode != null ? exitCode === 0 : !(typeof stderr === "string" && stderr.trim());
+    return {
+      stdout: typeof stdout === "string" ? stdout : JSON.stringify(stdout),
+      stderr: typeof stderr === "string" ? stderr : JSON.stringify(stderr),
+      exitCode: Number.isFinite(exitCode) ? exitCode : null,
+      ok, structured: true,
+    };
+  }
+  // Unstructured: join text blocks (NO 16k model cap — the card shows output).
+  const blocks = typeof content === "string" ? [{ type: "text", text: content }]
+    : Array.isArray(content) ? content : [];
+  const text = blocks.map((b) => {
+    if (!b || typeof b !== "object") return String(b ?? "");
+    if (b.type === "text") return b.text || "";
+    if (b.type === "resource" && b.resource && typeof b.resource.text === "string") return b.resource.text;
+    return "";
+  }).join("\n");
+  return { stdout: text, stderr: "", exitCode: null, ok: true, structured: false };
+}
+
 // First JSON object in an MCP result — fastmcp serializes REST JSON responses
 // into a text block (or an embedded text resource). Null when nothing parses.
 export function mcpJson(content) {

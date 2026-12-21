@@ -342,5 +342,63 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(A.fmtSize(1536) === "1.5 KB", "fractional");
 }
 
+// ---------------------------------------------------------------- tool readability
+
+{
+  ok(A.toolLabel("open-terminal__run_command").label === "Run command", "run_command label");
+  ok(A.toolLabel("term__read_file").label === "Read file", "read_file label");
+  ok(A.toolLabel("x__write_file").label === "Write file" && A.toolLabel("x__create_file").label === "Write file", "write/create label");
+  ok(A.toolLabel("x__str_replace").label === "Edit file" && A.toolLabel("x__replace_file_content").label === "Edit file", "edit variants label");
+  ok(A.toolLabel("x__grep_search").label === "Search content", "grep label");
+  ok(A.toolLabel("x__list_files").label === "List directory", "list label");
+  ok(A.toolLabel("x__display_file").label === "Show file", "display label");
+  const unk = A.toolLabel("srv__do_thing_now");
+  ok(unk.label === "Do Thing Now" && unk.icon === "🔧", "unknown tool prettified");
+  ok(A.toolLabel("run_command").base === "run_command", "base strips server prefix");
+  ok(A.toolLabel("").label === "Tool", "empty name safe");
+}
+
+{
+  ok(A.toolKeyArg("t__run_command", { command: "ls -la" }) === "ls -la", "command key arg");
+  ok(A.toolKeyArg("t__run_command", { cmd: "pwd" }) === "pwd", "cmd fallback");
+  ok(A.toolKeyArg("t__read_file", { path: "/a/b.py" }) === "/a/b.py", "file path key arg");
+  ok(A.toolKeyArg("t__edit_file", { file_path: "/x" }) === "/x", "file_path fallback");
+  ok(A.toolKeyArg("t__grep_search", { pattern: "foo.*bar" }) === "foo.*bar", "grep pattern");
+  ok(A.toolKeyArg("t__glob_search", { query: "**/*.js" }) === "**/*.js", "glob query");
+  ok(A.toolKeyArg("t__list_files", { directory: "/home" }) === "/home", "list directory");
+  ok(A.toolKeyArg("t__unknown", { z: "first", a: "second" }) === "first", "unknown → first string arg");
+  ok(A.toolKeyArg("t__run_command", null) === "", "null args safe");
+  ok(A.toolKeyArg("t__read_file", { path: 5 }) === "", "non-string arg ignored");
+}
+
+{
+  ok(A.fileTouchPath("t__read_file", { path: "/a" }) === "/a", "read touches file");
+  ok(A.fileTouchPath("t__write_file", { path: "/b" }) === "/b", "write touches file");
+  ok(A.fileTouchPath("t__display_file", { path: "/c" }) === "/c", "display touches file");
+  ok(A.fileTouchPath("t__str_replace", { file: "/d" }) === "/d", "edit touches file");
+  ok(A.fileTouchPath("t__run_command", { command: "ls" }) === null, "command not a file touch");
+  ok(A.fileTouchPath("t__list_files", { directory: "/x" }) === null, "list not a file touch");
+  ok(A.fileTouchPath("t__grep_search", { pattern: "x" }) === null, "grep not a file touch");
+  ok(A.fileTouchPath("t__read_file", {}) === null, "no path → null");
+}
+
+{
+  // parseCommandResult — Open-Terminal structured JSON + fallbacks.
+  const structured = [{ type: "text", text: JSON.stringify({ stdout: "hi\n", stderr: "", exit_code: 0 }) }];
+  const r = A.parseCommandResult(structured);
+  ok(r.structured && r.stdout === "hi\n" && r.stderr === "" && r.exitCode === 0 && r.ok === true, "structured exit 0");
+  const r2 = A.parseCommandResult([{ type: "text", text: JSON.stringify({ stdout: "", stderr: "boom", exit_code: 2 }) }]);
+  ok(r2.exitCode === 2 && r2.ok === false && r2.stderr === "boom", "structured non-zero exit");
+  const r3 = A.parseCommandResult([{ type: "text", text: JSON.stringify({ output: "out", returncode: 0 }) }]);
+  ok(r3.stdout === "out" && r3.exitCode === 0, "output/returncode field aliases");
+  const r4 = A.parseCommandResult([{ type: "text", text: JSON.stringify({ stdout: "x", stderr: "warn" }) }]);
+  ok(r4.exitCode === null && r4.ok === false, "no exit code + stderr → not ok");
+  const r5 = A.parseCommandResult([{ type: "text", text: "plain output line" }]);
+  ok(r5.structured === false && r5.stdout === "plain output line" && r5.exitCode === null && r5.ok === true, "unstructured text fallback");
+  const r6 = A.parseCommandResult([{ type: "resource", resource: { text: JSON.stringify({ stdout: "res", exit_code: 0 }) } }]);
+  ok(r6.structured && r6.stdout === "res", "JSON resource text parsed");
+  ok(A.parseCommandResult(null).stdout === "", "null safe");
+}
+
 console.log(`\nAssistant mode: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
