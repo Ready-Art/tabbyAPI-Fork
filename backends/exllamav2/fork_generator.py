@@ -4258,9 +4258,13 @@ class ExLlamaV2ForkGeneratorAsync:
             pg.abort_flag.clear()
             pg.prefill_staging_end(r)
         time_prefill = time.perf_counter() - time_start
+        # _aux_parts holds one (chunk_rows, feat) aux block per prefill chunk
+        # (_join_aux returns 2-D rows x feature). Stack the chunks along the ROW
+        # axis (dim 0); dim 1 concatenated features and crashed on multi-chunk
+        # prompts (chunk row counts differ, e.g. 2048 vs the 1551 final chunk).
         self._arm_row(job, slot, r, driver, logits, state, n_prompt,
                       time_start, time_prefill, _full_states, _prefill_p0, aborted,
-                      aux=torch.cat(_aux_parts, dim=1) if _aux_parts else None)
+                      aux=torch.cat(_aux_parts, dim=0) if _aux_parts else None)
 
     def _arm_row(self, job, slot, r, driver, logits, state, n_prompt,
                  time_start, time_prefill, _full_states, _prefill_p0, aborted,

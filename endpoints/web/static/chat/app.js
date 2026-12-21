@@ -2252,7 +2252,10 @@ async function generate() {
       try {
         const choices = await generateChoices(chat);
         if (choices.length) { asst.choices = choices; await saveChat(); renderMessages(); }
-      } catch { /* choices are optional — swallow endpoint/parse failures */ }
+        else toast("Choices: the model returned no usable options.", "warn", 5000);
+      } catch (e) {
+        toast("Choices failed: " + (e && e.message ? e.message : "endpoint error"), "warn", 6000);
+      }
     })();
   }
   if (!errored && !continued && asst && asst.content && chat.settings.ttsAuto && S.feat.tts) speakMessage(asst);
@@ -2325,8 +2328,8 @@ async function llmOnce(req) {
 // Opt-in roleplay choices: one short extra generation grounded in the recent
 // transcript produces 4 distinct next-action options for the user to pick.
 async function generateChoices(chat) {
-  const transcript = sceneTranscript(chat, 3500);
-  const universe = (chat.universe || "").slice(0, 600);
+  const transcript = sceneTranscript(chat, 1800);
+  const universe = (chat.universe || "").slice(0, 400);
   const scene = (chat.cast && chat.cast.scene) || "";
   const sys = "You generate exactly FOUR short, distinct, actionable options for what the user could do next in an interactive roleplay story. " +
     "Each option is one concise sentence (max ~12 words), phrased as a choice the user picks (e.g. 'Follow the stranger into the alley', 'Ask the merchant about the rumor'). " +
