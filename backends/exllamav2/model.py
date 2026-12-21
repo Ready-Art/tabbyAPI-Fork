@@ -1505,6 +1505,25 @@ class ExllamaV2Container(BaseModelContainer):
             self.model = self.tp_group.model
             self.cache = self.tp_group.cache
 
+            # Sync the load-time prefill headroom guard's capped pool depth back into
+            # the container so the scheduler admits jobs against the REAL capacity
+            # (otherwise it would over-admit past the capped pool). See cache.py
+            # ExLlamaV2Cache_Paged headroom guard.
+            _eff_pool = getattr(self.cache, "pool_tokens", None)
+            _eff_seq = getattr(self.cache, "max_seq_len", None)
+            if _eff_pool and _eff_pool < self.cache_size:
+                xlogger.warning(
+                    f"KV pool capped to {_eff_pool} tokens by prefill headroom guard "
+                    f"(requested {self.cache_size}); limiting cache_size."
+                )
+                self.cache_size = _eff_pool
+            if _eff_seq and _eff_seq < self.config.max_seq_len:
+                xlogger.warning(
+                    f"Prefill headroom guard limited max_seq_len to {_eff_seq} "
+                    f"(requested {self.config.max_seq_len})."
+                )
+                self.config.max_seq_len = _eff_seq
+
             # Workers load synchronously inside start(); report a single step
             if progress_callback:
                 yield from progress_callback(0, 1)
@@ -1650,6 +1669,11 @@ class ExllamaV2Container(BaseModelContainer):
                                 print(f"  {dt:>14} {str(shp):>34} x{n:<4} {_mb(b):9.1f} MiB",
                                       flush=True)
                     self.mtp_drafter = None
+                    if self.tp_group is not None:
+                        try:
+                            self.tp_group.disable_mtp()
+                        except Exception as _ce:
+                            xlogger.warning(f"drafter cleanup after init failure: {_ce}")
                     self.use_mtp = False
                     self.use_builtin_mtp = False
         elif self.use_mtp:
@@ -1710,6 +1734,15 @@ class ExllamaV2Container(BaseModelContainer):
                     f"drafter ({ex}). Disabling drafting."
                 )
                 self.mtp_drafter = None
+                # Free the drafter's partial GPU allocations (weights + full lm_head
+                # copy assembled before the KV OOM). enable_mtp registered the drafter
+                # on tp_group, which keeps it resident otherwise -> GPU0 stays full ->
+                # first long prefill OOMs (2026-12-20 crash). See TPProcessGroup.disable_mtp.
+                if self.tp_group is not None:
+                    try:
+                        self.tp_group.disable_mtp()
+                    except Exception as _ce:
+                        xlogger.warning(f"drafter cleanup after init failure: {_ce}")
                 self.use_mtp = False
                 self.use_dflash = False
                 self.use_eagle = False
@@ -2039,9 +2072,24 @@ class ExllamaV2Container(BaseModelContainer):
                 self.cache = None
                 self.tokenizer = None
 
-                # Cleanup the generator from any pending jobs
+                # Cleanup the generator from any pending jobs. BOUNDED teardown
+                # (mirrors create_generator): close() awaits the scheduler task,
+                # which may be wedged in a blocking NCCL collective on a desynced/
+                # dead group -- exactly when a fatal triggers recovery. An unbounded
+                # await here hangs _recover_dead_tp_group forever (the 2026-12-20
+                # zombie: master holds VRAM, workers dead, no reload). shield() keeps
+                # close() running in background on timeout so recovery still proceeds.
                 if self.generator is not None:
-                    await self.generator.close()
+                    _close = self.generator.close
+                    try:
+                        await asyncio.wait_for(asyncio.shield(_close()), timeout=10)
+                    except asyncio.TimeoutError:
+                        xlogger.warning(
+                            "Generator close timed out during unload (stuck scheduler?); "
+                            "continuing teardown/reload, close finishes in background."
+                        )
+                    except Exception as e:
+                        xlogger.warning(f"Generator close failed during unload: {e}")
                     self.generator = None
 
                 # Set all model state variables to False
