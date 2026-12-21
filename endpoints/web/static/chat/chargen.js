@@ -281,7 +281,12 @@ export function buildGenMessages(userPrompt, seed, avoid = []) {
 
 // LLM replies (Muse-Glimmer especially) often carry ALMOST-valid JSON:
 // literal newlines/tabs inside string values and trailing commas. sanitizeJson
-// repairs exactly those two failure modes without altering content.
+// repairs those failure modes without altering content: literal control
+// chars inside strings, trailing commas, and UNESCAPED inner double quotes
+// (dialogue-heavy replies: `"He said "hello" to me"`). A quote inside a
+// string only closes it when the next non-whitespace character is a JSON
+// structural token (, } ] :) or end-of-input; otherwise it is content and
+// gets escaped.
 export function sanitizeJson(s) {
   let out = "";
   let inStr = false;
@@ -291,7 +296,17 @@ export function sanitizeJson(s) {
     if (inStr) {
       if (esc) { out += ch; esc = false; continue; }
       if (ch === "\\") { out += ch; esc = true; continue; }
-      if (ch === '"') { out += ch; inStr = false; continue; }
+      if (ch === '"') {
+        let j = i + 1;
+        while (j < s.length && /\s/.test(s[j])) j++;
+        const nx = s[j];
+        if (nx === undefined || nx === "," || nx === "}" || nx === "]" || nx === ":") {
+          out += ch; inStr = false;
+        } else {
+          out += '\\"';
+        }
+        continue;
+      }
       const code = ch.charCodeAt(0);
       if (code < 0x20) {
         out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : ch === "\t" ? "\\t"
@@ -329,9 +344,11 @@ export function extractJsonObj(text, what = "reply") {
     const m = /position (\d+)/i.exec(e.message || "");
     const pos = m ? Math.min(parseInt(m[1], 10), s.length) : -1;
     const snip = pos >= 0
-      ? " near: …" + s.slice(Math.max(0, pos - 40), pos + 40).replace(/\s+/g, " ") + "…"
+      ? ` near position ${pos}: …` + s.slice(Math.max(0, pos - 80), pos + 80).replace(/\s+/g, " ") + "…"
       : "";
-    throw new Error(`The ${what} was not valid JSON.${snip}`);
+    const err = new Error(`The ${what} was not valid JSON.${snip}`);
+    err.rawReply = text;
+    throw err;
   }
 }
 

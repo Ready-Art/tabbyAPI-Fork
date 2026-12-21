@@ -783,6 +783,16 @@ class ThoughtPhaseFilter(ExLlamaV2Filter):
             return None, None
         return self.inner.next_set()
 
+    def get_next(self, mask: bool = False):
+        # The batch driver's mask builder calls get_next() directly; without
+        # this override __getattr__ delegates to the inner filter even while
+        # gated, and the not-yet-begun kbnf engine raises (swallowed as
+        # "constraint dropped for this step" warnings on every Muse thought/
+        # header step). An inert gate means NO constraint — say so explicitly.
+        if self.state != "active":
+            return None, None
+        return self.inner.get_next(mask)
+
     def use_background_worker(self):
         return self.inner.use_background_worker()
 

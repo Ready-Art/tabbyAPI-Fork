@@ -2196,8 +2196,17 @@ function sceneTranscript(chat, cap = 5000) {
   return out.slice(0, cap);
 }
 
+// JSON-only generator calls: on the LOCAL fork, constrain decoding to valid
+// JSON (kbnf grammar; the Muse thought-gate keeps channel headers out of it).
+// Remote endpoints (BeaverNet/Custom) may not support response_format — they
+// keep the tolerant repair parser instead.
+function jsonMode(req) {
+  if (!remoteActive()) req.response_format = { type: "json_object" };
+  return req;
+}
+
 async function llmOnce(req) {
-  return chatOnceAuto(req);
+  return chatOnceAuto(jsonMode(req));
 }
 
 // Full character profile grounded in the scene context (the character generator
@@ -4518,7 +4527,7 @@ function generateCharacterDialog() {
         // token budget goes to the character (see generateBookDialog).
         reasoning_effort: "none",
       };
-      const resp = await chatOnceAuto(req);
+      const resp = await chatOnceAuto(jsonMode(req));
       cgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
@@ -4531,6 +4540,7 @@ function generateCharacterDialog() {
       status.textContent = "";
       again.hidden = false; use.hidden = false;
     } catch (e) {
+      if (e.rawReply) console.warn("[chat] generator raw reply (parse failed):", e.rawReply);
       const limit = cgFinish === "length"
         ? " — the reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
         : "";
@@ -4617,7 +4627,7 @@ function generatePersonaDialog() {
         // token budget goes to the persona (see generateCharacterDialog).
         reasoning_effort: "none",
       };
-      const resp = await chatOnceAuto(req);
+      const resp = await chatOnceAuto(jsonMode(req));
       pgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
@@ -4708,7 +4718,7 @@ function generateBookDialog() {
         // thought channel, and thought tokens would eat the JSON's budget.
         reasoning_effort: "none",
       };
-      const resp = await chatOnceAuto(req);
+      const resp = await chatOnceAuto(jsonMode(req));
       finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
@@ -4757,7 +4767,7 @@ async function scenarioGen(messages) {
     frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
     reasoning_effort: "none",
   };
-  const resp = await chatOnceAuto(req);
+  const resp = await chatOnceAuto(jsonMode(req));
   const finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
   const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
   if (!text || !text.trim()) throw new Error("Empty reply returned.");

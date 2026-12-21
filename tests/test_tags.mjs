@@ -94,6 +94,18 @@ ok(TG.normalizeTag("") === "", "normalize empty");
 }
 
 {
+  // Dialogue-heavy replies: unescaped inner double quotes.
+  const broken = '{"name": "Vex", "firstMessage": "He said "hello" to me", "tags": "a"}';
+  const obj = JSON.parse(sanitizeJson(broken));
+  ok(obj.firstMessage === 'He said "hello" to me', "unescaped inner quotes repaired");
+  ok(obj.tags === "a", "structure after repaired string intact");
+  const s2 = '{"a": "She said "go"", "b": 2}';
+  const obj2 = JSON.parse(sanitizeJson(s2));
+  ok(obj2.a === 'She said "go"', "quoted word at value end closes correctly");
+  ok(obj2.b === 2, "next field survives");
+}
+
+{
   const reply = 'Here is the character:\n```json\n{"name": "Vex", "description": "ok"}\n```';
   const c = parseGenCharacter(reply);
   ok(c.name === "Vex", "fenced reply still parses");
