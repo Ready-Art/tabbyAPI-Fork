@@ -91,6 +91,10 @@ async function readChatSse(resp, cb, onComment) {
   // OAI tool-call deltas accumulated per index. The fork parses complete
   // calls into the final chunk; other servers may stream argument fragments.
   const toolAcc = [];
+  // Fork-specific live tool progress: raw tool-phase text (delta.tool_text)
+  // streamed while a tool call generates, so the UI can show a preparing
+  // card on long writes instead of looking stalled.
+  let toolText = "";
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -140,6 +144,10 @@ async function readChatSse(resp, cb, onComment) {
           }
         }
       }
+      if (typeof d.tool_text === "string" && d.tool_text) {
+        toolText += d.tool_text;
+        cb.onToolText && cb.onToolText(d.tool_text, toolText);
+      }
       if (choice.logprobs && choice.logprobs.content && cb.onLogprobs) {
         cb.onLogprobs(choice.logprobs.content);
       }
@@ -147,7 +155,7 @@ async function readChatSse(resp, cb, onComment) {
   }
   const toolCalls = toolAcc.filter((t) => t && t.name);
   cb.onDone && cb.onDone({ usage, finishReason, toolCalls });
-  return { usage, finishReason, model, toolCalls };
+  return { usage, finishReason, model, toolCalls, toolText };
 }
 
 export async function chatStream(body, cb, signal) {

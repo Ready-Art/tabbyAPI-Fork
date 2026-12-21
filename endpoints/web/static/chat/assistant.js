@@ -319,6 +319,43 @@ export function fileTouchPath(name, args) {
   return null;
 }
 
+// ---------------------------------------------------------------- live tool prep
+// Incremental read of the RAW tool-phase text the fork streams while a call
+// generates (delta.tool_text). Muse atem XML is first-class: the invoke name
+// and completed <atem:parameter>s appear early, and the big open parameter
+// (write_file content) grows token by token. Other formats get a best-effort
+// name + the raw text as the tail. Pure logic; the renderer throttles paints.
+export function toolPrepInfo(text) {
+  const t = String(text || "");
+  const info = { name: null, params: {}, openKey: null, openText: "", chars: t.length };
+  if (!t) return info;
+  const inv = /<atem:invoke\s+name="([^"]+)"\s*>/.exec(t);
+  if (inv) {
+    info.name = inv[1];
+    const doneRe = /<atem:parameter\s+name="([^"]+)"\s*>([\s\S]*?)<\/atem:parameter>/g;
+    let m;
+    while ((m = doneRe.exec(t))) info.params[m[1]] = m[2];
+    // Open parameter = the LAST opener with no closer after it (the growing one).
+    const openRe = /<atem:parameter\s+name="([^"]+)"\s*>/g;
+    let last = null;
+    while ((m = openRe.exec(t))) last = m;
+    if (last) {
+      const after = t.slice(last.index + last[0].length);
+      if (after.indexOf("</atem:parameter>") < 0) {
+        info.openKey = last[1];
+        info.openText = after;
+      }
+    }
+    return info;
+  }
+  // Tag-format fallbacks: mistral [TOOL_CALLS]name[ARGS]{…}, qwen function=name.
+  const mist = /\[TOOL_CALLS\]\s*([A-Za-z0-9_.-]+)/.exec(t);
+  const qw = mist ? null : /function=([A-Za-z0-9_.-]+)/.exec(t);
+  info.name = mist ? mist[1] : qw ? qw[1] : null;
+  info.openText = t;
+  return info;
+}
+
 // Open-Terminal run_command result → {stdout, stderr, exitCode, ok, structured}.
 // fastmcp wraps the REST JSON in a text block; handle the common field names and
 // fall back to raw text (exitCode null) when the result isn't structured JSON.

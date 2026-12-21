@@ -400,5 +400,63 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(A.parseCommandResult(null).stdout === "", "null safe");
 }
 
+{
+  // toolPrepInfo — incremental read of streamed raw tool-phase text.
+  const head = '<atem:function_calls>\n<atem:invoke name="write_file">\n';
+  const pathP = '<atem:parameter name="path">index.html</atem:parameter>\n';
+  const openP = '<atem:parameter name="content"><!DOCTYPE html><html>';
+  const full = head + pathP + openP + '<body>hi</body></html></atem:parameter>\n</atem:invoke>\n</atem:function_calls>';
+
+  const e = A.toolPrepInfo("");
+  ok(e.name === null && e.chars === 0 && e.openText === "", "empty text safe");
+  ok(A.toolPrepInfo(null).chars === 0, "null safe");
+
+  const h = A.toolPrepInfo(head);
+  ok(h.name === "write_file", "invoke name extracted early");
+  ok(h.openKey === null && h.openText === "", "no parameter yet");
+
+  const p = A.toolPrepInfo(head + pathP);
+  ok(p.params.path === "index.html", "completed parameter parsed");
+  ok(A.toolKeyArg(p.name, p.params) === "index.html", "path usable as key arg");
+  ok(p.openKey === null, "closed parameter not open");
+
+  const o = A.toolPrepInfo(head + pathP + openP);
+  ok(o.openKey === "content", "open parameter detected");
+  ok(o.openText === "<!DOCTYPE html><html>", "open text = growing content");
+  ok(o.params.path === "index.html", "completed params kept alongside open one");
+
+  const f = A.toolPrepInfo(full);
+  ok(f.openKey === null && f.openText === "", "all closed → nothing open");
+  ok(f.params.content === "<!DOCTYPE html><html><body>hi</body></html>", "content parameter complete");
+  ok(f.chars === full.length, "chars = total tool text length");
+
+  // Chunk-split robustness: every prefix of the full text parses without throwing,
+  // and the name/path appear as soon as their markers complete.
+  let sawName = false, sawPath = false, sawOpen = false, charsOk = true;
+  for (let i = 0; i <= full.length; i++) {
+    const pre = full.slice(0, i);
+    const info = A.toolPrepInfo(pre);
+    charsOk = charsOk && info.chars === pre.length;
+    if (pre.includes('name="write_file"')) sawName = sawName || info.name === "write_file";
+    if (pre.includes("</atem:parameter>")) sawPath = sawPath || info.params.path === "index.html";
+    if (pre.includes('name="content">')) sawOpen = sawOpen || info.openKey === "content";
+  }
+  ok(charsOk, "every prefix reports its length");
+  ok(sawName && sawPath && sawOpen, "name/path/open appear as markers complete");
+
+  // Truncated mid-content (the max_tokens case): open tail keeps growing.
+  const t = A.toolPrepInfo(head + pathP + openP + "<body>partial file");
+  ok(t.openKey === "content" && t.openText === "<!DOCTYPE html><html><body>partial file", "truncated content tail");
+
+  // Tag-format fallbacks.
+  const m = A.toolPrepInfo('[TOOL_CALLS]run_command[ARGS]{"command": "ls"}');
+  ok(m.name === "run_command", "mistral name fallback");
+  const q = A.toolPrepInfo('<tool_call><function=write_file><parameter=path>x\n</parameter>\n</function>\n</tool_call>');
+  ok(q.name === "write_file", "qwen function= fallback");
+  ok(q.openText.length === q.chars, "fallback tail = raw text");
+  const u = A.toolPrepInfo('some plain tool text');
+  ok(u.name === null && u.openText === 'some plain tool text', "unknown format: raw tail, no name");
+}
+
 console.log(`\nAssistant mode: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

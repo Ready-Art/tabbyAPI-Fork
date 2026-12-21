@@ -542,6 +542,12 @@ ul.plain li { padding: 2px 0; }
 .cmd-label { display: block; margin-bottom: 2px; text-transform: uppercase; letter-spacing: .04em; }
 .tool-card pre.cmd-err { border-color: var(--bad); }
 .tool-card pre, .recent-list, .kb-used-snippet { scrollbar-width: auto; scrollbar-color: var(--border) transparent; }
+/* Live "preparing tool call" card (streamed tool_text) + truncation notice */
+.tool-prep { margin-top: 6px; }
+.prep-stats { margin: 2px 0 0; }
+.tool-prep .prep-tail pre { max-height: 260px; }
+.tool-meta { white-space: nowrap; }
+.tool-trunc { margin: 6px 0; }
 .recent-files { margin: 8px 0; }
 .recent-files > summary { cursor: pointer; color: var(--fg-dim); font-size: 12.5px; }
 .recent-list { max-height: 220px; overflow-y: auto; margin-top: 4px; display: flex; flex-direction: column; gap: 2px; }

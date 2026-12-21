@@ -145,6 +145,7 @@ def _compose_serialize_stream_chunk(
     delta_content = generation.get("delta_content")
     delta_reasoning_content = generation.get("delta_reasoning_content")
     delta_tool = generation.get("delta_tool_calls")
+    delta_tool_text = generation.get("delta_tool_text")
     logprobs = generation.get("logprob_response")
 
     delta = {}
@@ -154,6 +155,10 @@ def _compose_serialize_stream_chunk(
         delta["reasoning_content"] = delta_reasoning_content
     if delta_tool:
         delta["tool_calls"] = delta_tool
+    # Fork-specific live tool-progress field (raw tool-phase text). Standard
+    # OAI clients ignore unknown delta keys; /chat renders a preparing card.
+    if delta_tool_text:
+        delta["tool_text"] = delta_tool_text
 
     choice = {
         "index": generation.get("index"),
@@ -609,11 +614,18 @@ async def _chat_stream_collector(
                 generation["delta_reasoning_content"] = delta_reasoning
                 generation["delta_content"] = delta_content
                 generation["delta_tool_calls"] = ""
+                # Live tool-call progress: the raw tool-phase text streams as it
+                # generates so clients can show a "preparing tool call" card on
+                # long writes instead of a silent multi-minute stall.
+                generation["delta_tool_text"] = delta_tool
                 if finish_reason and full_tool:
-                    generation["delta_tool_calls"] = _parse_tool_calls(
-                        full_tool, tool_format, request_id
-                    )
-                    generation["finish_reason"] = "tool_calls"
+                    parsed_tools = _parse_tool_calls(full_tool, tool_format, request_id)
+                    generation["delta_tool_calls"] = parsed_tools
+                    # Only claim a tool_calls turn when calls actually parsed —
+                    # a truncated tool body must keep its length/stop finish so
+                    # the client can surface the token-limit failure.
+                    if parsed_tools:
+                        generation["finish_reason"] = "tool_calls"
                 await gen_queue.put(generation)
 
             # End
@@ -628,7 +640,7 @@ async def _chat_stream_collector(
             generation["reasoning_content"] = full_reasoning
             generation["content"] = full_content if has_content else None
             generation["tool_calls"] = _parse_tool_calls(full_tool, tool_format, request_id)
-            if full_tool:
+            if generation["tool_calls"]:
                 generation["finish_reason"] = "tool_calls"
             return generation
 

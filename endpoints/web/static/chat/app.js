@@ -73,7 +73,7 @@ window.addEventListener("unhandledrejection", (e) => {
 // Theme switch (theme.js): re-render so speaker colors, the chat-background
 // scrim and the panel picker follow the new palette immediately.
 document.addEventListener("themechange", () => renderAll());
-console.info("[chat] build v=20261220g");
+console.info("[chat] build v=20261221m");
 
 const SAMPLER_GROUPS = [
   ["Generation", [["max_tokens", "Max tokens", "int"], ["min_tokens", "Min tokens", "int"]]],
@@ -1192,6 +1192,30 @@ function toolCallArgs(chat, toolCallId) {
   return {};
 }
 
+// Live "preparing tool call" card shown WHILE the model generates a tool call
+// (delta.tool_text). Large write_file calls take minutes at high max_tokens —
+// this shows the tool, its path, live size/token/elapsed stats and a growing
+// tail of the content being written. Display-only; replaced by the real tool
+// card once the call parses and executes.
+function toolPrepHtml(m, tailOpen) {
+  const info = A.toolPrepInfo(m.toolText || "");
+  const lbl = info.name ? A.toolLabel(info.name) : { label: "Tool call", icon: "🔧" };
+  const keyArg = info.name ? A.toolKeyArg(info.name, info.params) : "";
+  const keyShort = keyArg.length > 90 ? keyArg.slice(0, 90) + "…" : keyArg;
+  const secs = Math.max(0, Math.round((Date.now() - (m.ts || Date.now())) / 1000));
+  const tok = P.estimateTokens(m.toolText || "", S.chat ? S.chat.calib : 0);
+  const stats = `${A.fmtSize(info.chars)} · ~${tok} tok · ${secs}s`;
+  const tail = info.openText ? info.openText.slice(-2000) : "";
+  const tailHtml = tail
+    ? `<details class="tool-result prep-tail"${tailOpen ? " open" : ""}><summary>Live content${info.openKey ? " — " + h(info.openKey) : ""} (${A.fmtSize(info.openText.length)})</summary><pre>${h(tail)}</pre></details>`
+    : "";
+  return `<div class="tool-card st-running tool-prep">
+    <div class="tool-head"><span class="tool-icon">${lbl.icon}</span> <span class="tool-name">${h(lbl.label)}</span> ${keyShort ? `<span class="tool-keyarg mono" title="${h(keyArg)}">${h(keyShort)}</span>` : ""} <span class="tool-status running">preparing…</span></div>
+    <div class="prep-stats dim small mono">${stats}</div>
+    ${tailHtml}
+  </div>`;
+}
+
 function toolCardHtml(m) {
   const status = m.status || (m.isError ? "error" : "ok");
   const badge = status === "running" ? '<span class="tool-status running">running…</span>'
@@ -1213,6 +1237,18 @@ function toolCardHtml(m) {
     : "";
   const fileBtn = (base === "read_file" || base === "display_file") && status === "ok"
     ? `<button class="icon-btn act-file" data-id="${m.id}" title="Open in Files viewer">📂</button>` : "";
+  // Size + execution time: written bytes for file edits, result size otherwise.
+  const editInfo = A.fileEditInfo(m.name, callArgs);
+  const written = editInfo ? (editInfo.kind === "write" ? editInfo.content
+    : editInfo.kind === "edit" ? editInfo.newText : editInfo.patch) : null;
+  const metaParts = [];
+  if (status !== "running") {
+    metaParts.push(written != null
+      ? A.fmtSize(written.length) + " written"
+      : A.fmtSize((m.content || "").length) + " result");
+    if (m.doneTs && m.ts) metaParts.push(((m.doneTs - m.ts) / 1000).toFixed(1) + "s");
+  }
+  const metaHtml = metaParts.length ? `<span class="tool-meta dim small mono">${metaParts.join(" · ")}</span>` : "";
   // Command output: labeled stdout/stderr, auto-open while running AND when done.
   const openResult = status !== "ok" || isCmd;
   let resultDetails;
@@ -1227,7 +1263,7 @@ function toolCardHtml(m) {
   }
   return `<div class="msg tool" data-id="${m.id}">
     <div class="tool-card st-${status}">
-      <div class="tool-head"><span class="tool-icon">${icon}</span> <span class="tool-name" title="${h(m.name || "tool")}">${h(label)}</span> ${keyHtml} ${badge}${exitBadge}
+      <div class="tool-head"><span class="tool-icon">${icon}</span> <span class="tool-name" title="${h(m.name || "tool")}">${h(label)}</span> ${keyHtml} ${badge}${exitBadge} ${metaHtml}
         <span class="spacer"></span>
         ${fileBtn}<button class="icon-btn act-del" data-id="${m.id}" title="Delete result">🗑</button></div>
       <div class="tool-rawname dim small mono">${h(m.name || "tool")}</div>
@@ -1285,9 +1321,16 @@ function assistantMsgHtml(m, isLastAssistant) {
         <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
         ${isLastAssistant && !S.streaming ? `<button class="icon-btn act-regen" data-id="${m.id}" title="Regenerate">↻</button>` : ""}
       </div>`;
+  // Display-only failure notice: tool text streamed but no call parsed (token
+  // limit hit mid-call, or malformed). Never sent to the model.
+  const truncWarn = (!isUser && (m.truncated || m.toolParseFailed))
+    ? `<div class="cast-warning tool-trunc">${m.truncated
+        ? "⚠️ The reply hit the token limit mid-tool-call — nothing was executed. Raise Max tokens (⚙ → Samplers) and retry."
+        : "⚠️ The model's tool call could not be parsed — nothing was executed. Retry the reply."}</div>`
+    : "";
   return `<div class="msg ${m.role}" data-id="${m.id}">
     <div class="msg-head"><span class="msg-name">${h(name)}</span>${usage}</div>
-    ${thinking}${kbUsed}<div class="msg-body">${bodyHtml || '<span class="dim">…</span>'}</div>${actions}
+    ${thinking}${kbUsed}${truncWarn}<div class="msg-body">${bodyHtml || (truncWarn ? "" : '<span class="dim">…</span>')}</div>${actions}
   </div>`;
 }
 
@@ -1472,9 +1515,13 @@ function updateStreamingNode(m) {
   if (!node) { renderMessages(); return; }
   if (isAssistant()) {
     const rules = S.chat ? S.chat.settings.displayRules : [];
-    node.innerHTML = m.content
+    const prevTail = node.querySelector(".prep-tail");
+    const tailOpen = prevTail ? prevTail.open : true;
+    const prep = m.toolText ? toolPrepHtml(m, tailOpen) : "";
+    const body = m.content
       ? `<div class="md md-assistant">${mdAssistant(P.applyDisplayRules(m.content, rules))}</div>`
-      : `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
+      : prep ? "" : `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
+    node.innerHTML = body + prep;
     if (m.reasoning) {
       let thought = box.querySelector(`.msg[data-id="${m.id}"] .thought`);
       if (!thought) {
@@ -1486,6 +1533,8 @@ function updateStreamingNode(m) {
       }
       thought.querySelector(".md").innerHTML = mdAssistant(m.reasoning);
     }
+    const tailPre = node.querySelector(".prep-tail pre");
+    if (tailPre) tailPre.scrollTop = tailPre.scrollHeight;
     box.scrollTop = box.scrollHeight;
     return;
   }
@@ -1824,6 +1873,7 @@ async function generateAssistant() {
       renderMessages();
       setActivity(`Agent round ${round + 1}/${maxRounds} · thinking…`);
       let lastPaint = 0;
+      let prepName = null;
       const paint = () => {
         const now = performance.now();
         if (now - lastPaint > 90) { lastPaint = now; updateStreamingNode(asst); }
@@ -1831,6 +1881,19 @@ async function generateAssistant() {
       const cb = {
         onContent: (t) => { asst.queue = null; asst.content += t; paint(); },
         onReasoning: (t) => { asst.queue = null; asst.reasoning += t; paint(); },
+        // Live tool-call progress: raw tool-phase text while the call generates
+        // (large writes take minutes — show a preparing card, not a silent stall).
+        // Display-only: toolText is stripped before any save and never sent.
+        onToolText: (delta, full) => {
+          asst.queue = null;
+          asst.toolText = full;
+          const nm = A.toolPrepInfo(full).name;
+          if (nm !== prepName) {
+            prepName = nm;
+            setActivity(`Agent round ${round + 1}/${maxRounds} · preparing ${nm ? A.toolLabel(nm).label : "tool call"}…`);
+          }
+          paint();
+        },
         onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
         onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
         onQueue: (info) => {
@@ -1858,8 +1921,20 @@ async function generateAssistant() {
       }
 
       const calls = (res && res.toolCalls) || [];
+      delete asst.toolText;
       if (!calls.length) {
-        if (!asst.content && !asst.reasoning) asst.content = "(empty reply)";
+        if (res && res.toolText) {
+          // Tool text streamed but no call parsed: the body was truncated at
+          // the token limit (or malformed). Surface it instead of a silent
+          // "(empty reply)" — display-only flags, never sent to the model.
+          asst.truncated = res.finishReason === "length";
+          asst.toolParseFailed = !asst.truncated;
+          if (asst.truncated) {
+            toast("Reply hit the token limit mid-tool-call — nothing was executed. Raise Max tokens (⚙ → Samplers) and retry.", "bad", 8000);
+          }
+        } else if (!asst.content && !asst.reasoning) {
+          asst.content = "(empty reply)";
+        }
         break;
       }
       asst.toolCalls = calls.map((tc) => ({
@@ -1964,6 +2039,7 @@ async function generateAssistant() {
             rec.isError = true;
             rec.status = "error";
           }
+          rec.doneTs = Date.now();
         }
         await saveChat();
         renderMessages();
@@ -1983,6 +2059,7 @@ async function generateAssistant() {
     }
   }
 
+  if (asst) delete asst.toolText;
   S.streaming = false;
   S.abort = null;
   clearActivity();
