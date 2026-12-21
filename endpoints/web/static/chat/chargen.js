@@ -279,19 +279,65 @@ export function buildGenMessages(userPrompt, seed, avoid = []) {
 
 // ---------------------------------------------------------------- parse
 
-// Extract the JSON object from a model reply (tolerates code fences / preamble).
-export function parseGenCharacter(text) {
+// LLM replies (Muse-Glimmer especially) often carry ALMOST-valid JSON:
+// literal newlines/tabs inside string values and trailing commas. sanitizeJson
+// repairs exactly those two failure modes without altering content.
+export function sanitizeJson(s) {
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) { out += ch; esc = false; continue; }
+      if (ch === "\\") { out += ch; esc = true; continue; }
+      if (ch === '"') { out += ch; inStr = false; continue; }
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : ch === "\t" ? "\\t"
+          : "\\u" + code.toString(16).padStart(4, "0");
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+    if (ch === '"') { inStr = true; out += ch; continue; }
+    if (ch === ",") {
+      // Trailing comma: the next non-whitespace character closes a scope.
+      let j = i + 1;
+      while (j < s.length && /\s/.test(s[j])) j++;
+      if (s[j] === "}" || s[j] === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+// Extract + parse the outermost JSON object from a model reply (tolerates
+// code fences / preamble, repairs literal control chars + trailing commas).
+// On failure the error carries a snippet around the parse position.
+export function extractJsonObj(text, what = "reply") {
   let s = String(text || "").trim();
-  // Strip code fences.
   s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  // Find the outermost {...}.
   const start = s.indexOf("{");
   const end = s.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("No JSON object in the reply.");
+  if (start < 0 || end <= start) throw new Error(`No JSON object in the ${what}.`);
   s = s.slice(start, end + 1);
-  let obj;
-  try { obj = JSON.parse(s); }
-  catch (e) { throw new Error("The reply was not valid JSON."); }
+  try { return JSON.parse(s); } catch { /* repair below */ }
+  try { return JSON.parse(sanitizeJson(s)); }
+  catch (e) {
+    const m = /position (\d+)/i.exec(e.message || "");
+    const pos = m ? Math.min(parseInt(m[1], 10), s.length) : -1;
+    const snip = pos >= 0
+      ? " near: …" + s.slice(Math.max(0, pos - 40), pos + 40).replace(/\s+/g, " ") + "…"
+      : "";
+    throw new Error(`The ${what} was not valid JSON.${snip}`);
+  }
+}
+
+// Extract the JSON object from a model reply (tolerates code fences / preamble).
+export function parseGenCharacter(text) {
+  const obj = extractJsonObj(text);
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
   const name = str(obj.name, 80);
   if (!name) throw new Error("The generated character has no name.");
@@ -461,15 +507,7 @@ export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
 
 // Extract the persona JSON from a model reply (tolerates code fences/preamble).
 export function parseGenPersona(text) {
-  let s = String(text || "").trim();
-  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  const start = s.indexOf("{");
-  const end = s.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("No JSON object in the reply.");
-  s = s.slice(start, end + 1);
-  let obj;
-  try { obj = JSON.parse(s); }
-  catch (e) { throw new Error("The reply was not valid JSON."); }
+  const obj = extractJsonObj(text);
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
   const name = str(obj.name, 80);
   if (!name) throw new Error("The generated persona has no name.");
@@ -768,8 +806,11 @@ export function parseGenBook(text) {
   let obj;
   try { obj = JSON.parse(s.slice(start, end + 1)); }
   catch {
-    obj = salvageBook(s);
-    if (!obj) throw new Error("The reply was not valid JSON.");
+    try { obj = JSON.parse(sanitizeJson(s.slice(start, end + 1))); }
+    catch {
+      obj = salvageBook(s);
+      if (!obj) throw new Error("The reply was not valid JSON.");
+    }
   }
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
   const keysOf = (v, max) => String(v == null ? "" : v).split(",").map((k) => k.trim()).filter(Boolean).slice(0, max);
@@ -926,10 +967,14 @@ export function parseScenario(text, charCount = 0) {
   if (start < 0) throw new Error("No JSON object in the reply.");
   const end = s.lastIndexOf("}");
   let obj;
-  try { obj = JSON.parse(end > start ? s.slice(start, end + 1) : s.slice(start)); }
+  const cand = end > start ? s.slice(start, end + 1) : s.slice(start);
+  try { obj = JSON.parse(cand); }
   catch {
-    obj = salvageScenario(s);
-    if (!obj) throw new Error("The reply was not valid JSON.");
+    try { obj = JSON.parse(sanitizeJson(cand)); }
+    catch {
+      obj = salvageScenario(s);
+      if (!obj) throw new Error("The reply was not valid JSON.");
+    }
   }
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
   const want = Math.max(0, Math.min(4, charCount | 0));
@@ -1108,14 +1153,7 @@ export function buildDirectorMessages(ctx) {
 // Tolerant parse of the director's JSON (fences/preamble ok). Lists are
 // normalized to [{name, reason/role/entrance}] with trimmed string fields.
 export function parseDirectorDecision(text) {
-  let s = String(text || "").trim();
-  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  const start = s.indexOf("{");
-  const end = s.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("No JSON object in the director reply.");
-  let obj;
-  try { obj = JSON.parse(s.slice(start, end + 1)); }
-  catch { throw new Error("The director reply was not valid JSON."); }
+  const obj = extractJsonObj(text, "director reply");
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
   const list = (arr, max) => (Array.isArray(arr) ? arr : [])
     .map((e) => (typeof e === "string" ? { name: e } : e && typeof e === "object" ? e : null))

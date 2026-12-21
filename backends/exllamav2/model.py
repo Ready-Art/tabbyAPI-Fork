@@ -1691,7 +1691,7 @@ class ExllamaV2Container(BaseModelContainer):
                 f"Loading {'DFlash' if self.use_dflash else ('EAGLE' if self.use_eagle else 'MTP')} "
                 f"drafter: {self.draft_model_dir}"
             )
-            try:
+            def _build_drafter(dev):
                 # MP: the drafter's target must be the process group itself so
                 # gathers / aux states go through the worker pipes.
                 drafter_target = self.tp_group if self.tp_group is not None else self.model
@@ -1704,7 +1704,7 @@ class ExllamaV2Container(BaseModelContainer):
                     _drafter = EagleMistralDrafter(
                         self.model,
                         str(self.draft_model_dir.resolve()),
-                        device=self.draft_device,
+                        device=dev,
                         num_draft_tokens=self.mtp_window,
                         max_seq_len=self.config.max_seq_len,
                         max_batch=self.max_batch_size or 1,
@@ -1720,7 +1720,7 @@ class ExllamaV2Container(BaseModelContainer):
                     self.mtp_drafter = DFlashDrafter(
                         drafter_target,
                         str(self.draft_model_dir.resolve()),
-                        device=self.draft_device,
+                        device=dev,
                         num_draft_tokens=self._draft_window_cfg,
                         sparse_head_columns=sparse_cols,
                     )
@@ -1731,12 +1731,44 @@ class ExllamaV2Container(BaseModelContainer):
                     self.mtp_drafter = Gemma4AssistantDrafter(
                         drafter_target,
                         str(self.draft_model_dir.resolve()),
-                        device=self.draft_device,
+                        device=dev,
                         num_draft_tokens=self.mtp_window,
                         sparse_head_columns=sparse_cols,
                     )
                 if self.tp_group is not None and not self.use_eagle:
                     self.tp_group.enable_mtp(self.mtp_drafter, num_draft_tokens=self.mtp_window)
+
+            try:
+                try:
+                    _build_drafter(self.draft_device)
+                except Exception as ex:
+                    # OOM on the configured device (GPU0 carries the master-rank
+                    # extras: replicated KV + embed/head shards + worker contexts):
+                    # clean the partial allocations and retry ONCE on the GPU with
+                    # the most free VRAM. Without this the drafter dies silently ->
+                    # use_mtp False -> max_batch falls to 1 (the "0/1 activity
+                    # despite batch 4" report, 2026-12-21). Success on the
+                    # configured device keeps it unchanged.
+                    if "out of memory" not in str(ex).lower():
+                        raise
+                    if self.tp_group is not None:
+                        try:
+                            self.tp_group.disable_mtp()
+                        except Exception:
+                            pass
+                    best, best_free = None, -1
+                    for d in range(torch.cuda.device_count()):
+                        f, _t = torch.cuda.mem_get_info(d)
+                        if f > best_free:
+                            best, best_free = d, f
+                    if best is None or best == self.draft_device:
+                        raise
+                    xlogger.warning(
+                        f"Drafter OOM on cuda:{self.draft_device}; retrying on cuda:{best} "
+                        f"({best_free / 2**30:.1f} GiB free)."
+                    )
+                    self.draft_device = best
+                    _build_drafter(best)
             except Exception as ex:
                 xlogger.warning(
                     f"Failed to initialize the "

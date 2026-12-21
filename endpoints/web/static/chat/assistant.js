@@ -408,3 +408,125 @@ export function newServerRecord(fields) {
     addedAt: Date.now(),
   };
 }
+
+// ---------------------------------------------------------------- code-edit diffs
+// The agent's file edits (write_file / edit_file / str_replace / apply_patch)
+// show in the tool card as a unified diff of JUST the change, not the whole
+// file. Pure logic; the caller captures the pre-edit content for writes.
+
+const EDIT_TOOLS = new Set([
+  "write_file", "create_file", "edit_file", "str_replace",
+  "replace_in_file", "apply_patch", "patch_file",
+]);
+const PATH_KEYS = ["path", "file", "file_path", "filename"];
+const OLD_KEYS = ["old_string", "old_text", "old_str", "search", "old"];
+const NEW_KEYS = ["new_string", "new_text", "new_str", "replace", "new"];
+
+// Classify a tool call as a file edit; returns {kind, path, ...} or null.
+export function fileEditInfo(toolName, args) {
+  const base = String(toolName || "").split("__").pop();
+  if (!EDIT_TOOLS.has(base) || !args || typeof args !== "object") return null;
+  const path = PATH_KEYS.map((k) => args[k]).find((v) => typeof v === "string" && v);
+  if (!path) return null;
+  if (base === "apply_patch" || base === "patch_file") {
+    const patch = args.patch || args.diff || args.content;
+    return typeof patch === "string" ? { kind: "patch", path, patch } : null;
+  }
+  if (base === "write_file" || base === "create_file") {
+    return typeof args.content === "string" ? { kind: "write", path, content: args.content } : null;
+  }
+  const oldText = OLD_KEYS.map((k) => args[k]).find((v) => typeof v === "string");
+  const newText = NEW_KEYS.map((k) => args[k]).find((v) => typeof v === "string");
+  if (oldText != null && newText != null) return { kind: "edit", path, oldText, newText };
+  return null;
+}
+
+const DIFF_MAX_LINES = 600;  // total stored/rendered diff lines (history cap)
+const DIFF_LCS_MAX = 400;    // per-side changed-middle size for exact LCS
+
+// Line-level unified diff with 3 lines of context. Common prefix/suffix are
+// trimmed first; the changed middle uses exact LCS when small, else a single
+// replace block (keeps huge rewrites cheap).
+export function unifiedDiff(oldText, newText, path) {
+  const a = String(oldText || "").split("\n");
+  const b = String(newText || "").split("\n");
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre
+         && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  const am = a.slice(pre, a.length - suf);
+  const bm = b.slice(pre, b.length - suf);
+  const ops = [];
+  for (let i = 0; i < pre; i++) ops.push({ t: " ", s: a[i] });
+  if (am.length && bm.length && am.length <= DIFF_LCS_MAX && bm.length <= DIFF_LCS_MAX) {
+    const n = am.length, m = bm.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--)
+      for (let j = m - 1; j >= 0; j--)
+        dp[i][j] = am[i] === bm[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (am[i] === bm[j]) { ops.push({ t: " ", s: am[i] }); i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push({ t: "-", s: am[i] }); i++; }
+      else { ops.push({ t: "+", s: bm[j] }); j++; }
+    }
+    while (i < n) { ops.push({ t: "-", s: am[i++] }); }
+    while (j < m) { ops.push({ t: "+", s: bm[j++] }); }
+  } else {
+    for (const s of am) ops.push({ t: "-", s });
+    for (const s of bm) ops.push({ t: "+", s });
+  }
+  for (let k = 0; k < suf; k++) ops.push({ t: " ", s: a[a.length - suf + k] });
+
+  // Keep only lines within 3 of a change; group into hunks.
+  const keep = new Array(ops.length).fill(false);
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i].t === " ") continue;
+    for (let j = Math.max(0, i - 3); j <= Math.min(ops.length - 1, i + 3); j++) keep[j] = true;
+  }
+  const hunks = [];
+  let cur = null, budget = DIFF_MAX_LINES, truncated = false;
+  let added = 0, removed = 0;
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i].t === "+") added++;
+    if (ops[i].t === "-") removed++;
+    if (!keep[i]) { cur = null; continue; }
+    if (!cur) { cur = { lines: [] }; hunks.push(cur); }
+    if (budget > 0) { cur.lines.push(ops[i]); budget--; }
+    else truncated = true;
+  }
+  return { path, added, removed, hunks, truncated };
+}
+
+function diffEsc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+// Render a stored diff (unifiedDiff result or {path, patch}) as HTML.
+export function diffHtml(diff) {
+  if (!diff) return "";
+  const head = `<summary>✏️ Changes — <span class="mono">${diffEsc(diff.path || "")}</span>` +
+    (diff.added != null ? ` <span class="diff-stat">+${diff.added} −${diff.removed}</span>` : "") +
+    `</summary>`;
+  let rows = "";
+  if (typeof diff.patch === "string") {
+    for (const ln of diff.patch.split("\n").slice(0, DIFF_MAX_LINES)) {
+      const cls = ln.startsWith("+") ? "diff-add" : ln.startsWith("-") ? "diff-del"
+        : ln.startsWith("@@") ? "diff-hunk" : "diff-ctx";
+      rows += `<div class="diff-line ${cls}"><span class="diff-text">${diffEsc(ln)}</span></div>`;
+    }
+  } else if (Array.isArray(diff.hunks)) {
+    for (const hk of diff.hunks) {
+      for (const ln of hk.lines || []) {
+        const cls = ln.t === "+" ? "diff-add" : ln.t === "-" ? "diff-del" : "diff-ctx";
+        const sign = ln.t === " " ? " " : ln.t;
+        rows += `<div class="diff-line ${cls}"><span class="diff-sign">${sign}</span><span class="diff-text">${diffEsc(ln.s)}</span></div>`;
+      }
+    }
+  } else return "";
+  const trunc = diff.truncated ? `<div class="diff-hunk">… diff truncated (history cap)</div>` : "";
+  return `<details class="tool-diff" open>${head}<div class="code-diff">${rows}${trunc}</div></details>`;
+}

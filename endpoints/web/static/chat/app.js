@@ -1028,6 +1028,7 @@ function toolCardHtml(m) {
         <span class="spacer"></span>
         ${fileBtn}<button class="icon-btn act-del" data-id="${m.id}" title="Delete result">🗑</button></div>
       <details class="tool-args"><summary>Arguments</summary><pre>${h(args)}</pre></details>
+      ${m.diff ? A.diffHtml(m.diff) : ""}
       <details class="tool-result" ${status !== "ok" ? "open" : ""}><summary>Result${m.isError ? " (error)" : ""}</summary><pre>${h(result)}</pre></details>
       ${images}
     </div>
@@ -1676,12 +1677,39 @@ async function generateAssistant() {
           rec.status = "error";
         } else {
           try {
+            // File edits show as a diff of JUST the change in the tool card.
+            // For full-file writes, capture the pre-edit content first
+            // (best-effort read_file; never blocks or fails the edit itself).
+            const editInfo = A.fileEditInfo(tc.name, tc.arguments);
+            let oldText = null;
+            if (editInfo && editInfo.kind === "write") {
+              const tl = S.mcpTools[srv.id];
+              const hasRead = tl && Array.isArray(tl.tools)
+                && tl.tools.some((t) => t && t.name === "read_file");
+              if (hasRead) {
+                try {
+                  const r = await api.mcpCall(srv.url, srv.headers, "read_file",
+                                              { path: editInfo.path }, S.abort.signal);
+                  if (!r.isError) {
+                    const p = A.parseFileRead(r.content);
+                    if (p && typeof p.text === "string") oldText = p.text;
+                  }
+                } catch { /* new/unreadable file — diff against empty */ }
+              }
+            }
             const result = await api.mcpCall(srv.url, srv.headers, target.tool, tc.arguments, S.abort.signal);
             rec.content = A.toolResultText(result.content);
             const imgs = A.toolResultImages(result.content);
             if (imgs.length) rec.images = imgs;
             rec.isError = !!result.isError;
             rec.status = rec.isError ? "error" : "ok";
+            if (editInfo && !rec.isError) {
+              rec.diff = editInfo.kind === "patch"
+                ? { path: editInfo.path, patch: editInfo.patch.slice(0, 20000) }
+                : editInfo.kind === "write"
+                  ? A.unifiedDiff(oldText || "", editInfo.content, editInfo.path)
+                  : A.unifiedDiff(editInfo.oldText, editInfo.newText, editInfo.path);
+            }
             // Open-Terminal display_file contract: the client presents the
             // file in its own viewer (the tool returns only path + exists).
             if (target.tool === "display_file" && !rec.isError) {
@@ -2827,6 +2855,9 @@ const ASSISTANT_PANEL_TABS = [
 function renderPanel() {
   const tabs = isAssistant() ? ASSISTANT_PANEL_TABS : PANEL_TABS;
   if (!tabs.some(([id]) => id === S.panelTab)) S.panelTab = tabs[0][0];
+  // Widen the right panel while a file is open in the viewer (code/HTML/MD
+  // need room); reverts on directory browsing or any other tab.
+  $("layout").classList.toggle("files-expanded", S.panelTab === "files" && !!S.files.file);
   const nav = $("panel-tabs");
   nav.innerHTML = tabs.map(([id, label]) =>
     `<button data-tab="${id}" class="${S.panelTab === id ? "active" : ""}">${label}</button>`
@@ -3032,13 +3063,15 @@ function fileViewHtml(f) {
   const name = f.path.split("/").pop() || f.path;
   const lang = A.langForPath(f.path);
   const isMd = lang === "markdown";
+  const isHtml = /\.(html?|xhtml)$/i.test(name);
+  const canPreview = isMd || isHtml;
   const editing = S.files.editing;
   const actions = [];
   if (editing) {
     actions.push(`<button class="primary small" id="files-save">Save</button>`);
     actions.push(`<button class="secondary small" id="files-cancel">Cancel</button>`);
   } else {
-    if (isMd) actions.push(`<button class="secondary small" id="files-md">${S.files.mdPreview ? "Source" : "Preview"}</button>`);
+    if (canPreview) actions.push(`<button class="secondary small" id="files-md">${S.files.mdPreview ? "Source" : "Preview"}</button>`);
     if (fileWriteSupport() && !(f.images && f.images.length)) actions.push(`<button class="secondary small" id="files-edit">✎ Edit</button>`);
     if (f.text) {
       actions.push(`<button class="secondary small" id="files-copy">⧉ Copy</button>`);
@@ -3052,8 +3085,13 @@ function fileViewHtml(f) {
     body = `<div class="file-imgs">${f.images.map((u) => `<img src="${h(u)}" alt="${h(name)}" title="Click to enlarge">`).join("")}</div>`;
   } else if (!f.text) {
     body = `<div class="empty">(empty file)</div>`;
-  } else if (isMd && S.files.mdPreview) {
-    body = `<div class="md md-assistant file-md">${mdAssistant(f.text)}</div>`;
+  } else if (canPreview && S.files.mdPreview) {
+    // HTML renders in a fully sandboxed iframe (no scripts, forms, popups or
+    // navigation; opaque origin) — previewing server files must not run code.
+    body = isHtml
+      ? `<iframe class="file-html" sandbox srcdoc="${h(f.text)}"></iframe>
+         <p class="dim small">HTML preview — scripts, forms and navigation are disabled.</p>`
+      : `<div class="md md-assistant file-md">${mdAssistant(f.text)}</div>`;
   } else {
     const lines = f.text.split("\n");
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();

@@ -74,8 +74,6 @@ body.chat-body {
 ::-webkit-scrollbar-thumb:hover { background: var(--fg); }
 ::-webkit-scrollbar-thumb:active { background: var(--accent); }
 ::-webkit-scrollbar-corner { background: var(--bg3); }
-/* The horizontal panel-tab strip keeps a slightly shorter bar. */
-#panel-tabs::-webkit-scrollbar { height: 12px; }
 .hidden { display: none !important; }
 /* The hidden attribute must win over author display rules (#vote-banner /
    #compact-banner / #pending-roll set display:flex/inline-flex, which would
@@ -257,9 +255,12 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* ---------- right panel ---------- */
 #panel { border-left: 1px solid var(--border); background: var(--bg2); display: flex; flex-direction: column; min-height: 0; }
-#panel-tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
-#panel-tabs button { border: none; border-radius: 0; background: none; font-size: 12.5px; padding: 10px 10px; min-height: 42px; color: var(--fg-dim); white-space: nowrap; }
-#panel-tabs button.active { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+/* Tabs wrap/expand like the left sidebar (#side-tabs) — every tab stays
+   visible on one or more rows; no horizontal scrollbar at all. */
+#panel-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+#panel-tabs button { flex: 1 1 auto; border: none; border-radius: 8px; background: none; font-size: 12.5px; padding: 8px 12px; min-height: 36px; color: var(--fg-dim); white-space: nowrap; }
+#panel-tabs button:hover { color: var(--fg); background: var(--bg3); }
+#panel-tabs button.active { color: var(--accent); background: var(--bg3); box-shadow: inset 0 -2px 0 var(--accent); }
 #panel-body { flex: 1; overflow-y: auto; padding: 4px 14px 24px; }
 .sgroup { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
 .sgroup summary { cursor: pointer; font-size: 13.5px; font-weight: 600; }
@@ -328,6 +329,27 @@ ul.plain li { padding: 2px 0; }
 .toast.ok { border-color: var(--ok); }
 .toast.warn { border-color: var(--warn); }
 .toast.bad { border-color: var(--bad); }
+
+/* Files viewer: widen the right panel while a file is open (desktop only —
+   below 1200px the panel is a fixed overlay and must keep its own width). */
+@media (min-width: 1201px) {
+  #layout.files-expanded { grid-template-columns: 280px minmax(0, 1fr) minmax(560px, 45vw); }
+}
+.file-html { width: 100%; height: 62vh; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
+
+/* Agent code-edit diffs in tool cards — just the change, +/- colored. */
+.tool-diff { margin: 6px 0; }
+.tool-diff summary { cursor: pointer; font-size: 12.5px; color: var(--fg-dim); }
+.diff-stat { color: var(--fg); font-family: ui-monospace, monospace; font-size: 11.5px; }
+.code-diff { font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.5; border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; margin: 6px 0; background: var(--bg); }
+.diff-line { display: flex; white-space: pre; }
+.diff-sign { flex: 0 0 18px; text-align: center; color: var(--fg-dim); user-select: none; }
+.diff-text { flex: 1; padding-right: 8px; }
+.diff-add { background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.diff-add .diff-sign, .diff-add .diff-text { color: var(--ok); }
+.diff-del { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.diff-del .diff-sign, .diff-del .diff-text { color: var(--bad); }
+.diff-hunk { color: var(--fg-dim); padding: 2px 8px; border-top: 1px dashed var(--border); font-size: 11px; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 1200px) {
