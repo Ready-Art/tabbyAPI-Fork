@@ -39,6 +39,15 @@ eq(api.normalizeBase("http://10.0.0.5:8000/v1"), "http://10.0.0.5:8000/v1", "htt
   for (const k of ["ban_regex", "response_prefix", "reasoning_budget_tokens", "min_tokens", "logprobs", "top_logprobs"]) {
     ok(!(k in out), `fork-only field stripped: ${k}`);
   }
+  // keepFork: a detected TabbyAPI fork endpoint keeps its native fields.
+  const kept = api.bnetBody(body, "my-model", true);
+  eq(kept.model, "my-model", "keepFork model injected");
+  for (const k of ["ban_regex", "response_prefix", "reasoning_budget_tokens", "min_tokens", "logprobs", "top_logprobs"]) {
+    ok(k in kept, `keepFork retains: ${k}`);
+  }
+  ok(kept.temperature === 0.8 && kept.seed === 7, "keepFork standard fields kept");
+  const stripped = api.bnetBody(body, "my-model", false);
+  ok(!("ban_regex" in stripped), "keepFork=false still strips");
 }
 
 // ---------------------------------------------------------------- fetch mock
@@ -94,6 +103,34 @@ const bodyOf = (c) => JSON.parse(c.opts.body);
   calls.length = 0;
   await api.extModels("https://my.host/v1", "");
   ok(!("Authorization" in last().opts.headers), "extModels omits Authorization when keyless");
+}
+
+// extChatOnce with keepFork — fork fields reach the wire
+{
+  calls.length = 0;
+  nextResponse = { status: 200, json: { choices: [{ message: { content: "ok" } }] } };
+  await api.extChatOnce("https://my.host/v1", api.bnetBody({ messages: [], ban_regex: ["x"], reasoning_budget_tokens: 5, response_prefix: "p" }, "m1", true), "sk-test");
+  const b = bodyOf(last());
+  ok(Array.isArray(b.ban_regex) && b.reasoning_budget_tokens === 5 && b.response_prefix === "p", "extChatOnce keepFork sends fork fields");
+}
+
+// extWebInfo + isForkInfo — fork detection on a custom endpoint
+{
+  calls.length = 0;
+  nextResponse = { status: 200, json: { page: { title: "x" }, model: { loaded: true }, api: { mcp: false } } };
+  const info = await api.extWebInfo("https://my.host/v1");
+  eq(last().url, "https://my.host/v1/web/info", "extWebInfo URL = base + /web/info");
+  ok(api.isForkInfo(info), "fork shape detected (page+model+api)");
+  ok(!api.isForkInfo(null), "null is not fork info");
+  ok(!api.isForkInfo({}), "empty object is not fork info");
+  ok(!api.isForkInfo({ page: {}, model: {} }), "missing api block is not fork info");
+  ok(!api.isForkInfo({ data: [] }), "OAI-style body is not fork info");
+  ok(!api.isForkInfo("nope"), "string is not fork info");
+  calls.length = 0;
+  nextResponse = { status: 404, json: { detail: "Not Found" } };
+  let err = null;
+  try { await api.extWebInfo("https://generic.host/v1"); } catch (e) { err = e; }
+  ok(err && err.status === 404, "extWebInfo 404 → ApiError (generic server)");
 }
 
 // extChatStream custom (beaver=false) — no queue headers, parses SSE

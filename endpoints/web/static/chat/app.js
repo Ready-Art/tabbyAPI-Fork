@@ -26,6 +26,7 @@ const S = {
   limits: null,
   ns: null, key: null, keyLabel: "",
   bnetOnly: false, // public BeaverNet-only mode: LLM chat only, no TabbyAPI login
+  customOnly: false, // Custom-API-only mode: browser-direct server login (URL + key)
   chats: [], characters: [], books: [], personas: [], knowledge: [],
   chat: null,
   mode: "roleplay", // "roleplay" | "assistant" (topbar switch; per-user pref)
@@ -50,7 +51,7 @@ const S = {
   samplerPresets: {},
   bnet: { enabled: false, key: "", model: "beaverlite", custom: "" },
   bnetModels: [], bnetLoaded: false, bnetLoading: false, bnetStatus: "", bnetPrefer: "",
-  custom: { enabled: false, url: "", key: "", model: "", custom: "" }, // user-supplied OpenAI-compatible endpoint
+  custom: { enabled: false, url: "", key: "", model: "", custom: "", isFork: false }, // user-supplied OpenAI-compatible endpoint
   customModels: [], customLoaded: false, customLoading: false, customStatus: "",
   imgQueue: Promise.resolve(),
   autoAvatar: true, // global per-user pref: auto-generate avatars for new characters
@@ -202,7 +203,7 @@ async function saveMcpServers() {
 }
 
 function mcpAvailable() {
-  return !!(S.feat && S.feat.mcp && S.feat.mcpGranted) && !S.bnetOnly;
+  return !!(S.feat && S.feat.mcp && S.feat.mcpGranted) && !remoteOnly();
 }
 
 // Tool definitions for the agent loop. Tools only run on the local fork
@@ -264,6 +265,9 @@ function customActive() { return !!(S.custom && S.custom.enabled); }
 function customModel() { return ((S.custom && (S.custom.custom || S.custom.model)) || "").trim(); }
 function customBase() { return api.normalizeBase(S.custom && S.custom.url); }
 async function saveCustom() { await store.setPref(S.ns, "custom", S.custom); }
+// Remote-only mode: no same-origin TabbyAPI login (BeaverNet-only or Custom
+// API-only). Server-side aux features are unavailable in both.
+function remoteOnly() { return S.bnetOnly || S.customOnly; }
 // The active external (browser-direct) endpoint, if any. "local" = the fork.
 function remoteActive() { return bnetActive() || customActive(); }
 function remoteKind() { return customActive() ? "custom" : bnetActive() ? "bnet" : "local"; }
@@ -282,14 +286,14 @@ async function setRemote(kind) {
 }
 // One-shot generation against the active endpoint (local fork or external).
 async function chatOnceAuto(req, signal) {
-  if (remoteActive()) return api.extChatOnce(remoteBase(), api.bnetBody(req, remoteModel()), remoteKey(), signal);
+  if (remoteActive()) return api.extChatOnce(remoteBase(), api.bnetBody(req, remoteModel(), customActive() && !!S.custom.isFork), remoteKey(), signal);
   return api.chatOnce(req, signal);
 }
 // Streaming generation against the active endpoint. Annotates the assistant
 // message with the answering model; BeaverNet pools also update the prefer hint.
 async function chatStreamAuto(body, cb, signal, asst) {
   if (customActive()) {
-    const res = await api.extChatStream(customBase(), api.bnetBody(body, customModel()), remoteKey(), cb, signal, null, false);
+    const res = await api.extChatStream(customBase(), api.bnetBody(body, customModel(), !!S.custom.isFork), remoteKey(), cb, signal, null, false);
     if (res && res.model) asst.bnetModel = res.model;
     return res;
   }
@@ -463,6 +467,7 @@ async function boot() {
   const sess = store.sessionKey();
   const remembered = store.rememberedKeys();
   if (sess && sess.bnetOnly) return enterBnetOnly(sess.bnKey);
+  if (sess && sess.customOnly) return enterCustomOnly(sess.cuUrl, sess.cuKey, sess.cuModel, { restore: true });
   if (sess && sess.key) return enter(sess.key, sess.label, false);
   if (remembered.length === 1) return enter(remembered[0].key, remembered[0].label, false);
   showLogin(remembered);
@@ -477,6 +482,7 @@ async function enterBnetOnly(bnKey) {
   api.setKey(null);
   S.key = null;
   S.bnetOnly = true;
+  S.customOnly = false;
   S.keyLabel = bnKey ? "BeaverNet key" : "BeaverNet (anonymous)";
   S.ns = (await store.sha256hex("bnet-only:" + (bnKey || "anonymous"))).slice(0, 32);
   store.setSessionBnet(bnKey, S.ns);
@@ -495,6 +501,51 @@ async function enterBnetOnly(bnKey) {
   refreshBnetModels();
 }
 
+// Custom-API-only mode: browser-direct login to a user-supplied OpenAI-
+// compatible server (URL + key), e.g. a TabbyAPI fork on another host. Like
+// BeaverNet-only there is no same-origin TabbyAPI login, so every server-side
+// aux feature (embeddings/rerank/vision/TTS/ComfyUI/MCP) stays disabled.
+// Storage is namespaced by server URL + key. When the endpoint is detected as
+// the TabbyAPI fork (public /web/info), fork-only sampling fields are kept.
+async function enterCustomOnly(url, key, model, opts = {}) {
+  const base = api.normalizeBase(url);
+  if (!base) { showLogin(store.rememberedKeys(), "Enter a server URL."); return; }
+  key = (key || "").trim();
+  model = (model || "").trim();
+  if (!opts.restore) {
+    let models = [];
+    try {
+      models = await api.extModels(base, key);
+    } catch (e) {
+      showLogin(store.rememberedKeys(), api.featureNotice(e));
+      return;
+    }
+    if (!model) model = (models[0] && models[0].id) || "";
+  }
+  api.setKey(null);
+  S.key = null;
+  S.bnetOnly = false;
+  S.customOnly = true;
+  S.keyLabel = "Custom API";
+  S.ns = (await store.sha256hex("custom:" + base + ":" + key)).slice(0, 32);
+  store.setSessionCustom(base, key, model, S.ns);
+  if (opts.remember) store.rememberCustom(opts.label || base, base, key, model, S.ns);
+  S.limits = null;
+  S.feat = { embeddings: false, rerank: false, vision: false, tts: false, comfyui: false, mcp: false, mcpGranted: false };
+  S.voices = [];
+  S.ttsDefaultVoice = "";
+  $("login-overlay").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  await loadData();
+  S.custom = { enabled: true, url: base, key, model, custom: "", isFork: false };
+  S.bnet.enabled = false;
+  await saveCustom();
+  await saveBnet();
+  S.customModels = []; S.customLoaded = false; S.customStatus = "";
+  renderAll();
+  refreshCustomModels();
+}
+
 function showLogin(remembered, error) {
   $("app").classList.add("hidden");
   const ov = $("login-overlay");
@@ -504,6 +555,14 @@ function showLogin(remembered, error) {
       (k, i) =>
         `<div class="key-row"><button class="secondary key-pick" data-i="${i}">${h(k.label)}</button>
          <button class="icon-btn key-forget" data-i="${i}" title="Forget">✕</button></div>`
+    )
+    .join("");
+  const customs = store.rememberedCustoms();
+  const customList = customs
+    .map(
+      (c, i) =>
+        `<div class="key-row"><button class="secondary custom-pick" data-i="${i}">${h(c.label)}</button>
+         <button class="icon-btn custom-forget" data-i="${i}" title="Forget">✕</button></div>`
     )
     .join("");
   ov.innerHTML = `
@@ -527,12 +586,41 @@ function showLogin(remembered, error) {
         <input id="login-bnkey" type="password" placeholder="BeaverNet key (bn-…) — optional, empty = anonymous">
         <button class="secondary" id="login-bnet" type="button">Continue with BeaverNet</button>
       </div>
-      <p class="dim small">No key? <a href="/">Get one on the landing page</a>.
-      ${S.info && S.info.auth_enabled === false ? "Auth is disabled on this server — any key works." : ""}</p>
+      <div class="login-custom">
+        <p class="dim small">Or connect to your own <strong>TabbyAPI / OpenAI-compatible server</strong> — chat goes straight from this browser to that URL (text chat; image generation, MCP tools, TTS and embeddings need the built-in server).</p>
+        ${customList ? `<div class="key-list">${customList}</div>` : ""}
+        <input id="login-cu-url" placeholder="Server URL — https://your-host/v1" spellcheck="false" autocomplete="off">
+        <input id="login-cu-key" type="password" placeholder="API key" autocomplete="off">
+        <input id="login-cu-model" placeholder="Model (optional — first listed if blank)" spellcheck="false" autocomplete="off">
+        <label class="check"><input type="checkbox" id="login-cu-remember"> Remember on this device</label>
+        <button class="secondary" id="login-custom" type="button">Connect to server</button>
+      </div>
+      ${S.info ? `<p class="dim small">No key? <a href="/">Get one on the landing page</a>.
+      ${S.info.auth_enabled === false ? "Auth is disabled on this server — any key works." : ""}</p>` : ""}
     </div>`;
   ov.querySelector("#login-bnet").addEventListener("click", () => {
     enterBnetOnly(ov.querySelector("#login-bnkey").value);
   });
+  ov.querySelector("#login-custom").addEventListener("click", () => {
+    enterCustomOnly(
+      ov.querySelector("#login-cu-url").value,
+      ov.querySelector("#login-cu-key").value,
+      ov.querySelector("#login-cu-model").value,
+      { remember: ov.querySelector("#login-cu-remember").checked }
+    );
+  });
+  ov.querySelectorAll(".custom-pick").forEach((b) =>
+    b.addEventListener("click", () => {
+      const c = customs[parseInt(b.dataset.i, 10)];
+      enterCustomOnly(c.url, c.key, c.model, {});
+    })
+  );
+  ov.querySelectorAll(".custom-forget").forEach((b) =>
+    b.addEventListener("click", () => {
+      store.forgetCustom(customs[parseInt(b.dataset.i, 10)].ns);
+      showLogin(store.rememberedKeys());
+    })
+  );
   ov.querySelector("#login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const key = ov.querySelector("#login-key").value.trim();
@@ -567,6 +655,7 @@ async function enter(key, label, remember) {
   }
   S.key = key;
   S.bnetOnly = false;
+  S.customOnly = false;
   S.keyLabel = label || "key";
   S.ns = (await store.sha256hex(key)).slice(0, 32);
   store.setSessionKey(S.keyLabel, key, S.ns);
@@ -596,7 +685,7 @@ async function loadData() {
   await backfillTags();
   S.samplerPresets = (await store.getPref(S.ns, "samplerPresets", {})) || {};
   S.bnet = { enabled: false, key: "", model: "beaverlite", custom: "", ...((await store.getPref(S.ns, "bnet", {})) || {}) };
-  S.custom = { enabled: false, url: "", key: "", model: "", custom: "", ...((await store.getPref(S.ns, "custom", {})) || {}) };
+  S.custom = { enabled: false, url: "", key: "", model: "", custom: "", isFork: false, ...((await store.getPref(S.ns, "custom", {})) || {}) };
   // The two external endpoints are mutually exclusive; Custom wins if both set.
   if (S.custom.enabled) S.bnet.enabled = false;
   S.customModels = []; S.customLoaded = false; S.customStatus = "";
@@ -694,6 +783,7 @@ function logout() {
   api.setKey(null);
   S.key = null;
   S.bnetOnly = false;
+  S.customOnly = false;
   showLogin(store.rememberedKeys());
 }
 
@@ -1142,7 +1232,9 @@ function renderAll() {
     else { S.diceTrayOpen = false; $("dice-tray").hidden = true; }
   }
   updateCtxMeter();
-  $("btn-attach").hidden = S.bnetOnly;
+  $("btn-attach").hidden = remoteOnly();
+  // Model-switch votes are a local-server feature (key-gated).
+  $("btn-vote").hidden = remoteOnly();
 }
 
 function renderChatHeader() {
@@ -3303,8 +3395,8 @@ function panelTools() {
   const s = S.chat.settings;
   const rows = S.mcpServers.map(mcpServerRow).join("");
   const gateNote = !mcpAvailable()
-    ? (S.bnetOnly
-        ? `<p class="cast-warning">MCP tools need a TabbyAPI login (BeaverNet-only mode is text chat).</p>`
+    ? (remoteOnly()
+        ? `<p class="cast-warning">MCP tools need the built-in TabbyAPI server (${S.customOnly ? "Custom API" : "BeaverNet-only"} mode is text chat).</p>`
         : S.feat && !S.feat.mcp
           ? `<p class="cast-warning">The MCP bridge is disabled on this server (mcp.enable).</p>`
           : `<p class="cast-warning">Your key lacks MCP access — an admin can grant it on the console's Keys tab (MCP column).</p>`)
@@ -3491,8 +3583,8 @@ function fileViewHtml(f) {
 function panelFiles() {
   const f = S.files;
   if (!mcpAvailable()) {
-    return `<h4>Files</h4>` + (S.bnetOnly
-      ? `<p class="cast-warning">The file viewer needs a TabbyAPI login (BeaverNet-only mode is text chat).</p>`
+    return `<h4>Files</h4>` + (remoteOnly()
+      ? `<p class="cast-warning">The file viewer needs the built-in TabbyAPI server (${S.customOnly ? "Custom API" : "BeaverNet-only"} mode is text chat).</p>`
       : S.feat && !S.feat.mcp
         ? `<p class="cast-warning">The MCP bridge is disabled on this server (mcp.enable).</p>`
         : `<p class="cast-warning">Your key lacks MCP access — an admin can grant it on the console's Keys tab (MCP column).</p>`);
@@ -3908,8 +4000,8 @@ function panelImages() {
   const comfy = !!S.feat.comfyui;
   const serverComfy = !!(S.info && S.info.aux_models && S.info.aux_models.comfyui
                          && S.info.aux_models.comfyui.loaded);
-  const gateNote = comfy ? "" : (S.bnetOnly
-    ? `<p class="cast-warning">Image generation needs a TabbyAPI login with ComfyUI access (BeaverNet-only mode is text chat).</p>`
+  const gateNote = comfy ? "" : (remoteOnly()
+    ? `<p class="cast-warning">Image generation needs the built-in TabbyAPI server with ComfyUI access (${S.customOnly ? "Custom API" : "BeaverNet-only"} mode is text chat).</p>`
     : serverComfy
       ? `<p class="cast-warning">Your key lacks ComfyUI access — an admin can grant it on the console's Keys tab (Comfy column).</p>`
       : `<p class="cast-warning">ComfyUI image generation is unavailable on this server.</p>`);
@@ -4000,10 +4092,13 @@ function panelProvider() {
     ${S.bnetOnly ? `<div class="provider-login">
       <p class="dim small">You're in <strong>BeaverNet-only mode</strong> (LLM chat only). Log into the TabbyAPI server to unlock embeddings, rerank, vision, TTS and image generation.</p>
       <button class="primary small" id="provider-login">Login to TabbyAPI server</button>
+    </div>` : S.customOnly ? `<div class="provider-login">
+      <p class="dim small">You're in <strong>Custom API mode</strong> — chat goes straight from this browser to <span class="mono">${h(customBase())}</span>. Text chat only; embeddings, rerank, vision, TTS, image generation and MCP tools need the built-in TabbyAPI server.</p>
+      <button class="primary small" id="provider-login">Change server / sign in</button>
     </div>` : ""}
     <h4>Chat endpoint</h4>
     <p class="dim small"><strong>Local</strong> uses this TabbyAPI server (all features). <strong>BeaverNet</strong> and <strong>Custom API</strong> are browser-direct, <strong>text-only</strong> endpoints — chat text goes straight from this browser to the endpoint and this server never sees it. Embeddings, rerank, TTS and image generation always stay on this server. Keys are stored only in this browser.</p>
-    <select id="provider-mode" ${S.bnetOnly ? "disabled" : ""}>
+    <select id="provider-mode" ${remoteOnly() ? "disabled" : ""}>
       <option value="local" ${kind === "local" ? "selected" : ""}>Local — this TabbyAPI server</option>
       <option value="bnet" ${kind === "bnet" ? "selected" : ""}>BeaverNet — net.beaverai.org</option>
       <option value="custom" ${kind === "custom" ? "selected" : ""}>Custom API — your own endpoint</option>
@@ -4023,6 +4118,9 @@ function panelProvider() {
     <div id="provider-custom" ${kind !== "custom" ? "hidden" : ""}>
       <h4>Custom API — your own endpoint</h4>
       <p class="dim small">Any OpenAI-compatible API (vLLM, llama.cpp, OpenRouter, …). Enter the base URL (usually ending in <span class="mono">/v1</span>) and your API key. Requests go straight from this browser to that URL — nothing is proxied through this server.</p>
+      <p class="dim small" id="cu-fork-note">${cu.isFork
+        ? "✓ TabbyAPI fork detected — fork sampling features (antislop ban-regex, response prefix, reasoning budget, logprobs) are sent."
+        : "Generic OpenAI-compatible endpoint — fork-only sampling fields are stripped from requests."}</p>
       <label>Base URL</label>
       <input id="cu-url" value="${h(cu.url || "")}" placeholder="https://your-host/v1">
       <label>API key</label>
@@ -4035,6 +4133,13 @@ function panelProvider() {
       <input id="cu-custom" value="${h(cu.custom || "")}" placeholder="model id — overrides the dropdown">
     </div>
     <p class="dim small">Changes apply to the next message. Replies with images in context use the local server (external endpoints are text-only).</p>`;
+}
+
+// Fork detection: the fork's public /web/info carries page+model+api blocks.
+// Generic OAI servers 404 or lack the shape → fork-only fields stay stripped.
+async function probeCustomFork(base) {
+  try { return api.isForkInfo(await api.extWebInfo(base)); }
+  catch { return false; }
 }
 
 async function refreshCustomModels() {
@@ -4063,6 +4168,8 @@ async function refreshCustomModels() {
   } catch (e) {
     S.customStatus = "Model list failed: " + api.featureNotice(e);
   }
+  const fork = await probeCustomFork(base);
+  if (!!S.custom.isFork !== fork) { S.custom.isFork = fork; await saveCustom(); }
   S.customLoading = false;
   updateCtxMeter();
   if (S.panelTab === "provider") renderPanel();
@@ -4142,10 +4249,10 @@ function panelAdvanced() {
     <h4>Key</h4>
     <div class="kv"><div><span>Signed in as</span><span>${h(S.keyLabel)}</span></div>
     <div><span>Storage namespace</span><span class="mono small">${h(S.ns.slice(0, 12))}…</span></div></div>
-    ${S.bnetOnly ? `
-    <p class="dim small"><strong>BeaverNet-only mode.</strong> LLM chat works; embeddings, rerank, vision, TTS, image generation and MCP tools are disabled. Log into the TabbyAPI server to unlock them.</p>
+    ${remoteOnly() ? `
+    <p class="dim small"><strong>${S.customOnly ? "Custom API mode" : "BeaverNet-only mode"}.</strong> LLM chat works; embeddings, rerank, vision, TTS, image generation and MCP tools are disabled. ${S.customOnly ? "Connect to the built-in TabbyAPI server to unlock them." : "Log into the TabbyAPI server to unlock them."}</p>
     <div class="row wrap">
-      <button class="primary small" id="key-login-server">Login to TabbyAPI server</button>
+      <button class="primary small" id="key-login-server">${S.customOnly ? "Change server / sign in" : "Login to TabbyAPI server"}</button>
       <button class="secondary small" id="key-logout">Sign out</button>
     </div>` : `
     <div class="row wrap">
@@ -4283,7 +4390,7 @@ function bindPanel(body) {
   // Buttons
   const on = (id, fn) => { const el = body.querySelector("#" + id); if (el) el.addEventListener("click", fn); };
   // Login to TabbyAPI from BeaverNet-only mode (replaces the removed banner).
-  on("provider-login", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
+  on("provider-login", () => { store.clearSessionKey(); S.bnetOnly = false; S.customOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
   // Chat endpoint selector (Local / BeaverNet / Custom API) — global per-user
   // prefs, browser-only. The two external endpoints are mutually exclusive.
   const modeSel = body.querySelector("#provider-mode");
@@ -4326,11 +4433,31 @@ function bindPanel(body) {
     const cuKey = body.querySelector("#cu-key");
     const cuModelSel = body.querySelector("#cu-model");
     const cuCustom = body.querySelector("#cu-custom");
-    cuUrl.addEventListener("change", async () => { S.custom.url = cuUrl.value.trim(); S.customLoaded = false; await saveCustom(); });
-    cuKey.addEventListener("change", async () => { S.custom.key = cuKey.value.trim(); await saveCustom(); });
+    cuUrl.addEventListener("change", async () => {
+      const v = cuUrl.value.trim();
+      if (S.customOnly) {
+        // In Custom-API-only mode the server URL + key ARE the identity
+        // (storage namespace) — re-enter when they change.
+        if (api.normalizeBase(v) !== customBase()) await enterCustomOnly(v, S.custom.key, S.custom.model, {});
+        return;
+      }
+      S.custom.url = v; S.customLoaded = false; await saveCustom();
+    });
+    cuKey.addEventListener("change", async () => {
+      const v = cuKey.value.trim();
+      if (S.customOnly) {
+        if (v !== S.custom.key) await enterCustomOnly(S.custom.url, v, S.custom.model, {});
+        return;
+      }
+      S.custom.key = v; await saveCustom();
+    });
     cuModelSel.addEventListener("change", async () => { S.custom.model = cuModelSel.value; await saveCustom(); updateCtxMeter(); });
     cuCustom.addEventListener("change", async () => { S.custom.custom = cuCustom.value.trim(); await saveCustom(); updateCtxMeter(); });
     on("cu-check", async () => {
+      if (S.customOnly) {
+        await enterCustomOnly(cuUrl.value, cuKey.value, cuModelSel.value || S.custom.model, {});
+        return;
+      }
       const st = body.querySelector("#cu-key-status");
       S.custom.url = cuUrl.value.trim();
       S.custom.key = cuKey.value.trim();
@@ -4341,6 +4468,8 @@ function bindPanel(body) {
       try {
         const list = await api.extModels(base, S.custom.key);
         S.customModels = list; S.customLoaded = true;
+        S.custom.isFork = await probeCustomFork(base);
+        await saveCustom();
         S.customStatus = "✓ Connected — " + list.length + " models";
         renderPanel();
       } catch (e) {
@@ -4571,7 +4700,7 @@ function bindPanel(body) {
   on("key-remember", () => { store.rememberKey(S.keyLabel, S.key, S.ns); toast("Key remembered on this device.", "ok"); });
   on("key-switch", () => { store.clearSessionKey(); showLogin(store.rememberedKeys()); });
   on("key-logout", logout);
-  on("key-login-server", () => { store.clearSessionKey(); S.bnetOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
+  on("key-login-server", () => { store.clearSessionKey(); S.bnetOnly = false; S.customOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
   // Assistant: system prompt reset + presets
   on("sys-reset", async () => { S.chat.systemPrompt = ""; await saveChat(); renderPanel(); });
   on("sys-preset-apply", async () => {
@@ -6046,7 +6175,7 @@ function renderAttachments() {
 }
 
 async function attachImage() {
-  if (S.bnetOnly) { toast("Image attachments need a TabbyAPI login (BeaverNet is text-only).", "warn"); return; }
+  if (remoteOnly()) { toast("Image attachments need the built-in TabbyAPI server (remote endpoints are text-only).", "warn"); return; }
   if (!S.feat.vision) { toast("No vision model loaded on this server.", "warn"); return; }
   const f = await pickFile("image/*");
   if (!f) return;

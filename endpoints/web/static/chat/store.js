@@ -168,6 +168,35 @@ export function setSessionBnet(bnKey, ns) {
   catch { /* storage blocked */ }
 }
 
+// Custom-API-only session: browser-direct login to a user-supplied server
+// (URL + key). No same-origin TabbyAPI key exists in this mode.
+export function setSessionCustom(url, key, model, ns) {
+  try { sessionStorage.setItem(SS_KEY, JSON.stringify({ customOnly: true, cuUrl: url, cuKey: key || "", cuModel: model || "", ns, label: "Custom API" })); }
+  catch { /* storage blocked */ }
+}
+
+// Remembered custom servers (localStorage, explicit opt-in) — separate from
+// the local-key vault because they carry a URL + model alongside the key.
+const LS_CUSTOMS = "rpchat.customs.v1";
+
+export function rememberedCustoms() {
+  try { return JSON.parse(localStorage.getItem(LS_CUSTOMS) || "[]"); }
+  catch { return []; }
+}
+
+export function rememberCustom(label, url, key, model, ns) {
+  try {
+    const list = rememberedCustoms().filter((c) => c.ns !== ns);
+    list.push({ label: label || url, url, key, model: model || "", ns });
+    localStorage.setItem(LS_CUSTOMS, JSON.stringify(list));
+  } catch { /* storage blocked */ }
+}
+
+export function forgetCustom(ns) {
+  try { localStorage.setItem(LS_CUSTOMS, JSON.stringify(rememberedCustoms().filter((c) => c.ns !== ns))); }
+  catch { /* storage blocked */ }
+}
+
 export function sessionKey() {
   try {
     return JSON.parse(sessionStorage.getItem(SS_KEY) || "null");

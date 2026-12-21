@@ -195,10 +195,12 @@ const BNET_DROP = new Set([
 ]);
 
 // Build the external request body: pick the model, drop fork-only fields.
-export function bnetBody(body, model) {
+// keepFork: the endpoint was detected as the TabbyAPI fork — send its native
+// sampling fields (ban_regex, response_prefix, reasoning budget, …) too.
+export function bnetBody(body, model, keepFork = false) {
   const out = { model };
   for (const [k, v] of Object.entries(body)) {
-    if (!BNET_DROP.has(k)) out[k] = v;
+    if (keepFork || !BNET_DROP.has(k)) out[k] = v;
   }
   return out;
 }
@@ -236,6 +238,20 @@ export async function extModels(base, key) {
   if (!resp.ok) throw await parseError(resp);
   const data = await resp.json();
   return data.data || [];
+}
+
+// Public TabbyAPI web info, used to detect that a custom endpoint is the fork
+// (fork-only sampling fields are then kept). 404 on generic OAI servers.
+export async function extWebInfo(base) {
+  const resp = await fetch(base + "/web/info");
+  if (!resp.ok) throw await parseError(resp);
+  return resp.json();
+}
+
+// Shape marker for the fork's static_info(): page + model + api blocks are
+// always present. Generic servers 404 (caught by the caller) or lack them.
+export function isForkInfo(info) {
+  return !!(info && typeof info === "object" && info.page && info.model && info.api);
 }
 
 export async function extChatStream(base, body, key, cb, signal, prefer, beaver = false) {
