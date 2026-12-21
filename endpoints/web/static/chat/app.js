@@ -1323,6 +1323,13 @@ function msgHtml(m, isLastAssistant) {
     : m.bnetModel ? `<span class="dim small">via ${h(m.bnetModel)}</span>` : "";
   const castFlag = m.castViolation
     ? `<span class="cast-violation" title="${h(m.castViolation)}">⚠ cast drift</span>` : "";
+  // Opt-in choices: clickable only on the latest assistant reply while idle;
+  // older replies keep their choices hidden (stale once the story moves on).
+  const choices = (m.role === "assistant" && isLastAssistant && !S.streaming
+    && Array.isArray(m.choices) && m.choices.length)
+    ? `<div class="choice-options">${m.choices.map((c, i) =>
+        `<button class="choice-opt" data-choice="${h(c)}"><span class="choice-num">${i + 1}</span><span>${h(c)}</span></button>`).join("")}</div>`
+    : "";
   const actions =
     m.role === "assistant"
       ? `<div class="msg-actions">
@@ -1339,7 +1346,7 @@ function msgHtml(m, isLastAssistant) {
         </div>`;
   return `<div class="msg ${m.role}" data-id="${m.id}">
     <div class="msg-head">${m.role === "user" ? avatarHtml(who, 26) : ""}<span class="msg-name">${h(name)}</span>${usage}${castFlag}</div>
-    ${thinking}<div class="msg-body">${bodyHtml || '<span class="dim">…</span>'}</div>${actions}
+    ${thinking}<div class="msg-body">${bodyHtml || '<span class="dim">…</span>'}</div>${choices}${actions}
   </div>`;
 }
 
@@ -1437,6 +1444,7 @@ function bindMessageActions(box) {
   box.querySelectorAll(".act-edit").forEach((b) => b.addEventListener("click", () => editMessage(b.dataset.id)));
   box.querySelectorAll(".act-del").forEach((b) => b.addEventListener("click", () => deleteMessage(b.dataset.id)));
   box.querySelectorAll(".act-regen").forEach((b) => b.addEventListener("click", () => regenerate()));
+  box.querySelectorAll(".choice-opt").forEach((b) => b.addEventListener("click", () => chooseOption(b.dataset.choice)));
   box.querySelectorAll(".tool-images img").forEach((img) => img.addEventListener("click", () => {
     modal(
       `<div class="tool-img-view"><img src="${h(img.src)}" alt="tool image">
@@ -2237,6 +2245,16 @@ async function generate() {
   // Auto story continuation at 75% context (compaction off). Runs BEFORE
   // TTS/auto-images so those don't attach to a chat we just switched away from.
   const continued = !errored && await maybeAutoContinue();
+  // Opt-in: attach 4 clickable next-action choices to this reply (best-effort,
+  // never blocks/breaks the reply; display-only field, ignored by buildRequest).
+  if (!errored && !continued && asst && asst.content && chat.settings.choicesEnabled) {
+    void (async () => {
+      try {
+        const choices = await generateChoices(chat);
+        if (choices.length) { asst.choices = choices; await saveChat(); renderMessages(); }
+      } catch { /* choices are optional — swallow endpoint/parse failures */ }
+    })();
+  }
   if (!errored && !continued && asst && asst.content && chat.settings.ttsAuto && S.feat.tts) speakMessage(asst);
   if (!errored && !continued) autoImages();
 }
@@ -2302,6 +2320,36 @@ function jsonMode(req) {
 
 async function llmOnce(req) {
   return chatOnceAuto(jsonMode(req));
+}
+
+// Opt-in roleplay choices: one short extra generation grounded in the recent
+// transcript produces 4 distinct next-action options for the user to pick.
+async function generateChoices(chat) {
+  const transcript = sceneTranscript(chat, 3500);
+  const universe = (chat.universe || "").slice(0, 600);
+  const scene = (chat.cast && chat.cast.scene) || "";
+  const sys = "You generate exactly FOUR short, distinct, actionable options for what the user could do next in an interactive roleplay story. " +
+    "Each option is one concise sentence (max ~12 words), phrased as a choice the user picks (e.g. 'Follow the stranger into the alley', 'Ask the merchant about the rumor'). " +
+    "Offer varied directions (advance, investigate, talk, retreat, …). Respond ONLY with JSON: {\"choices\":[\"...\",\"...\",\"...\",\"...\"]}.";
+  const user = `Story so far:\n${transcript}\n\n` +
+    (universe ? `Universe: ${universe}\n` : "") + (scene ? `Scene: ${scene}\n` : "") +
+    `Give 4 next-action choices for the user.`;
+  const req = {
+    messages: [{ role: "system", content: sys }, { role: "user", content: user }],
+    max_tokens: genMaxTokens(400), temperature: 0.9, top_p: 0.95,
+    seed: CG.randomSeedInt(), reasoning_effort: "none",
+  };
+  const resp = await llmOnce(req);
+  const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+  return CG.parseChoices(text || "");
+}
+
+// Clicking a choice sends it as the user's next action (verbatim, editable).
+function chooseOption(text) {
+  if (S.streaming || !S.chat || !text) return;
+  $("input").value = text;
+  autoGrow();
+  send();
 }
 
 // Full character profile grounded in the scene context (the character generator
@@ -3510,6 +3558,9 @@ function panelScene() {
     <h4>System prompt override</h4>
     <textarea data-set="systemOverride" rows="4" placeholder="Leave empty to use the built system prompt (universe + narration + characters + lore).">${h(S.chat.systemOverride)}</textarea>
     <p class="dim small">Editing anything above changes the stable prefix — the next generation re-prefills it once.</p>
+    <h4>Choices</h4>
+    <label class="check"><input type="checkbox" data-set="choicesEnabled" ${s.choicesEnabled ? "checked" : ""}> Offer 4 choice options after each reply</label>
+    <p class="dim small">Off by default. When on, each reply ends with 4 clickable next-action options (one extra short generation); picking one sends it as your next action.</p>
     <h4>Compaction</h4>
     <label class="check"><input type="checkbox" data-set="compactEnabled" ${s.compactEnabled ? "checked" : ""}> Enable prompt compaction</label>
     ${s.compactEnabled ? `

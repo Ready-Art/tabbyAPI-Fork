@@ -352,6 +352,33 @@ export function extractJsonObj(text, what = "reply") {
   }
 }
 
+// Parse a next-action choice list from a model reply: JSON {"choices":[...]}
+// (or a bare JSON array) preferred; falls back to numbered/bulleted lines
+// ("1) ...", "1. ...", "- ..."). Returns up to 4 non-empty trimmed strings.
+export function parseChoices(text) {
+  let arr = null;
+  const raw = String(text || "").trim()
+    .replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try {
+    const v = extractJsonObj(raw, "choices");
+    if (v && Array.isArray(v.choices)) arr = v.choices;
+  } catch { /* not a JSON object — try a bare array / numbered lines below */ }
+  if (!arr && raw.startsWith("[")) {
+    try { const v = JSON.parse(raw); if (Array.isArray(v)) arr = v; } catch { /* lines */ }
+  }
+  if (!arr) {
+    arr = [];
+    for (const line of raw.split("\n")) {
+      const m = line.match(/^\s*(?:\d+\s*[).:]|[-*])\s*(.+?)\s*$/);
+      if (m && m[1]) arr.push(m[1]);
+    }
+  }
+  return arr
+    .map((x) => String(typeof x === "string" ? x : (x && (x.text || x.choice)) || "").trim())
+    .filter(Boolean)
+    .slice(0, 4);
+}
+
 // Extract the JSON object from a model reply (tolerates code fences / preamble).
 export function parseGenCharacter(text) {
   const obj = extractJsonObj(text);

@@ -451,6 +451,7 @@ export function defaultChatSettings() {
     compactEnabled: false, // user-enabled opt-in (roleplay only); OFF = story continuation offered instead
     compactThreshold: 0.85,
     compactKeep: 8,
+    choicesEnabled: false, // opt-in: offer 4 clickable next-action choices after each roleplay reply
     ttsEnabled: false,
     ttsAuto: false,
     ttsNarratorVoice: "",
