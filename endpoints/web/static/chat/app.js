@@ -13,6 +13,7 @@ import * as D from "./dice.js";
 import * as A from "./assistant.js";
 import * as K from "./knowledge.js";
 import * as T from "./transcript.js";
+import * as TG from "./tags.js";
 import { mdAssistant } from "./markdown.js";
 import { highlight } from "./highlight.js";
 
@@ -38,6 +39,9 @@ const S = {
   // Fed to the LLM (awareness) and used to scope semantic retrieval.
   kbCwd: null,
   sideTab: "chats",
+  tagFilter: null, // active sidebar tag filter (null = all)
+  tagQuery: "", // sidebar tag search text (filters chips AND items by substring)
+  uniCollapsed: new Set(), // collapsed universe-group keys (session state)
   panelTab: "scene",
   streaming: false, abort: null,
   attachments: [],
@@ -374,6 +378,9 @@ function castActive(chat) {
 
 async function saveChat() {
   if (!S.chat) return;
+  if (!Array.isArray(S.chat.tags) || !S.chat.tags.length) {
+    S.chat.tags = tagsForRecord("chats", S.chat);
+  }
   S.chat.updatedAt = Date.now();
   await store.put("chats", S.chat);
 }
@@ -537,6 +544,7 @@ async function loadData() {
     store.allByNs("knowledge", S.ns),
   ]);
   S.chats.sort((a, b) => b.updatedAt - a.updatedAt);
+  await backfillTags();
   S.samplerPresets = (await store.getPref(S.ns, "samplerPresets", {})) || {};
   S.bnet = { enabled: false, key: "", model: "beaverlite", custom: "", ...((await store.getPref(S.ns, "bnet", {})) || {}) };
   S.custom = { enabled: false, url: "", key: "", model: "", custom: "", ...((await store.getPref(S.ns, "custom", {})) || {}) };
@@ -553,6 +561,41 @@ async function loadData() {
   const activeId = await store.getPref(S.ns, S.mode === "assistant" ? "activeChatAssistant" : "activeChat", null);
   const list = modeChats();
   S.chat = list.find((c) => c.id === activeId) || list[0] || null;
+}
+
+// ---------------------------------------------------------------- auto tags
+// Local genre/proper-noun/keyword extraction (tags.js) — instant, no server.
+// Empty tag lists backfill once on load; editors regenerate on demand (Auto)
+// and on save when still empty.
+function tagsForRecord(kind, rec) {
+  if (kind === "chats") {
+    const chars = (rec.characterIds || [])
+      .map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
+    return TG.tagsForChat(rec, chars);
+  }
+  if (kind === "characters") return TG.tagsForCharacter(rec);
+  if (kind === "books") return TG.tagsForBook(rec);
+  if (kind === "personas") return TG.tagsForPersona(rec);
+  return [];
+}
+
+const parseTagsInput = (v) => [...new Set(String(v || "").split(",")
+  .map((t) => TG.normalizeTag(t)).filter(Boolean))].slice(0, 12);
+
+async function backfillTags() {
+  const jobs = [];
+  for (const [kind, list] of [["chats", S.chats], ["characters", S.characters],
+                              ["books", S.books], ["personas", S.personas]]) {
+    for (const rec of list) {
+      if (Array.isArray(rec.tags) && rec.tags.length) continue;
+      const t = tagsForRecord(kind, rec);
+      if (t.length) {
+        rec.tags = t;
+        jobs.push(store.put(kind, rec));
+      }
+    }
+  }
+  if (jobs.length) await Promise.all(jobs);
 }
 
 async function probeFeatures() {
@@ -607,12 +650,54 @@ function logout() {
 
 // ---------------------------------------------------------------- sidebar
 
+function uniLabel(u) {
+  const s = String(u || "").trim().replace(/\s+/g, " ");
+  const cut = s.split(/(?<=[.!?])\s/)[0] || s;
+  return (cut.length > 42 ? cut.slice(0, 42) + "…" : cut) || "Universe";
+}
+
 function renderSidebar() {
   const asst = isAssistant();
   document.querySelectorAll("#side-tabs button").forEach((b) => {
     b.hidden = asst && !["chats", "knowledge"].includes(b.dataset.tab);
     b.classList.toggle("active", b.dataset.tab === S.sideTab);
   });
+  if (S.sideTab !== S._lastSideTab) {
+    S.tagFilter = null;
+    S.tagQuery = "";
+    const si = $("side-tag-search");
+    if (si) si.value = "";
+    S._lastSideTab = S.sideTab;
+  }
+  // Item filter: an active chip wins; otherwise the search text matches any
+  // tag by substring.
+  const hasTag = (r) => S.tagFilter
+    ? (r.tags || []).includes(S.tagFilter)
+    : !S.tagQuery || (r.tags || []).some((t) => t.includes(S.tagQuery));
+  // Tag bar: top tags of the current tab, narrowed by the search text (the
+  // search shows ALL matching tags, not just the top 12).
+  const tagRecords = S.sideTab === "chats" ? modeChats()
+    : S.sideTab === "characters" ? S.characters
+    : S.sideTab === "books" ? S.books
+    : S.sideTab === "personas" ? S.personas : [];
+  const tagBar = $("side-tags");
+  const searchWrap = $("side-tag-search-wrap");
+  const counts = new Map();
+  for (const r of tagRecords) for (const t of r.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
+  if (S.tagFilter && !counts.has(S.tagFilter)) S.tagFilter = null;
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const shownTags = S.tagQuery
+    ? ranked.filter(([t]) => t.includes(S.tagQuery)).slice(0, 30)
+    : ranked.slice(0, 12);
+  searchWrap.hidden = !counts.size;
+  tagBar.hidden = !shownTags.length && !S.tagFilter;
+  tagBar.innerHTML = shownTags.map(([t, n]) =>
+    `<button class="tag-chip${S.tagFilter === t ? " active" : ""}" data-tag="${h(t)}">${h(t)} <span class="tag-n">${n}</span></button>`
+  ).join("") + (S.tagFilter ? `<button class="tag-chip tag-clear" data-tag="">✕</button>` : "");
+  tagBar.querySelectorAll(".tag-chip").forEach((b) => b.addEventListener("click", () => {
+    S.tagFilter = b.dataset.tag || null;
+    renderSidebar();
+  }));
   const list = $("side-list");
   const newBtn = $("side-new");
   $("side-gen").hidden = asst || !["characters", "books", "personas"].includes(S.sideTab);
@@ -638,34 +723,74 @@ function renderSidebar() {
         kids.get(c.parentId).push(c);
       } else tops.push(c);
     }
+    // Universe grouping (roleplay): chats sharing the same universe text nest
+    // under a collapsible universe parent; groups and ungrouped chats interleave
+    // by recency. Continuation sub-chats stay under their parent chat.
+    const uniKey = (c) => (c.universe || "").trim().replace(/\s+/g, " ").toLowerCase();
+    const groups = new Map();
+    const loose = [];
+    for (const c of tops) {
+      const k = !asst ? uniKey(c) : "";
+      if (k) {
+        if (!groups.has(k)) groups.set(k, { label: uniLabel(c.universe), ts: 0, tops: [] });
+        const g = groups.get(k);
+        g.tops.push(c);
+        g.ts = Math.max(g.ts, c.updatedAt || 0);
+      } else loose.push(c);
+    }
+    const units = [
+      ...[...groups.entries()].map(([k, g]) => ({ uni: k, g, ts: g.ts })),
+      ...loose.map((c) => ({ c, ts: c.updatedAt || 0 })),
+    ].sort((a, b) => b.ts - a.ts);
     const ordered = [];
     const visited = new Set();
-    const walk = (c, depth) => {
+    const walk = (c, depth, force = false) => {
       if (visited.has(c.id)) return;
       visited.add(c.id);
-      ordered.push({ c, depth });
-      for (const k of (kids.get(c.id) || []).slice().sort((a, b) => a.createdAt - b.createdAt)) walk(k, depth + 1);
+      const show = force || hasTag(c);
+      if (show) ordered.push({ c, depth });
+      for (const k of (kids.get(c.id) || []).slice().sort((a, b) => a.createdAt - b.createdAt)) walk(k, depth + 1, show);
     };
-    for (const c of tops) walk(c, 0);
+    for (const u of units) {
+      if (u.uni) {
+        const anyVisible = u.g.tops.some((c) => hasTag(c) || (kids.get(c.id) || []).some(hasTag));
+        if (!anyVisible) continue;
+        ordered.push({ uni: u.uni, label: u.g.label, count: u.g.tops.length });
+        if (S.uniCollapsed.has(u.uni)) continue;
+        for (const c of u.g.tops) walk(c, 1);
+      } else walk(u.c, 0);
+    }
     list.innerHTML = ordered.length
       ? ordered
-          .map(
-            ({ c, depth }) =>
-              `<div class="side-item${depth ? " sub-chat" : ""}${S.chat && c.id === S.chat.id ? " active" : ""}" data-id="${c.id}"${depth ? ` style="margin-left:${Math.min(depth, 3) * 16}px"` : ""}>
+          .map((it) => it.uni
+            ? `<div class="side-item uni-group${S.uniCollapsed.has(it.uni) ? " collapsed" : ""}" data-uni="${h(it.uni)}" title="Click to collapse/expand this universe">
+                <span class="uni-caret">${S.uniCollapsed.has(it.uni) ? "▸" : "▾"}</span>
+                <div class="si-main"><div class="si-title">🌌 ${h(it.label)}</div>
+                <div class="si-sub">${it.count} chat${it.count === 1 ? "" : "s"} in this universe</div></div>
+              </div>`
+            : (() => { const { c, depth } = it; return `<div class="side-item${depth ? " sub-chat" : ""}${S.chat && c.id === S.chat.id ? " active" : ""}" data-id="${c.id}"${depth ? ` style="margin-left:${Math.min(depth, 3) * 16}px"` : ""}>
                 <div class="si-main"><div class="si-title">${asst ? "🤖 " : depth ? "↳ " : ""}${h(c.title)}</div>
                 <div class="si-sub">${asst
                   ? `${(c.messages || []).filter((m) => m.role === "user" && m.kind !== "summary").length} messages · ${fmtTime(c.updatedAt)}`
-                  : `${depth ? "continuation · " : ""}${(c.characterIds || []).length} character${(c.characterIds || []).length === 1 ? "" : "s"} · ${fmtTime(c.updatedAt)}`}</div></div>
+                  : `${depth > 1 ? "continuation · " : ""}${(c.characterIds || []).length} character${(c.characterIds || []).length === 1 ? "" : "s"} · ${fmtTime(c.updatedAt)}`}</div></div>
                 <button class="icon-btn si-del" data-id="${c.id}" title="Delete chat">🗑</button>
-              </div>`
+              </div>`; })()
           )
           .join("")
-      : asst
-        ? `<div class="empty">No assistant chats yet. Create one for general questions and agentic tasks (code, tools, MCP servers).</div>`
-        : `<div class="empty">No chats yet. Create one to start roleplaying.</div>`;
+      : (S.tagFilter || S.tagQuery)
+        ? `<div class="empty">No chats match “${h(S.tagFilter || S.tagQuery)}”.</div>`
+        : asst
+          ? `<div class="empty">No assistant chats yet. Create one for general questions and agentic tasks (code, tools, MCP servers).</div>`
+          : `<div class="empty">No chats yet. Create one to start roleplaying.</div>`;
     list.querySelectorAll(".side-item").forEach((el) =>
       el.addEventListener("click", (e) => {
         if (e.target.closest(".si-del")) return;
+        if (el.dataset.uni != null) {
+          if (S.uniCollapsed.has(el.dataset.uni)) S.uniCollapsed.delete(el.dataset.uni);
+          else S.uniCollapsed.add(el.dataset.uni);
+          renderSidebar();
+          return;
+        }
         openChat(el.dataset.id);
         closeDrawersOnMobile();
       })
@@ -685,8 +810,9 @@ function renderSidebar() {
     );
   } else if (S.sideTab === "characters") {
     newBtn.textContent = "+ New character";
-    list.innerHTML = S.characters.length
-      ? S.characters
+    const shown = S.characters.filter(hasTag);
+    list.innerHTML = shown.length
+      ? shown
           .map(
             (c) =>
               `<div class="side-item" data-id="${c.id}">
@@ -697,7 +823,9 @@ function renderSidebar() {
               </div>`
           )
           .join("")
-      : `<div class="empty">No characters yet.</div>`;
+      : (S.tagFilter || S.tagQuery)
+        ? `<div class="empty">No characters match “${h(S.tagFilter || S.tagQuery)}”.</div>`
+        : `<div class="empty">No characters yet.</div>`;
     list.querySelectorAll(".side-item").forEach((el) =>
       el.addEventListener("click", (e) => {
         if (e.target.closest(".si-del")) return;
@@ -716,8 +844,9 @@ function renderSidebar() {
     );
   } else if (S.sideTab === "books") {
     newBtn.textContent = "+ New lorebook";
-    list.innerHTML = S.books.length
-      ? S.books
+    const shown = S.books.filter(hasTag);
+    list.innerHTML = shown.length
+      ? shown
           .map(
             (b) =>
               `<div class="side-item" data-id="${b.id}">
@@ -727,7 +856,9 @@ function renderSidebar() {
               </div>`
           )
           .join("")
-      : `<div class="empty">No lorebooks yet. Lorebooks inject world facts into the prompt when their keys appear in recent messages.</div>`;
+      : (S.tagFilter || S.tagQuery)
+        ? `<div class="empty">No lorebooks match “${h(S.tagFilter || S.tagQuery)}”.</div>`
+        : `<div class="empty">No lorebooks yet. Lorebooks inject world facts into the prompt when their keys appear in recent messages.</div>`;
     list.querySelectorAll(".side-item").forEach((el) =>
       el.addEventListener("click", (e) => {
         if (e.target.closest(".si-del")) return;
@@ -746,8 +877,9 @@ function renderSidebar() {
     );
   } else if (S.sideTab === "personas") {
     newBtn.textContent = "+ New persona";
-    list.innerHTML = S.personas.length
-      ? S.personas
+    const shown = S.personas.filter(hasTag);
+    list.innerHTML = shown.length
+      ? shown
           .map(
             (p) =>
               `<div class="side-item" data-id="${p.id}">
@@ -758,7 +890,9 @@ function renderSidebar() {
               </div>`
           )
           .join("")
-      : `<div class="empty">No personas yet. A persona is who YOU play in the story.</div>`;
+      : (S.tagFilter || S.tagQuery)
+        ? `<div class="empty">No personas match “${h(S.tagFilter || S.tagQuery)}”.</div>`
+        : `<div class="empty">No personas yet. A persona is who YOU play in the story.</div>`;
     list.querySelectorAll(".side-item").forEach((el) =>
       el.addEventListener("click", (e) => {
         if (e.target.closest(".si-del")) return;
@@ -3250,6 +3384,12 @@ function panelScene() {
     <label>This chat — overrides the global</label>
     <textarea data-set="topSystem" rows="3" placeholder="Empty = use the global top prompt. Non-empty replaces it for this chat only.">${h(S.chat.topSystem || "")}</textarea>
     <p class="dim small">Sits at the very top of the system message — above the roleplay engine instructions and any override below. {{user}}/{{char}} macros work. Assistant mode is unaffected.</p>
+    <h4>Tags</h4>
+    <div class="ce-avatar-btns">
+      <input data-set="tags" value="${h((S.chat.tags || []).join(", "))}" placeholder="auto-generated if empty" style="flex:1;min-width:0">
+      <button class="secondary small" id="scene-tags-auto" title="Regenerate tags from the chat's universe, characters and opening">✨ Auto</button>
+    </div>
+    <p class="dim small">Auto-extracted locally (genre, names, keywords). Filter chats by tag in the sidebar; chats sharing a universe group under it.</p>
     <h4>Universe</h4>
     <textarea data-set="universe" rows="4" placeholder="The world the roleplay takes place in…">${h(S.chat.universe)}</textarea>
     <h4>Persona (you)</h4>
@@ -3786,6 +3926,7 @@ function bindPanel(body) {
       else if (inp.dataset.num) val = parseFloat(inp.value) || 0;
       else val = inp.value;
       if (key === "personaId") S.chat.personaId = val || null;
+      else if (key === "tags") S.chat.tags = parseTagsInput(val);
       else if (key === "universe" || key === "narrationPrompt" || key === "systemOverride" || key === "narrationMode" || key === "systemPrompt" || key === "topSystem") S.chat[key] = val;
       else if (key === "compactThreshold") S.chat.settings.compactThreshold = Math.min(0.95, Math.max(0.5, val / 100));
       else S.chat.settings[key] = val;
@@ -3972,6 +4113,12 @@ function bindPanel(body) {
     S.topSystem = topGlobal.value;
     await store.setPref(S.ns, "topSystem", S.topSystem);
     updateCtxMeter();
+  });
+  on("scene-tags-auto", async () => {
+    S.chat.tags = tagsForRecord("chats", S.chat);
+    await saveChat();
+    renderPanel();
+    renderSidebar();
   });
   on("compact-now", compactChat);
   on("continue-story", () => continueStory());
@@ -4815,6 +4962,11 @@ function characterEditor(existing) {
         <label>Voice</label><select id="ce-voice"><option value="">narrator default</option>${voiceOpts}</select>
         <label>Tone / instruct (optional)</label><input id="ce-instruct" maxlength="200" value="${h(c.voiceInstruct || "")}" placeholder="e.g. calm and warm, slightly whispering">
         <label>Lorebook</label><select id="ce-book"><option value="">— none —</option>${bookOpts}</select>
+        <label>Tags (comma-separated)</label>
+        <div class="ce-avatar-btns">
+          <input id="ce-tags" value="${h((c.tags || []).join(", "))}" placeholder="auto-generated if empty" style="flex:1;min-width:0">
+          <button class="secondary small" id="ce-tags-auto" title="Regenerate tags from the profile">✨</button>
+        </div>
       </div>
       <div class="ce-right">
         <div class="ce-group">
@@ -4913,8 +5065,10 @@ function characterEditor(existing) {
       voiceInstruct: root.querySelector("#ce-instruct").value.trim(),
       color: root.querySelector("#ce-color").value,
       lorebookId: root.querySelector("#ce-book").value || null,
+      tags: parseTagsInput(root.querySelector("#ce-tags").value),
       avatar,
     });
+    if (!c.tags.length) c.tags = TG.tagsForCharacter(c);
     await store.put("characters", c);
     const i = S.characters.findIndex((x) => x.id === c.id);
     if (i >= 0) S.characters[i] = c; else S.characters.push(c);
@@ -4922,6 +5076,17 @@ function characterEditor(existing) {
     renderAll();
     toast("Character saved.", "ok");
     if (i < 0 && !avatar) queueAutoAvatar(c);
+  });
+  root.querySelector("#ce-tags-auto").addEventListener("click", () => {
+    const snap = {
+      ...c,
+      name: root.querySelector("#ce-name").value,
+      description: root.querySelector("#ce-desc").value,
+      personality: root.querySelector("#ce-pers").value,
+      scenario: root.querySelector("#ce-scen").value,
+      backstory: root.querySelector("#ce-backstory").value,
+    };
+    root.querySelector("#ce-tags").value = TG.tagsForCharacter(snap).join(", ");
   });
   root.querySelector("#ce-export-json").addEventListener("click", () => {
     download(`${c.name || "character"}.json`, new Blob([JSON.stringify(M.characterToCardV2(c), null, 2)], { type: "application/json" }));
@@ -4946,6 +5111,11 @@ function bookEditor(existing) {
      </div>
      <div id="be-char-wrap" ${b.scope === "character" ? "" : "hidden"}>
        <label>Bound character</label><select id="be-char"><option value="">— pick —</option>${charOpts}</select>
+     </div>
+     <label>Tags (comma-separated)</label>
+     <div class="ce-avatar-btns">
+       <input id="be-tags" value="${h((b.tags || []).join(", "))}" placeholder="auto-generated if empty" style="flex:1;min-width:0">
+       <button class="secondary small" id="be-tags-auto" title="Regenerate tags from the entries">✨</button>
      </div>
      <h4>Entries</h4>
      <div id="be-entries"></div>
@@ -5000,6 +5170,10 @@ function bookEditor(existing) {
     entries.push({ id: store.uid(), keys: [], secondaryKeys: [], content: "", comment: "", constant: false, selective: false, probability: 1, order: 100, enabled: true, _open: true });
     renderEntries();
   });
+  root.querySelector("#be-tags-auto").addEventListener("click", () => {
+    const snap = { ...b, name: root.querySelector("#be-name").value, entries };
+    root.querySelector("#be-tags").value = TG.tagsForBook(snap).join(", ");
+  });
   const exportBook = () => ({
     ...b,
     name: root.querySelector("#be-name").value.trim() || b.name || "lorebook",
@@ -5023,6 +5197,8 @@ function bookEditor(existing) {
     b.scope = root.querySelector("#be-scope").value;
     b.characterId = b.scope === "character" ? root.querySelector("#be-char").value || null : null;
     b.entries = entries.map((e) => { const { _open, ...rest } = e; return rest; });
+    b.tags = parseTagsInput(root.querySelector("#be-tags").value);
+    if (!b.tags.length) b.tags = TG.tagsForBook(b);
     await store.put("books", b);
     const i = S.books.findIndex((x) => x.id === b.id);
     if (i >= 0) S.books[i] = b; else S.books.push(b);
@@ -5043,6 +5219,11 @@ function personaEditor(existing) {
      </div>
      <label>Name ({{user}})</label><input id="pe-name" maxlength="80" value="${h(p.name)}">
      <label>Description</label><textarea id="pe-desc" rows="5">${h(p.description)}</textarea>
+     <label>Tags (comma-separated)</label>
+     <div class="ce-avatar-btns">
+       <input id="pe-tags" value="${h((p.tags || []).join(", "))}" placeholder="auto-generated if empty" style="flex:1;min-width:0">
+       <button class="secondary small" id="pe-tags-auto" title="Regenerate tags from the description">✨</button>
+     </div>
      <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="pe-save">Save</button></div>`
   );
   let avatar = p.avatar;
@@ -5069,11 +5250,17 @@ function personaEditor(existing) {
       root.querySelector("#pe-avatar").innerHTML = `<img class="avatar" style="width:72px;height:72px" src="${h(avatar)}">`;
     });
   });
+  root.querySelector("#pe-tags-auto").addEventListener("click", () => {
+    const snap = { ...p, name: root.querySelector("#pe-name").value, description: root.querySelector("#pe-desc").value };
+    root.querySelector("#pe-tags").value = TG.tagsForPersona(snap).join(", ");
+  });
   root.querySelector("#pe-save").addEventListener("click", async () => {
     const name = root.querySelector("#pe-name").value.trim();
     if (!name) { toast("Name is required.", "warn"); return; }
     p.name = name;
     p.description = root.querySelector("#pe-desc").value;
+    p.tags = parseTagsInput(root.querySelector("#pe-tags").value);
+    if (!p.tags.length) p.tags = TG.tagsForPersona(p);
     p.avatar = avatar;
     await store.put("personas", p);
     const i = S.personas.findIndex((x) => x.id === p.id);
@@ -5101,6 +5288,7 @@ function newChatDialog() {
         systemPrompt: root.querySelector("#nc-sys").value,
         settings: { maxTokens: maxTokensDefault() },
       });
+      chat.tags = TG.tagsForChat(chat, []);
       await store.put("chats", chat);
       S.chats.unshift(chat);
       close();
@@ -5142,6 +5330,7 @@ function newChatDialog() {
     });
     const chars = characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
     const pers = S.personas.find((p) => p.id === chat.personaId) || null;
+    chat.tags = TG.tagsForChat(chat, chars);
     for (const c of chars) {
       if (c.firstMessage && c.firstMessage.trim()) {
         chat.messages.push({
@@ -5827,6 +6016,11 @@ function wire() {
   document.querySelectorAll("#side-tabs button").forEach((b) =>
     b.addEventListener("click", () => { S.sideTab = b.dataset.tab; renderSidebar(); })
   );
+  $("side-tag-search").addEventListener("input", (e) => {
+    S.tagQuery = e.target.value.trim().toLowerCase();
+    S.tagFilter = null;
+    renderSidebar();
+  });
   $("side-new").addEventListener("click", () => {
     if (S.sideTab === "chats") newChatDialog();
     else if (S.sideTab === "characters") characterEditor(null);

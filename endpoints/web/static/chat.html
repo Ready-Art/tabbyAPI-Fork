@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/web/static/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/web/static/icons/icon-180.png">
 <script src="/web/static/theme.js?v=20261219d"></script>
-<link rel="stylesheet" href="/web/static/chat.css?v=20261221c">
+<link rel="stylesheet" href="/web/static/chat.css?v=20261221e">
 </head>
 <body class="chat-body">
 
@@ -46,6 +46,8 @@
         <button data-tab="personas">Personas</button>
         <button data-tab="knowledge">Knowledge</button>
       </nav>
+      <div id="side-tag-search-wrap" hidden><input id="side-tag-search" placeholder="Search tags…" spellcheck="false" autocomplete="off"></div>
+      <div id="side-tags" class="side-tags" hidden></div>
       <div id="side-list"></div>
       <div class="side-foot">
         <button id="side-new" class="primary">+ New chat</button>
@@ -91,7 +93,7 @@
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261221d"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261221f"></script>
 <script src="/web/static/register-sw.js?v=20261219d" defer></script>
 </body>
 </html>

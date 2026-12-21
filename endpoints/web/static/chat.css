@@ -146,6 +146,19 @@ button:disabled { opacity: .5; cursor: default; }
 #side-tabs button { flex: 1 1 auto; border: none; border-radius: 8px; background: none; font-size: 12.5px; padding: 8px 12px; min-height: 36px; color: var(--fg-dim); white-space: nowrap; }
 #side-tabs button:hover { color: var(--fg); background: var(--bg3); }
 #side-tabs button.active { color: var(--accent); background: var(--bg3); box-shadow: inset 0 -2px 0 var(--accent); }
+/* Auto-tag search + filter bar (top tags of the current sidebar tab). */
+#side-tag-search-wrap { padding: 6px 6px 0; }
+#side-tag-search { width: 100%; font-size: 12px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg3); color: var(--fg); }
+.side-tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 6px 0; }
+.tag-chip { border: 1px solid var(--border); border-radius: 999px; background: var(--bg3); color: var(--fg-dim); font-size: 11px; padding: 2px 9px; min-height: 22px; cursor: pointer; }
+.tag-chip:hover { color: var(--fg); }
+.tag-chip.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg, #14161a); }
+.tag-chip .tag-n { opacity: .7; font-size: 10px; }
+.tag-chip.tag-clear { background: none; }
+/* Universe group headers in the chat list (collapsible parents). */
+.side-item.uni-group { cursor: pointer; background: var(--bg3); border-radius: 8px; margin-top: 4px; }
+.side-item.uni-group .si-title { font-size: 13px; }
+.uni-caret { flex: 0 0 14px; color: var(--fg-dim); font-size: 11px; }
 #side-list { flex: 1; overflow-y: auto; padding: 6px; }
 .side-item { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 10px; cursor: pointer; }
 .side-item:hover { background: var(--bg3); }
@@ -392,7 +405,7 @@ ul.plain li { padding: 2px 0; }
 .sc-events { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
 .sc-event { font-size: 11px; padding: 1px 7px; border-radius: 8px; border: 1px solid var(--border); color: var(--fg-dim); }
 .sc-event.ev-exited, .sc-event.ev-arrived, .sc-event.ev-introduced { color: var(--ok); border-color: var(--ok); }
-.sc-event.ev-exit_cancelled, .sc-event.ev-arrival_forced { color: var(--warn); border-color: var(--warn); }
+.sc-event.ev-exit_cancelled, .sc-event.ev-exit_forced, .sc-event.ev-arrival_forced { color: var(--warn); border-color: var(--warn); }
 .sc-event.ev-exit_scheduled, .sc-event.ev-return_scheduled { color: var(--accent); border-color: var(--accent); }
 .sc-event.ev-continuity_violation { color: var(--bad); border-color: var(--bad); }
 .cast-violation { font-size: 11px; color: var(--bad); border: 1px solid var(--bad); border-radius: 8px; padding: 1px 7px; margin-left: 8px; cursor: help; }

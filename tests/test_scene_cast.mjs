@@ -1,6 +1,6 @@
 // Scene Cast engine guards (Roleplay Chat /chat) — pure Node, no browser.
 // Mirrors the Synthetic Dataset Generator's test_scene_cast.py invariant
-// list: schedule invariants, the cancel/force asymmetry, note cache
+// list: schedule invariants, forced beats (exits stick), note cache
 // stability, transition evidence (v14.1), slot overrides, the continuity
 // detector incl. the v14.3 arrival-slot and preposition-object regressions.
 //
@@ -125,10 +125,10 @@ function reply(chat, names, text) {
   eq(r4.events.map((e) => e.event), ["exit_deferred"], "forgotten exit defers");
   eq(chat.cast.states.Cole, "exiting", "deferred exit stays exiting");
   const r5 = reply(chat, NAMES, "Cole keeps talking."); // maxDeferrals 1 exceeded
-  eq(r5.events.filter((e) => e.name === "Cole").map((e) => e.event), ["exit_cancelled"], "forgotten exit CANCELLED");
-  eq(chat.cast.states.Cole, "present", "cancelled exit → present");
+  eq(r5.events.filter((e) => e.name === "Cole").map((e) => e.event), ["exit_forced"], "forgotten exit FORCED (exits stick)");
+  eq(chat.cast.states.Cole, "exited", "forced exit → exited");
   const r6 = reply(chat, NAMES, "Cole speaks freely.");
-  eq(r6.violations, [], "present character never blocked after cancel");
+  ok(r6.violations.some((v) => v.name === "Cole"), "exited character blocked after forced exit");
 }
 {
   const chat = mkChat({ exitSlot: 2, joinSlot: 3, minPresent: 1 });
@@ -348,7 +348,7 @@ function reply(chat, names, text) {
 }
 {
   // Multi-turn: two contextual exits pending, pronoun narration -> both exit
-  // cleanly (no stuck-exiting / exit_cancelled flip back to present).
+  // cleanly (no stuck-exiting / forced-exit flip back to present).
   const chat = mkChat({ maxDeferrals: 1 });
   C.initCast(chat, NAMES, chat.settings.sceneCast);
   chat.cast.states = { Melody: "present", Cole: "present", Ines: "present" };
@@ -359,7 +359,7 @@ function reply(chat, names, text) {
   ok(r1.events.some((e) => e.name === "Ines" && e.event === "exited"), "two pending exits: Ines lands via pronoun");
   eq(chat.cast.states.Cole, "exited", "Cole exited (not stuck/cancelled)");
   eq(chat.cast.states.Ines, "exited", "Ines exited (not stuck/cancelled)");
-  ok(!r1.events.some((e) => e.event === "exit_cancelled"), "no exit_cancelled on a narrated exit");
+  ok(!r1.events.some((e) => e.event === "exit_cancelled" || e.event === "exit_forced"), "no forced/cancelled exit on a narrated exit");
 }
 
 console.log(`\nScene Cast: ${pass} passed, ${fail} failed`);

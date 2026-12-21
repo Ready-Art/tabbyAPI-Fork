@@ -461,10 +461,12 @@ function transitionLanded(text, name, type, sc, soleCandidate, allNames) {
 }
 
 // Advance the state machine after a completed reply. Returns
-// {events, violations}. Asymmetry (deliberate): a forgotten exit is
-// CANCELLED (character stays present); a forgotten arrival is FORCED to
-// present after maxDeferrals. The continuity check never blocks a character
-// whose beat THIS reply was asked to narrate (v14.3 invariant).
+// {events, violations}. After maxDeferrals, BOTH beat kinds are forced:
+// a forgotten exit still removes the character (exits STICK — cancelling
+// them bounced characters back into the next reply, user report 2026-12-21;
+// the continuity guard catches any later appearance), a forgotten arrival
+// forces present. The continuity check never blocks a character whose beat
+// THIS reply was asked to narrate (v14.3 invariant).
 export function advanceCast(chat, slot, replyText, names) {
   const c = chat.cast;
   const sc = { ...defaultSceneCast(), ...(chat.settings.sceneCast || {}) };
@@ -488,10 +490,11 @@ export function advanceCast(chat, slot, replyText, names) {
       c.pending = c.pending.filter((p) => !(p.name === t.name && p.type === t.type));
       events.push({ slot, name: t.name, event: t.type === "exit" ? "exited" : "arrived" });
     } else if (d + 1 > maxDeferrals) {
-      c.states[t.name] = "present";
+      const forcedExit = t.type === "exit";
+      c.states[t.name] = forcedExit ? "exited" : "present";
       c.deferrals[t.name] = 0;
       c.pending = c.pending.filter((p) => !(p.name === t.name && p.type === t.type));
-      events.push({ slot, name: t.name, event: t.type === "exit" ? "exit_cancelled" : "arrival_forced" });
+      events.push({ slot, name: t.name, event: forcedExit ? "exit_forced" : "arrival_forced" });
     } else {
       c.deferrals[t.name] = d + 1;
       events.push({ slot, name: t.name, event: t.type === "exit" ? "exit_deferred" : "arrival_deferred" });

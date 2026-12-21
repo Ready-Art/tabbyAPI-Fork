@@ -135,7 +135,7 @@ eq(detect('**Ines**: "Hi." **Dani**: "Yo." **Rex**: "Hey." **Zed**: "Ho."'), ["I
   ok(chat.cast.plan.Ines.enter >= 5, "return beat armed in the future");
 }
 {
-  // landed/cancelled exit (past slot, still present) is re-armed
+  // landed exit (past slot, still present) is re-armed
   const chat = mkChat();
   C.initCast(chat, ["Melody", "Cole", "Ines"], chat.settings.sceneCast);
   chat.cast.states.Ines = "present";
