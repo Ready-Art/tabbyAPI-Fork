@@ -169,6 +169,14 @@ class LeadingCharacterFilter(ExLlamaV2Filter):
             return None, None
         return self._allowed_mask().nonzero().flatten().tolist(), set()
 
+    def is_completed(self) -> bool:
+        # This filter pins one character then goes INERT (allows everything); it
+        # never reaches the formatter's "document complete -> EOS-only" state.
+        # Returning False keeps the batch mask builder on the get_next() path,
+        # which yields no constraint once _done. True would force EOS-only and
+        # truncate the generation after its first character.
+        return False
+
 
 def _leading_character(schema: dict) -> Optional[str]:
     """Return the character a valid instance of `schema` must start with, if known."""
@@ -765,7 +773,14 @@ class ThoughtPhaseFilter(ExLlamaV2Filter):
     # -- filter protocol: inert while gated, transparent when active --
 
     def is_completed(self):
-        return self.state == "active" and self.inner.is_completed()
+        # Not every inner filter implements is_completed (LeadingCharacterFilter
+        # does not). The batch driver's mask builder calls this on every active
+        # step; an unguarded inner call raised AttributeError and dropped the
+        # constraint for the whole generation. Treat a missing method as "not
+        # completed" -- the inner's get_next() path still constrains correctly.
+        return (self.state == "active"
+                and callable(getattr(self.inner, "is_completed", None))
+                and self.inner.is_completed())
 
     @property
     def _formatter(self):

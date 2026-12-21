@@ -262,11 +262,20 @@ def test_leading_char_gated():
     out = f.mask_logits(logits)
     check("thought mask unconstrained", out is logits)
     f.feed(CL)
+    # Regression: the batch mask builder calls is_completed() on every active
+    # step. The gate used to call inner.is_completed() unconditionally, but
+    # LeadingCharacterFilter has no such method -> AttributeError -> the lead
+    # constraint was dropped for the whole generation. Must not raise, and the
+    # lead filter is never "completed" in the EOS-only sense.
+    check("gated lead is_completed does not raise", f.is_completed() is False)
+    check("lead is_completed False while pinning", lead.is_completed() is False)
     out = f.mask_logits(logits)
     check("answer mask pins {", out[0] == 0 and out[1] == float("-inf")
           and out[2] == float("-inf"))
     f.feed(0)
     check("lead done after answer token", lead._done is True)
+    check("lead is_completed False when inert", lead.is_completed() is False)
+    check("gated lead is_completed False when inert", f.is_completed() is False)
 
 
 if __name__ == "__main__":
