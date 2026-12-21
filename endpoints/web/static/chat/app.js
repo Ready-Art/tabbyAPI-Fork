@@ -2339,12 +2339,15 @@ async function generateChoices(chat) {
     `Give 4 next-action choices for the user.`;
   const req = {
     messages: [{ role: "system", content: sys }, { role: "user", content: user }],
-    max_tokens: genMaxTokens(400), temperature: 0.9, top_p: 0.95,
+    // Muse thinks before answering (none->low alias); 400 tokens truncated the JSON
+    // mid-array ("no usable options"). Give the thought + 4-choice JSON room.
+    max_tokens: genMaxTokens(1200), temperature: 0.9, top_p: 0.95,
     seed: CG.randomSeedInt(), reasoning_effort: "none",
   };
   const resp = await llmOnce(req);
-  const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
-  return CG.parseChoices(text || "");
+  const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
+  const text = (msg && (msg.content || msg.reasoning_content)) || "";
+  return CG.parseChoices(text);
 }
 
 // Clicking a choice sends it as the user's next action (verbatim, editable).
