@@ -62,6 +62,25 @@ def parse_toolcalls(text: str) -> list[ToolCall]:
         args_json = json.dumps(args, ensure_ascii=False)
         results.append(ToolCall(function=Tool(name=func_name, arguments=args_json)))
 
+    # Truncation salvage: the turn ended (EOS / token limit) before the invoke
+    # closed, so _INVOKE found nothing. Recover the completed parameters of the
+    # open invoke instead of dropping the whole call -- a long write_file cut
+    # mid-content still yields its path + every finished parameter, so the client
+    # can run it (or show the partial args) rather than "could not be parsed".
+    # The unfinished trailing parameter is dropped (its value is incomplete).
+    if not results:
+        om = re.search(r'<atem:invoke\s+name="([^"]+)"\s*>', text)
+        if om:
+            func_body = text[om.end():]
+            args = {}
+            for pm in _PARAM.finditer(func_body):
+                key = pm.group(1).strip()
+                val = coerce_param_value(pm.group(2).strip())
+                args[key] = val
+            if args:
+                results.append(ToolCall(function=Tool(
+                    name=om.group(1), arguments=json.dumps(args, ensure_ascii=False))))
+
     xlogger.debug(
         f"muse: Parsed {len(results)} tool calls",
         {"raw_text": text, "results": results},
