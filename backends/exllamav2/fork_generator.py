@@ -4584,13 +4584,15 @@ class ExLlamaV2ForkGeneratorAsync:
             result["eos_triggering_string"] = stop_string
         # Why each reply ended -- distinguishes a natural EOS / stop-string / token
         # cap from a cancel/abort when triaging "stopped before it finished".
-        _why = f"reason={reason}"
-        if reason == "stop_token" and stop_token is not None:
-            _why += f" token={stop_token} ({result.get('eos_triggering_token_str', '')!r})"
-        elif reason == "stop_string" and stop_string is not None:
-            _why += f" string={stop_string!r}"
-        xlogger.info(
-            f"Finish (ID: {job.identifier}): {new_tokens} new tokens, {_why}")
+        # Opt-in (EXL2_LOG_FINISH_REASON=1) so steady serving isn't spammed.
+        if os.environ.get("EXL2_LOG_FINISH_REASON", "0") == "1":
+            _why = f"reason={reason}"
+            if reason == "stop_token" and stop_token is not None:
+                _why += f" token={stop_token} ({result.get('eos_triggering_token_str', '')!r})"
+            elif reason == "stop_string" and stop_string is not None:
+                _why += f" string={stop_string!r}"
+            xlogger.info(
+                f"Finish (ID: {job.identifier}): {new_tokens} new tokens, {_why}")
         self._put(job, result)
 
 
