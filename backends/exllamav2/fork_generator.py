@@ -3699,6 +3699,16 @@ class ExLlamaV2ForkGeneratorAsync:
             clen = cached.shape[-1]
             m = min(clen, n_prompt)
             prefix_ok = torch.equal(ids_cpu[:, :m], cached[:, :m])
+            # Common-prefix depth vs this slot's lineage. A tail re-render /
+            # continuation shares a long prefix; from-scratch cache-dodging shares
+            # little. Pool (paged) mode has no partial-prefix rewind, so a re-render
+            # that diverges below the prompt boundary full-re-prefills through no
+            # fault of the client -- the strike below exempts those (see _pq_common).
+            if prefix_ok:
+                job._pq_common = m
+            else:
+                _diff = (ids_cpu[0, :m] != cached[0, :m]).nonzero()
+                job._pq_common = int(_diff[0]) if _diff.numel() else m
             cpos = slot.cached_pos
             overshoot = cpos - clen
             start = min(cpos, clen)
@@ -3750,8 +3760,7 @@ class ExLlamaV2ForkGeneratorAsync:
                            if not (-(self.mtp_window + 1) <= overshoot <= 8)
                            else "prompt does not extend the cached sequence")
                 else:
-                    diff = (ids_cpu[0, :m] != cached[0, :m]).nonzero()
-                    at = int(diff[0]) if diff.numel() else m
+                    at = job._pq_common
                     why = f"history diverges at token {at} (re-rendered/edited prompt?)"
                     if os.environ.get("EXL2_PROMPT_CACHE_DEBUG", "0") == "1":
                         a0 = max(0, at - 8)
@@ -4064,9 +4073,16 @@ class ExLlamaV2ForkGeneratorAsync:
         # reuse/restore/clone/cold-restore). Re-rendered last replies take the partial
         # paths above and never strike. Repeated strikes deprioritize future repeats of
         # the same fingerprint (see _pq_tag/_pq_key).
+        # Exempt long-common-prefix re-renders: in pool (paged) mode the partial-prefix
+        # rewind is disabled, so a legitimate tail re-render / regenerated turn that
+        # diverges below the prompt boundary (volatile per-call KB/sandbox notes, edited
+        # last reply) full-re-prefills even though it shares most of the lineage. That is
+        # not cache-dodging abuse -- only near-from-scratch prompts (small shared prefix)
+        # strike.
         if (self.priority_queue and getattr(job, "_pq_fp", None) is not None
                 and start == 0 and not reuse and not restored and not cloned
-                and not cold_restored and n_prompt >= self.reprocess_min_tokens):
+                and not cold_restored and n_prompt >= self.reprocess_min_tokens
+                and getattr(job, "_pq_common", 0) < self.reprocess_min_tokens):
             _now = time.monotonic()
             _hist = self._reprocess_hits.setdefault(job._pq_fp, [])
             _hist.append(_now)
