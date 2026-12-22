@@ -2715,6 +2715,12 @@ class ExllamaV2Container(BaseModelContainer):
             gen_settings.reasoning_start_tag = self.reasoning_start_token
             gen_settings.reasoning_end_tag = self.reasoning_end_token
             gen_settings.reasoning_suppress_header = self.reasoning_suppress_header
+            # Muse closes the thought channel by transitioning to a new recipient
+            # header (" to=<tool/user><|message|>"), not always via <|eom|>. Tell
+            # the budget observer so it stops counting at the transition instead
+            # of forcing the closer mid-tool-call (truncates long write_file).
+            if self.is_muse:
+                gen_settings.reasoning_channel_tag = " to="
             # Count from the first token when the prompt already opened the channel
             # (template prefill / force_thought_block), else wait for the opener.
             _tail = prompt.rstrip()
