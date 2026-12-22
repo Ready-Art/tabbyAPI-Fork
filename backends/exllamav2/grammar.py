@@ -96,6 +96,7 @@ class MuseToolEotGate(ExLlamaV2Filter):
         for i in self._banned():
             if i < lg.shape[-1]:
                 lg[i] = -1e30
+        return lg
 
     def allow_mask(self, vocab):
         banned = self._banned()
@@ -106,6 +107,37 @@ class MuseToolEotGate(ExLlamaV2Filter):
             if i < vocab:
                 m[i] = False
         return m
+
+    # -- ExLlamaV2Filter standard protocol -----------------------------------
+    # The MTP drivers ride the ban precompute (state_clone + apply_ban /
+    # allow_mask) and never call these, but the PLAIN decode path hands the
+    # job's whole filter list to ExLlamaV2Sampler.sample, which either takes
+    # the precomputed-logit-mask route (can_mask_logits + mask_logits) or
+    # falls back to next()'s allowed-token enumeration. Without them the base
+    # class raised NotImplementedError on the first decode token of every
+    # Muse tool-format job whose drafter was disabled (2026-12-21 crash).
+    # Same full-protocol pattern as exllamav2's RegexBanFilter.
+
+    def can_mask_logits(self):
+        return True
+
+    def use_background_worker(self):
+        return False
+
+    def prepare_logit_mask(self):
+        return True
+
+    def mask_logits(self, logits):
+        return self.apply_ban(logits)
+
+    def next(self):
+        # Enumeration fallback (used when the can_mask_logits path is not taken)
+        banned = self._banned()
+        if not banned:
+            return None, None
+        banned = set(banned)
+        vocab = self.tokenizer.get_vocab_size()
+        return [i for i in range(vocab) if i not in banned], None
 
     def state_clone(self):
         c = MuseToolEotGate.__new__(MuseToolEotGate)
