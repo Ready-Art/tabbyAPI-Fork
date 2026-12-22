@@ -63,11 +63,12 @@ def parse_toolcalls(text: str) -> list[ToolCall]:
         results.append(ToolCall(function=Tool(name=func_name, arguments=args_json)))
 
     # Truncation salvage: the turn ended (EOS / token limit) before the invoke
-    # closed, so _INVOKE found nothing. Recover the completed parameters of the
-    # open invoke instead of dropping the whole call -- a long write_file cut
-    # mid-content still yields its path + every finished parameter, so the client
-    # can run it (or show the partial args) rather than "could not be parsed".
-    # The unfinished trailing parameter is dropped (its value is incomplete).
+    # closed, so _INVOKE found nothing. Recover the open invoke's parameters
+    # instead of dropping the whole call -- a long write_file cut mid-content
+    # still yields its path + content so the client can run it rather than loop
+    # on "could not be parsed" / a required-field 422. Completed parameters are
+    # taken in full; the unfinished trailing parameter keeps its partial value
+    # (a partial write beats a doomed path-only call that 422s and retries).
     if not results:
         om = re.search(r'<atem:invoke\s+name="([^"]+)"\s*>', text)
         if om:
@@ -77,6 +78,15 @@ def parse_toolcalls(text: str) -> list[ToolCall]:
                 key = pm.group(1).strip()
                 val = coerce_param_value(pm.group(2).strip())
                 args[key] = val
+            # Trailing parameter left open by the truncation: keep its partial
+            # value (the last opening tag with no closing tag after it).
+            last_open = None
+            for pm in re.finditer(r'<atem:parameter\s+name="([^"]+)"\s*>', func_body):
+                last_open = pm
+            if last_open is not None:
+                tail = func_body[last_open.end():]
+                if "</atem:parameter>" not in tail:
+                    args[last_open.group(1).strip()] = coerce_param_value(tail.strip())
             if args:
                 results.append(ToolCall(function=Tool(
                     name=om.group(1), arguments=json.dumps(args, ensure_ascii=False))))

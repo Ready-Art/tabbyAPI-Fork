@@ -2922,6 +2922,17 @@ class ExllamaV2Container(BaseModelContainer):
             if _lname:
                 _lora_id = self.generator.generator.lora_id_for(_lname)
 
+        # Muse tool calls: hold end-of-turn while an atem invoke is open so a long
+        # write cannot truncate mid-content (early <|eot|> -> unclosed content ->
+        # required-field 422 -> futile retry loop). Inert on non-tool Muse turns
+        # (no <atem:invoke> ever opens, depth stays 0). max_new_tokens still bounds
+        # runaway generation.
+        job_filters = list(grammar_handler.filters) + ban_filters
+        if self.is_muse and self.tool_format == "muse" and not ban_eos_token:
+            from backends.exllamav2.grammar import MuseToolEotGate
+            job_filters = job_filters + [
+                MuseToolEotGate(self.model, self.tokenizer, eos_tokens)]
+
         job_kwargs = dict(
             input_ids=input_ids,
             max_new_tokens=max_tokens,
@@ -2929,7 +2940,7 @@ class ExllamaV2Container(BaseModelContainer):
             gen_settings=gen_settings,
             stop_conditions=stop_conditions,
             decode_special_tokens=True,
-            filters=list(grammar_handler.filters) + ban_filters,
+            filters=job_filters,
             filter_prefer_eos=bool(grammar_handler.filters),
             return_probs=params.logprobs > 0,
             return_top_tokens=params.logprobs,

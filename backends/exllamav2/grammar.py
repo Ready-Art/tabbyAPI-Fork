@@ -17,6 +17,110 @@ from common.errors import GrammarTooComplexError
 from common.logger import xlogger
 
 
+class MuseToolEotGate(ExLlamaV2Filter):
+    """Hold end-of-turn while a Muse atem tool call is still open.
+
+    Muse emits tool calls as ` to=<tool><|message|><atem:invoke ...> ...
+    </atem:invoke><|eom|>` and ends the turn with `<|eot|>`. On long writes the
+    model sometimes emits `<|eot|>` BEFORE closing the invoke, truncating the
+    call (the content parameter never closes -> a required-field 422 and a futile
+    retry loop). This ban-style filter masks the end-of-turn tokens while an
+    `<atem:invoke>` is open, so the turn cannot end mid-call; the model keeps
+    generating until it closes the invoke (max_new_tokens still bounds runaway).
+    Rides the batch ban precompute (is_ban_filter + state_clone).
+    """
+
+    is_ban_filter = True
+
+    _OPEN = "<atem:invoke"
+    _CLOSE = "</atem:invoke>"
+    _KEEP = 64  # tail kept to catch tags split across tokens
+
+    def __init__(self, model, tokenizer, eot_ids):
+        super().__init__(model, tokenizer)
+        self.eot_ids = [int(i) for i in eot_ids if i is not None and int(i) >= 0]
+        self._texts = {}
+        self.buf = ""
+        self.pos = 0
+        self.depth = 0
+
+    def _text(self, tid):
+        t = self._texts.get(tid)
+        if t is None:
+            t = self.tokenizer.decode(torch.tensor([tid]), decode_special_tokens=True)
+            self._texts[tid] = t
+        return t
+
+    def begin(self, prefix_str):
+        self.buf = ""
+        self.pos = 0
+        self.depth = 0
+
+    def reset(self):
+        self.buf = ""
+        self.pos = 0
+        self.depth = 0
+
+    def feed(self, token):
+        self.buf += self._text(int(token))
+        # Walk complete invoke tags from the scan frontier, each counted once.
+        # A trailing partial tag (no '>' yet, or a split close) is left for the
+        # next feed by parking pos at the last '<'.
+        pos = self.pos
+        while True:
+            oi = self.buf.find(self._OPEN, pos)
+            ci = self.buf.find(self._CLOSE, pos)
+            if oi < 0 and ci < 0:
+                lt = self.buf.rfind("<", pos)
+                pos = lt if lt >= 0 else len(self.buf)
+                break
+            if oi >= 0 and (ci < 0 or oi < ci):
+                gt = self.buf.find(">", oi)
+                if gt < 0:
+                    pos = oi          # opening tag not finished yet
+                    break
+                self.depth += 1
+                pos = gt + 1
+            else:
+                self.depth = max(0, self.depth - 1)
+                pos = ci + len(self._CLOSE)
+        self.pos = pos
+        if self.pos > 4096:
+            self.buf = self.buf[self.pos:]
+            self.pos = 0
+
+    def _banned(self):
+        return self.eot_ids if self.depth > 0 else ()
+
+    def apply_ban(self, lg):
+        for i in self._banned():
+            if i < lg.shape[-1]:
+                lg[i] = -1e30
+
+    def allow_mask(self, vocab):
+        banned = self._banned()
+        if not banned:
+            return None
+        m = torch.ones(vocab, dtype=torch.bool)
+        for i in banned:
+            if i < vocab:
+                m[i] = False
+        return m
+
+    def state_clone(self):
+        c = MuseToolEotGate.__new__(MuseToolEotGate)
+        c.model = self.model
+        c.tokenizer = self.tokenizer
+        c.sequence_str = self.sequence_str
+        c.background_result = None
+        c.eot_ids = self.eot_ids
+        c._texts = self._texts
+        c.buf = self.buf
+        c.pos = self.pos
+        c.depth = self.depth
+        return c
+
+
 def unwrap_oai_json_schema(schema) -> Optional[dict]:
     """
     Normalize the many shapes a JSON schema can arrive in and return the bare
