@@ -449,7 +449,14 @@ export async function importKnowledge(ns, raw, mode) {
 
 export function defaultSamplers() {
   // New-chat defaults; cleared fields fall back to the server's defaults.
-  return { temperature: 0.8, top_p: 0.95 };
+  return {
+    temperature: 1.0,
+    top_k: 64,
+    top_p: 0.95,
+    min_p: 0.05,
+    frequency_penalty: 0,
+    presence_penalty: 0,
+  };
 }
 
 export function defaultChatSettings() {
@@ -499,7 +506,7 @@ export function defaultChatSettings() {
 
 export function defaultAssistantSettings() {
   return {
-    samplers: { temperature: 0.7, top_p: 0.95 },
+    samplers: defaultSamplers(),
     maxTokens: 0, // 0 = server default; app.js sets 4096 when the key supports it
     stop: [],
     banRegex: [],
