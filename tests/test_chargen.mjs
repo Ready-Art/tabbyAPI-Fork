@@ -52,6 +52,18 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   const forced = CG.parseGenCharacter(JSON.stringify({ name: "Drifted", description: "x" }), "Mara Voss");
   ok(forced.name === "Mara Voss", "parseGenCharacter forces the requested/seed name");
   ok(CG.parseGenPersona(JSON.stringify({ name: "Drifted", description: "x" }), "Mara Voss").name === "Mara Voss", "parseGenPersona forces the requested/seed name");
+  // The model's invented name is rewritten through the content fields too,
+  // not just the name field — otherwise the card says one name and the
+  // prose says another.
+  const drifted = CG.parseGenCharacter(JSON.stringify({
+    name: "Zed Karr", description: "Zed Karr is a genius. Zed's workshop is famous.",
+    firstMessage: "**Zed Karr**: \"Welcome, Zed Karr here.\"", exampleDialogue: "Zed: hi.",
+  }), "Mara Voss");
+  ok(drifted.description === "Mara Voss is a genius. Mara Voss's workshop is famous.", "drifted name rewritten in description");
+  ok(drifted.firstMessage === "**Mara Voss**: \"Welcome, Mara Voss here.\"", "drifted name rewritten in firstMessage");
+  ok(drifted.exampleDialogue === "Mara Voss: hi.", "drifted name rewritten in exampleDialogue");
+  const pDrifted = CG.parseGenPersona(JSON.stringify({ name: "Zed Karr", description: "Zed Karr works the docks." }), "Mara Voss");
+  ok(pDrifted.description === "Mara Voss works the docks.", "drifted name rewritten in persona description");
   // Idea path drops identity-level random draws (archetype/twist) so a
   // letter/mission twist cannot hijack the requested concept.
   const seed2 = CG.drawSeed();

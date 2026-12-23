@@ -413,34 +413,55 @@ export function parseChoices(text) {
     .slice(0, 4);
 }
 
+// Rewrite every word-boundary occurrence of the model's invented name in a
+// string field to the expected name (possessive included: "Mara's" -> "X's").
+// The full name goes first; then the bare first name alone ("Zed's workshop")
+// when it is distinctive enough (>= 3 chars, not a stop word) — the model
+// often drops the surname mid-prose.
+function renameInField(text, from, to) {
+  if (!text || !from || from === to) return text;
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const swap = (m) => to + (m.endsWith("'s") ? "'s" : "");
+  let out = text.replace(new RegExp(`\\b${esc(from)}(?:'s)?\\b`, "g"), swap);
+  const first = String(from).split(/\s+/)[0];
+  if (first && first.length >= 3 && !/^(The|A|He|She|It|His|Her|My|One|Two)$/.test(first)) {
+    out = out.replace(new RegExp(`\\b${esc(first)}(?:'s)?\\b`, "g"), swap);
+  }
+  return out;
+}
+
 // Extract the JSON object from a model reply (tolerates code fences / preamble).
 export function parseGenCharacter(text, expectedName = "") {
   const obj = extractJsonObj(text);
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
   // The requested/seed name always wins: models drift to their own names
-  // despite "use exactly ..." instructions.
-  const name = str(expectedName, 80) || str(obj.name, 80);
+  // despite "use exactly ..." instructions. The drift is not just the name
+  // field — the model writes its invented name through the description,
+  // firstMessage, dialogue... so rewrite it everywhere when it differs.
+  const modelName = str(obj.name, 80);
+  const name = str(expectedName, 80) || modelName;
   if (!name) throw new Error("The generated character has no name.");
+  const fix = (v, max) => renameInField(str(v, max), modelName, name);
   return {
     name,
-    description: str(obj.description, 20000),
-    backstory: str(obj.backstory, 10000),
-    personality: str(obj.personality, 10000),
-    speechStyle: str(obj.speechStyle, 10000),
-    innerPersonality: str(obj.innerPersonality, 10000),
-    relationships: str(obj.relationships, 10000),
-    appearance: str(obj.appearance, 10000),
-    outfitHomewear: str(obj.outfitHomewear, 10000),
-    outfitWorkwear: str(obj.outfitWorkwear, 10000),
-    outfitSleepwear: str(obj.outfitSleepwear, 10000),
-    outfitTops: str(obj.outfitTops, 10000),
-    outfitBottoms: str(obj.outfitBottoms, 10000),
-    accessories: str(obj.accessories, 10000),
-    favoriteFoods: str(obj.favoriteFoods, 10000),
-    dislikedFoods: str(obj.dislikedFoods, 10000),
-    scenario: str(obj.scenario, 10000),
-    firstMessage: str(obj.firstMessage, 20000),
-    exampleDialogue: str(obj.exampleDialogue, 20000),
+    description: fix(obj.description, 20000),
+    backstory: fix(obj.backstory, 10000),
+    personality: fix(obj.personality, 10000),
+    speechStyle: fix(obj.speechStyle, 10000),
+    innerPersonality: fix(obj.innerPersonality, 10000),
+    relationships: fix(obj.relationships, 10000),
+    appearance: fix(obj.appearance, 10000),
+    outfitHomewear: fix(obj.outfitHomewear, 10000),
+    outfitWorkwear: fix(obj.outfitWorkwear, 10000),
+    outfitSleepwear: fix(obj.outfitSleepwear, 10000),
+    outfitTops: fix(obj.outfitTops, 10000),
+    outfitBottoms: fix(obj.outfitBottoms, 10000),
+    accessories: fix(obj.accessories, 10000),
+    favoriteFoods: fix(obj.favoriteFoods, 10000),
+    dislikedFoods: fix(obj.dislikedFoods, 10000),
+    scenario: fix(obj.scenario, 10000),
+    firstMessage: fix(obj.firstMessage, 20000),
+    exampleDialogue: fix(obj.exampleDialogue, 20000),
     tags: str(obj.tags, 400).split(",").map((t) => t.trim().toLowerCase()).filter(Boolean).slice(0, 8),
   };
 }
@@ -593,10 +614,12 @@ export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
 export function parseGenPersona(text, expectedName = "") {
   const obj = extractJsonObj(text);
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
-  // The requested/seed name always wins (see parseGenCharacter).
-  const name = str(expectedName, 80) || str(obj.name, 80);
+  // The requested/seed name always wins (see parseGenCharacter) — and the
+  // model's invented name is rewritten out of the description too.
+  const modelName = str(obj.name, 80);
+  const name = str(expectedName, 80) || modelName;
   if (!name) throw new Error("The generated persona has no name.");
-  return { name, description: str(obj.description, 20000) };
+  return { name, description: renameInField(str(obj.description, 20000), modelName, name) };
 }
 
 export function personaFingerprint(p) {
@@ -668,7 +691,7 @@ export function buildTrackMessages(name, ctx, avoid = []) {
 // Parse a tracked-character profile; the detected name always wins (the model
 // may drift) and firstMessage is forced empty (no opening greeting mid-scene).
 export function parseTrackedCharacter(text, name) {
-  const c = parseGenCharacter(text);
+  const c = parseGenCharacter(text, name);
   const fixed = String(name || "").trim().slice(0, 80);
   if (fixed) c.name = fixed;
   c.firstMessage = "";
