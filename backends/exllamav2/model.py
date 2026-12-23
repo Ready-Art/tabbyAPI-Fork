@@ -322,6 +322,16 @@ class ExllamaV2Container(BaseModelContainer):
             )
             os.environ["EXL2_MTP_WEIGHTS"] = _mtp_wmode
             os.environ["EXL2_MTP_INT8_W"] = "1" if _mtp_wmode == "int8" else "0"
+            # int4 GEMV v2 (16-weight stripes, m<=4): on by default for
+            # int4 (the kernel falls back to v1 for m>4 / unaligned K);
+            # an explicit mtp_int4_v2 overrides, and a launch-time flag
+            # survives when neither is set.
+            if draft_args.get("mtp_int4_v2") is not None:
+                os.environ["EXL2_MTP_INT4_V2"] = (
+                    "1" if unwrap(draft_args.get("mtp_int4_v2"), True) else "0"
+                )
+            elif _mtp_wmode == "int4":
+                os.environ["EXL2_MTP_INT4_V2"] = "1"
             # Sparse-head subset precision override; only set when present so a
             # launch-time EXL2_SPARSE_WEIGHTS survives (unset = follow mtp_weights).
             _sw = draft_args.get("sparse_weights")
@@ -429,6 +439,15 @@ class ExllamaV2Container(BaseModelContainer):
                     )
                     os.environ["EXL2_MTP_WEIGHTS"] = _mtp_wmode
                     os.environ["EXL2_MTP_INT8_W"] = "1" if _mtp_wmode == "int8" else "0"
+                    # int4 GEMV v2 (16-weight stripes, m<=4): on by default
+                    # for int4; explicit mtp_int4_v2 overrides, launch-time
+                    # flag survives when unset.
+                    if draft_args.get("mtp_int4_v2") is not None:
+                        os.environ["EXL2_MTP_INT4_V2"] = (
+                            "1" if unwrap(draft_args.get("mtp_int4_v2"), True) else "0"
+                        )
+                    elif _mtp_wmode == "int4":
+                        os.environ["EXL2_MTP_INT4_V2"] = "1"
                     # Drafter OWN-KV precision, per side (fp16/int8/q6/int4).
                     # Only set when present so a launch-time flag survives.
                     for _ck, _env in (("mtp_kv_cache", "EXL2_EAGLE_KV"),

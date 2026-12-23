@@ -688,6 +688,14 @@ draft_model:
   # + sparse-head rebuild; EAGLE drops them (W8A16 block-dequant prefill).
   mtp_weights:
 
+  # int4 GEMV v2 kernel (default: True -- the kernel defaults ON;
+  # this key only makes the choice explicit). Sets EXL2_MTP_INT4_V2. The v2 kernel uses 16-weight uint64
+  # stripes with two independent FMA accumulators for m <= 4 (the draft
+  # block); all other shapes fall back to the v1 kernel unchanged.
+  # Only the intra-stripe accumulation order differs, so the output
+  # distribution stays exact; only draft speed can move.
+  mtp_int4_v2: true
+
   # Sparse draft head subset weight precision (default: None = follow
   # mtp_weights). ExllamaV2 ReadyArt fork only. Sets EXL2_SPARSE_WEIGHTS.
   # Requires sparse_draft_head > 0. The frequency-subset vocab columns are
