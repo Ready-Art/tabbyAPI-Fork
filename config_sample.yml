@@ -905,9 +905,10 @@ sampling:
   # Select a sampler override preset (default: None).
   # Find this in the sampler-overrides folder.
   # This overrides default fallbacks for sampler values that are passed to the API.
-  # NOTE: safe_defaults preset provides a fallback for frontends that do not pass sampling params.
-  # Remove it if not necessary.
-  override_preset:
+  # NOTE: chat_defaults provides the default chat sampling values
+  # (temperature 1.0, top_k 64, top_p 0.95, min_p 0.05, frequency/presence
+  # penalties 0). Remove it if not necessary.
+  override_preset: chat_defaults
 
   # Regex patterns hard-banned from the GENERATED text (default: [] = off).
   # Proactive logit masking: tokens that would complete a banned pattern are
