@@ -157,6 +157,78 @@ def _smart_resize(height, width, patch_size, max_tokens):
     return ph * patch_size, pw * patch_size
 
 
+# ---------------------------------------------------------------------------
+# Weight-only quantization (CPU/RAM only)
+#
+# Linear weights are stored quantized and dequantized to fp32 at forward
+# time, exactly like the Gemma-4 tower: int8 = per-output-channel symmetric;
+# q6/int4 = per-group symmetric along the input dim, packed with
+# exllamav2.weight_quant. Norms, biases and the position table stay dense
+# fp32 (small). No GPU is ever touched: vision_device / vision_gpu_layers
+# are ignored for this tower (it is CPU-only by design).
+
+class _QW:
+    """A weight-only quantized (or dense) linear weight. dequant() reconstructs
+    a dense tensor in the requested compute dtype at forward time."""
+
+    __slots__ = ("mode", "q", "s", "group")
+
+    def __init__(self, mode, q, s=None, group=0):
+        self.mode = mode
+        self.q = q
+        self.s = s
+        self.group = group
+
+    def dequant(self, dtype) -> torch.Tensor:
+        if self.mode == "int8":
+            return self.q.to(dtype=dtype) * self.s.to(dtype=dtype).unsqueeze(1)
+        if self.mode == "q6":
+            from exllamav2.weight_quant import dequant_q6
+            return dequant_q6(self.q, self.s, self.group).to(dtype=dtype)
+        if self.mode == "int4":
+            from exllamav2.weight_quant import dequant_int4
+            return dequant_int4(self.q, self.s, self.group).to(dtype=dtype)
+        return self.q.to(dtype=dtype)
+
+    def nbytes(self) -> int:
+        n = self.q.numel() * self.q.element_size()
+        if self.s is not None:
+            n += self.s.numel() * self.s.element_size()
+        return n
+
+
+def _quantize(w: torch.Tensor, mode: str):
+    """Quantize a full fp32 (N, K) linear weight for CPU-only storage."""
+    from exllamav2.requant import guard_allows
+    if mode in ("int4", "q6", "int8", "fp16") and not guard_allows(16.0, mode):
+        raise ValueError(f"vision requant: illegal upcast to {mode} (never-upcast guard)")
+    w = w.float()
+    N, K = w.shape
+    if mode == "int8":
+        s = w.abs().amax(dim=1).clamp(min=1e-8) / 127.0
+        q = torch.round(w / s.unsqueeze(1)).clamp(-127, 127).to(torch.int8)
+        return _QW("int8", q, s)
+    if mode == "q6":
+        from exllamav2.weight_quant import q6_group_for, quantize_q6
+        g = q6_group_for(K)
+        if g:
+            q, s = quantize_q6(w, g)
+            return _QW("q6", q, s, g)
+    if mode == "int4":
+        from exllamav2.weight_quant import int4_group_for, quantize_int4
+        g = int4_group_for(K)
+        if g:
+            q, s = quantize_int4(w, g)
+            return _QW("int4", q, s, g)
+    # fp16 / fallback: dense fp16 (halves RAM vs fp32; cast at forward)
+    return _QW("dense", w.half())
+
+
+def _is_linear_weight(key: str, tensor: torch.Tensor) -> bool:
+    """2-D weights feeding a linear, except the learned position table."""
+    return tensor.dim() == 2 and not key.endswith("position_embedding_table.weight")
+
+
 # ---------------------------------------------------------------- container
 
 class MuseVisionContainer:
@@ -168,6 +240,7 @@ class MuseVisionContainer:
         self.engine = None  # compat with container loaded checks
         self._executor: Optional[ThreadPoolExecutor] = None
         self._cpu_threads = min(16, os.cpu_count() or 1)
+        self.mode = "fp16"
         self.max_soft_tokens = 4096
         self.hidden_size = 1536
         self.text_hidden_size = 6656
@@ -183,6 +256,14 @@ class MuseVisionContainer:
         await loop.run_in_executor(None, self._load_sync, kwargs)
 
     def _load_sync(self, kwargs: dict):
+        # CPU/RAM only, always: the Muse tower never uses a GPU, so GPU
+        # offload knobs are ignored (with a warning) instead of honored.
+        if str(unwrap(kwargs.get("vision_device"), "cpu")).lower() == "cuda" or int(unwrap(kwargs.get("vision_gpu_layers"), 0)) > 0:
+            xlogger.warning("Muse vision tower is CPU-only: ignoring vision_device/vision_gpu_layers (weights stay in RAM).")
+        self.mode = str(unwrap(kwargs.get("vision_weights"), "fp16")).lower()
+        if self.mode not in ("fp16", "int8", "q6", "int4"):
+            xlogger.warning(f"Unknown vision_weights '{self.mode}'; using fp16.")
+            self.mode = "fp16"
         self._cpu_threads = int(unwrap(kwargs.get("vision_cpu_threads"), 0)) or min(16, os.cpu_count() or 1)
         cfg_path = self.model_dir / "mmproj_config.json"
         st_path = self.model_dir / "mmproj.safetensors"
@@ -210,14 +291,25 @@ class MuseVisionContainer:
                 raw[key] = f.get_tensor(key).float()
         # perception_emb_norm is not in the mmproj; the reference applies a
         # weightless RMSNorm after vision_projection, handled in forward.
-        self._w = raw
+        # Linear weights are stored quantized (vision_weights); norms, biases
+        # and the position table stay dense fp32. All tensors stay on CPU.
+        self._w = {}
+        stored_bytes = 0
+        for key, tensor in raw.items():
+            if _is_linear_weight(key, tensor):
+                qw = _quantize(tensor, self.mode)
+                stored_bytes += qw.nbytes()
+                self._w[key] = qw
+            else:
+                stored_bytes += tensor.numel() * tensor.element_size()
+                self._w[key] = tensor
         del raw
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="muse-vision")
         self.loaded = True
         xlogger.info(
-            f"Muse-Glimmer vision tower loaded (CPU-only): {vc['num_hidden_layers']} layers, "
-            f"hidden {self.hidden_size} -> text {self.text_hidden_size}, "
-            f"cpu threads {self._cpu_threads}.")
+            f"Muse-Glimmer vision tower loaded (CPU-only, RAM {stored_bytes / 1024**3:.2f} GiB): "
+            f"{vc['num_hidden_layers']} layers, hidden {self.hidden_size} -> text {self.text_hidden_size}, "
+            f"weights {self.mode.upper()}, cpu threads {self._cpu_threads}.")
 
     # ---- forward ----
 
@@ -252,6 +344,8 @@ class MuseVisionContainer:
                 torch.set_num_threads(prev)
 
     def _linear(self, x, w, b=None):
+        if isinstance(w, _QW):
+            w = w.dequant(x.dtype)
         y = F.linear(x, w)
         return y + b if b is not None else y
 
