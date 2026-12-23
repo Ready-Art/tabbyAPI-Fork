@@ -75,6 +75,16 @@ class ChatCompletionStreamChoice(BaseModel):
 
 # Inherited from common request
 class ChatCompletionRequest(CommonCompletionRequest):
+    # Chat-specific sampling defaults (override the BaseSamplerRequest
+    # fallbacks for chat completions only; plain completions and Kobold
+    # keep the global defaults). Explicit request values always win.
+    temperature: Optional[float] = Field(1.0, ge=0, le=10)
+    top_k: Optional[int] = Field(64, ge=-1)
+    top_p: Optional[float] = Field(0.95, ge=0, le=1)
+    min_p: Optional[float] = Field(0.05)
+    frequency_penalty: Optional[float] = Field(0.0, ge=0)
+    presence_penalty: Optional[float] = Field(0.0, ge=0)
+
     messages: List[ChatCompletionMessage]
     prompt_template: Optional[str] = None
     add_generation_prompt: Optional[bool] = True
