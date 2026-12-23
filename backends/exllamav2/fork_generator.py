@@ -850,12 +850,24 @@ class _ColdPromptStore:
 
     def match(self, ids_cpu, min_len, lora_id=0, salt=""):
         """Best restorable prefix among cold lineages: (record, match_len, p) or
-        None. p = min(match, committed pos) must reach into the lineage's live SWA
-        ring (> its window origin) -- the same validity rule as cross-slot clones.
-        Only lineages with the SAME adapter identity (§13) AND the SAME tenant
-        cache_salt match -- cross-tenant requests never hit, so TTFT cannot probe
-        another tenant's cached prompts."""
+        None. Generating at a shared prefix t needs the SWA window
+        [max(0, t - sw), t], so a candidate is restorable only when the ring that
+        will serve it (the FINAL live ring, or the prompt-boundary snapshot ring)
+        covers that whole window -- the same validity rule as cross-slot clones
+        and the own-partial rewind. Accepting on `p > wb` / `match >= snap_wb`
+        alone admitted candidates the restore path then rejected on window
+        coverage, wasting the disk read + H2D restore and still re-prefilling
+        everything (server.log 2026-12-23 05:34: restored 14125 tok, then
+        prefilling 12555 new). Only lineages with the SAME adapter identity
+        (§13) AND the SAME tenant cache_salt match -- cross-tenant requests
+        never hit, so TTFT cannot probe another tenant's cached prompts."""
         n = ids_cpu.shape[-1]
+        sw = 0
+        for _src in (getattr(getattr(self.pg, "model", None), "config", None),
+                     getattr(self.pg, "cache", None)):
+            sw = getattr(_src, "sliding_window", 0) or 0
+            if sw:
+                break
         best = None
         for rec in self.entries.values():
             if rec.get("lora_id", 0) != lora_id:
@@ -867,15 +879,15 @@ class _ColdPromptStore:
                 continue
             match = _prefix_match_len(ids_cpu, rec["ids"], m)
             p = min(match, rec["pos"])
-            # Restorable if the shared prefix reaches into the FINAL live ring
-            # (p > wb), OR -- when generation shifted the ring past the divergence
-            # (long conversations) -- the prompt-boundary snapshot can rewind the ring
-            # to an origin at/below the shared prefix (match >= snap_wb). The snapshot
-            # is what makes a cold thought-stripped continuation of a LONG chat restore
-            # its document instead of re-prefilling it.
+            # Restorable if the FINAL live ring covers the SWA window at p, OR --
+            # when generation shifted the ring past the divergence (long
+            # conversations) -- the prompt-boundary snapshot ring covers the SWA
+            # window at the shared prefix. The snapshot is what makes a cold
+            # thought-stripped continuation of a LONG chat restore its document
+            # instead of re-prefilling it.
             snap_ok = (rec["snap_wb"] is not None and rec["prompt_boundary"] > 0
-                       and match >= rec["snap_wb"])
-            accepted = match >= min_len and (p > rec["wb"] or snap_ok)
+                       and max(0, match - sw) >= rec["snap_wb"])
+            accepted = match >= min_len and (max(0, p - sw) >= rec["wb"] or snap_ok)
             # Boundary-document fallback (2026-12-06): a re-rendered / thought-stripped
             # continuation diverges from the FULL cached history early (match < min_len,
             # or the final ring shifted past it), yet still shares the lineage's
@@ -886,7 +898,10 @@ class _ColdPromptStore:
             if not accepted and rec["snap_wb"] is not None and rec["prompt_boundary"] > 0:
                 bm = min(rec["prompt_boundary"], n, rec["pos"])
                 bmatch = _prefix_match_len(ids_cpu, rec["ids"], bm)
-                if bmatch >= min_len and bmatch >= rec["snap_wb"]:
+                # Same window rule as the primary path: the boundary snapshot
+                # ring must cover [max(0, bmatch - sw), bmatch], not merely
+                # reach bmatch itself.
+                if bmatch >= min_len and max(0, bmatch - sw) >= rec["snap_wb"]:
                     match = bmatch
                     p = min(bmatch, rec["pos"])
                     accepted = True
@@ -1000,7 +1015,12 @@ class _ColdPromptStore:
         need = 2 * est_bytes + margin
         avail = _mem_available_bytes()
         while avail is not None and avail < need and self.entries:
-            self._evict_coldest("host RAM headroom")
+            # _evict_coldest returns False when there is no RAM-tier entry to
+            # evict (always, for the V2 split store -- entries are disk-only and
+            # hold no host RAM). Without this break the loop spun forever
+            # re-reading MemAvailable and wedged the scheduler thread.
+            if not self._evict_coldest("host RAM headroom"):
+                break
             avail = _mem_available_bytes()
         if avail is not None and avail < need:
             xlogger.warning(
