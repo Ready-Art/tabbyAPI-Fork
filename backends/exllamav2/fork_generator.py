@@ -280,6 +280,27 @@ class _MPCacheProxyRow:
         return getattr(self._pg.cache.row_view(self._row), name)
 
 
+def _pending_discard(pending, job):
+    """Remove *job* from *pending* by identity; return True if it was present.
+
+    ``list.remove`` uses ``__eq__`` and raises ``ValueError: list.remove(x): x not
+    in list`` when the job is absent. The batch scheduler builds its ``eligible``
+    list once, then the batched-prefill attempt may already have consumed (and
+    removed) ``eligible[0]`` -- e.g. a DFlash/serial admission that appends no
+    batched plan, or an admission that raised -- before the serial fallthrough
+    tried to remove it again, aborting the whole chat completion. Identity
+    removal is the same O(len(pending)) scan (pending is bounded by max_batch
+    plus queued arrivals) but never raises and never removes a different job
+    that merely compares equal. Callers treat a False result as "already
+    consumed; rebuild the candidate list" rather than re-admitting the job.
+    """
+    for i, j in enumerate(pending):
+        if j is job:
+            del pending[i]
+            return True
+    return False
+
+
 def _prefix_match_len(ids_cpu, cached, m):
     """Length of the shared token prefix of two (1, n) id tensors, capped at m."""
     if m <= 0:
@@ -3103,11 +3124,17 @@ class ExLlamaV2ForkGeneratorAsync:
                 j._pq_fp = None
                 j._pq_abuser = False
 
-    def _pq_key(self, j):
+    def _pq_key(self, j, now=None):
         """Shortest-first; reprocess abusers rank behind well-behaved traffic; aged jobs
         promote ahead of everything (FIFO among themselves) to bound starvation. Abusers
-        age on the longer reprocess_max_wait_ms — delays for them are intentional."""
-        now = time.monotonic()
+        age on the longer reprocess_max_wait_ms — delays for them are intentional.
+
+        Pass a single ``now`` snapshot from the caller when sorting a whole batch:
+        one monotonic() per job otherwise lets the aged threshold flip mid-sort and
+        costs a syscall per element for no benefit (sort keys are computed once per
+        element, but each one re-read the clock)."""
+        if now is None:
+            now = time.monotonic()
         abuser = getattr(j, "_pq_abuser", False)
         max_wait = (self.reprocess_max_wait_ms if abuser else self.priority_max_wait_ms) / 1000.0
         aged = max_wait > 0 and now - j._pq_arrival >= max_wait
@@ -3161,6 +3188,15 @@ class ExLlamaV2ForkGeneratorAsync:
         # forward) is unnecessary -- skip it like EAGLE.
         driver = MTPMPBatchDriver(pg, self.mtp_drafter, window=self.mtp_window,
                                   heal=not _eagle and not _dflash)
+        # Invariants for the whole scheduler run: the driver/drafter is fixed
+        # once created, and these env switches are read by operators between
+        # restarts, not per admission. Reading them once here (instead of on
+        # every prefill-phase iteration) keeps the admission loop off the
+        # environment dict and makes the batched/serial decision stable for
+        # a given batch.
+        _sched_debug = os.environ.get("EXL2_SCHED_DEBUG", "0") == "1"
+        _bp_on = os.environ.get("EXL2_BATCH_PREFILL", "1") != "0"
+        _builtin_drv = hasattr(driver.drafter, "prefill_target_row")
         slots = self._batch_slots
         pending = []
         shutdown = False
@@ -3211,8 +3247,9 @@ class ExLlamaV2ForkGeneratorAsync:
                 break
             # Shortest-prompt-first admission; aged jobs promote ahead (see _pq_key).
             if self.priority_queue and len(pending) > 1:
-                pending.sort(key=self._pq_key)
-                if os.environ.get("EXL2_SCHED_DEBUG", "0") == "1":
+                _now = time.monotonic()
+                pending.sort(key=lambda j, _now=_now: self._pq_key(j, _now))
+                if _sched_debug:
                     xlogger.info(
                         "[sched] priority reorder: "
                         + ", ".join(f"{getattr(j, 'request_id', '?')}:"
@@ -3227,9 +3264,11 @@ class ExLlamaV2ForkGeneratorAsync:
                 while any(s.active for s in slots):
                     self._batch_decode_round_safe(slots, driver)
                 for j in plain:
-                    if j not in pending:
+                    # Identity discard: plain is a snapshot, and a job may have
+                    # been dropped (cancelled) since it was built. Never raise
+                    # on an already-consumed job; just skip it.
+                    if not _pending_discard(pending, j):
                         continue
-                    pending.remove(j)
                     if j.cancelled:
                         continue
                     r = next(i for i, s in enumerate(slots) if not s.active)
@@ -3280,13 +3319,14 @@ class ExLlamaV2ForkGeneratorAsync:
                     break
                 # Shortest-prompt-first; aged jobs promote ahead (see _pq_key).
                 if self.priority_queue and len(eligible) > 1:
-                    eligible.sort(key=self._pq_key)
+                    _now = time.monotonic()
+                    eligible.sort(key=lambda j, _now=_now: self._pq_key(j, _now))
                 # BATCHED PREFILL (EXL2_BATCH_PREFILL, default ON): admit up to one
                 # job per free row, run the prompt-cache decision for each (deferred
                 # plans), then prefill the whole group in lockstep batched forwards.
                 # Built-in-MTP drafters (per-position state prefill) stay serial.
-                _bp_on = os.environ.get("EXL2_BATCH_PREFILL", "1") != "0"
-                _builtin_drv = hasattr(driver.drafter, "prefill_target_row")
+                # _bp_on / _builtin_drv are cached once for the scheduler run
+                # (see top of _batch_scheduler).
                 if _bp_on and not _builtin_drv and len(eligible) > 1:
                     free = [i for i, s in enumerate(slots)
                             if not s.active and s.job is None]
@@ -3300,7 +3340,8 @@ class ExLlamaV2ForkGeneratorAsync:
                             if not self._vram_admit_ok(slots):
                                 break
                             r = self._choose_slot(slots, free_now, j)
-                            pending.remove(j)
+                            if not _pending_discard(pending, j):
+                                continue
                             try:
                                 self._admit_job(j, slots[r], r, driver, slots,
                                                 None, batch_ctx=plans)
@@ -3329,7 +3370,17 @@ class ExLlamaV2ForkGeneratorAsync:
                 if not self._vram_admit_ok(slots):
                     break
                 r = self._choose_slot(slots, free, j)
-                pending.remove(j)
+                if not _pending_discard(pending, j):
+                    # Already consumed by the batched-prefill attempt above:
+                    # either it admitted serially (DFlash takes the serial
+                    # path inside _admit_job and appends no plan, so `plans`
+                    # stays empty and we fall through here) or its admission
+                    # raised after removal. Rebuilding `eligible` from the
+                    # remaining pending is the only safe move -- the old
+                    # list.remove(j) raised ValueError here and aborted the
+                    # whole completion, and re-admitting would double-book
+                    # a row that is already active.
+                    continue
                 if j.cancelled:
                     continue
                 try:
@@ -3684,8 +3735,12 @@ class ExLlamaV2ForkGeneratorAsync:
             xlogger.info(
                 f"[admit] VRAM tight (free {self._min_free_vram_mib():.0f} MiB < "
                 f"{headroom} MiB headroom); flushed idle lineages to RAM")
-        if self._effective_free_vram_mib(free_count) >= headroom:
-            return True
+            # Only a flush can have changed free VRAM since the first query:
+            # re-querying unconditionally paid a full mem_get_info pass over
+            # every rank on every tight admission even when nothing was
+            # flushed and the answer cannot have changed.
+            if self._effective_free_vram_mib(free_count) >= headroom:
+                return True
         # Still short: wait for a running job to free scratch, but don't deadlock if
         # nothing is running (idle-but-full device) -- admit and let it proceed.
         return not any(s.active for s in slots)
@@ -4157,6 +4212,9 @@ class ExLlamaV2ForkGeneratorAsync:
         # prefill efficient); the cost is one decode round per chunk (~few % prefill).
         # EXL2_PREFILL_DECODE_GUARD=0 restores the pure consolidated freeze.
         decode_guard = os.environ.get("EXL2_PREFILL_DECODE_GUARD", "1") != "0"
+        # Read once per admission (not per prefill chunk): the preemption block
+        # below runs after every chunk of a long prompt.
+        _sched_debug = os.environ.get("EXL2_SCHED_DEBUG", "0") == "1"
         # DFlash draft context tracks the target cache position per row. Same-slot
         # reuse/restore/partial keeps the aux-fed context (trim to the prefill start);
         # cross-slot clone / cold restore cannot co-restore it -> full re-prefill from 0.
@@ -4270,7 +4328,8 @@ class ExLlamaV2ForkGeneratorAsync:
                         self._pq_tag(item)
                         pending.append(item)
                     if pending:
-                        pending.sort(key=self._pq_key)
+                        _now = time.monotonic()
+                        pending.sort(key=lambda j, _now=_now: self._pq_key(j, _now))
                         for j2 in pending:
                             if not hasattr(j2, "_fork_eligible"):
                                 j2._fork_eligible = self._mp_mtp_eligible(j2)
@@ -4283,11 +4342,12 @@ class ExLlamaV2ForkGeneratorAsync:
                             if not free2:
                                 break
                             r2 = self._choose_slot(slots, free2, j2)
-                            pending.remove(j2)
+                            if not _pending_discard(pending, j2):
+                                continue
                             if j2.cancelled:
                                 continue
                             prev_pref = self._prefilling_job
-                            if os.environ.get("EXL2_SCHED_DEBUG", "0") == "1":
+                            if _sched_debug:
                                 xlogger.info(
                                     f"[sched] PREEMPT admit {getattr(j2, 'request_id', '?')}:"
                                     f"{j2.input_ids.shape[-1]}tok into slot {r2} mid-prefill of "
