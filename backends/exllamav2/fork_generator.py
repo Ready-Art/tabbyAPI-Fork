@@ -510,6 +510,32 @@ def _estimate_offload_bytes(pg, row, pos, wb):
     n = max(0, min(pos - wb, ring))
     kv = 0
     snap = 0
+    if getattr(cache, "paged", False):
+        # Paged pool: estimate from LOGICAL counts (full [0, pos), SWA ring
+        # [0, n)), not arena depth -- the row-mode walk below would read
+        # key_states arenas as if shape[1] were a row depth and over-estimate
+        # by orders of magnitude, making make_room() refuse every offload.
+        for l, pair in getattr(cache, "kv_i8", {}).items():
+            count = n if cache.is_swa_layer[l] else pos
+            if count <= 0:
+                continue
+            for t in pair:
+                if t is not None:
+                    b = count * math.prod(t.shape[2:]) * t.element_size()
+                    kv += b
+                    if cache.is_swa_layer[l]:
+                        snap += b   # ring snapshot duplicates the SWA pack
+        total = (kv + snap) * world
+        d = getattr(pg, "mtp_drafter", None)
+        if d is not None and getattr(d, "is_builtin", False):
+            dd = getattr(d, "d", None)
+            if dd is not None and getattr(dd, "k_cache", None) is not None:
+                ntok = dd.kv_lens[row] if row < len(dd.kv_lens) else 0
+                per = dd.nkv * dd.hd
+                total += 4 * ntok * per
+                if getattr(dd, "_int8_kv", False):
+                    total += 2 * ntok * per + 4 * ntok * dd.nkv
+        return total
     i8 = getattr(cache, "kv_i8", {})
     for l in range(len(cache.key_states)):
         if l in i8:
@@ -1971,9 +1997,12 @@ class ExLlamaV2ForkGeneratorAsync:
                     _save_row(r, slot.cached_ids, pos, int(pg.cache.window_begs[r]),
                               slot.prompt_boundary, slot.cached_salt)
             elif self._cache_valid and self._cached_ids is not None:
-                pos = int(pg.cache.current_seq_len)
+                if getattr(pg.cache, "paged", False):
+                    pos, wb = int(pg.cache.seq_lens[0]), int(pg.cache.window_begs[0])
+                else:
+                    pos, wb = int(pg.cache.current_seq_len), int(pg.cache.window_beg)
                 if pos == self._cached_pos:
-                    _save_row(0, self._cached_ids, pos, int(pg.cache.window_beg),
+                    _save_row(0, self._cached_ids, pos, wb,
                               self._prompt_boundary, self._cached_salt)
             cs.tier_all_to_disk()
             xlogger.info(
@@ -2444,21 +2473,25 @@ class ExLlamaV2ForkGeneratorAsync:
         if not self.offload_enabled or not self._cache_valid or self._cached_ids is None:
             return
         pg = self.tp_group
-        pos = pg.cache.current_seq_len
+        if getattr(pg.cache, "paged", False):
+            # Paged pool: current_seq_len/window_beg are not maintained by
+            # grow(); the per-row lists are authoritative.
+            pos, wb = pg.cache.seq_lens[0], pg.cache.window_begs[0]
+        else:
+            pos, wb = pg.cache.current_seq_len, pg.cache.window_beg
         min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
         if pos < min_len or pos != self._cached_pos:
             return
         try:
-            if not self._cold_store.make_room(
-                    _estimate_offload_bytes(pg, 0, pos, pg.cache.window_beg)):
+            if not self._cold_store.make_room(_estimate_offload_bytes(pg, 0, pos, wb)):
                 return
-            bundle = pg.offload_row(0, pos=pos, wb=pg.cache.window_beg,
+            bundle = pg.offload_row(0, pos=pos, wb=wb,
                                     prompt_boundary=self._prompt_boundary)
             if bundle is None:
                 return
             bundle["salt"] = self._cached_salt
-            rec = self._cold_store.put(bundle, self._cached_ids, pos,
-                                       pg.cache.window_beg, self._prompt_boundary)
+            rec = self._cold_store.put(bundle, self._cached_ids, pos, wb,
+                                       self._prompt_boundary)
             if rec is not None:
                 xlogger.info(
                     f"[prompt-offload] lineage -> {rec['tier'].upper()} ({pos} tok, "
@@ -3534,9 +3567,10 @@ class ExLlamaV2ForkGeneratorAsync:
         if not self.offload_enabled or not slot.cache_valid or slot.cached_ids is None:
             return
         pg = self.tp_group
-        if getattr(pg.cache, "paged", False):
-            # Pool: cold-tier page bundles not wired yet; the lineage's pages are
-            # freed on reset instead (re-prefill on next admission).
+        if getattr(pg.cache, "paged", False) and \
+                os.environ.get("EXL2_PAGED_COLD", "1") == "0":
+            # Kill switch: page-aware cold pack (tp_mp._pack_row_offload_paged)
+            # disabled -- pages are freed on reset instead (pre-fix behaviour).
             return
         pos = pg.cache.seq_lens[r]
         min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
@@ -3823,7 +3857,7 @@ class ExLlamaV2ForkGeneratorAsync:
             # idle lineage evicted earlier matches this prompt; H2D its K/V + MTP
             # shadow back instead of re-prefilling.
             cold = (self._cold_store.match(ids_cpu, min_len, lora_id=job_lid, salt=job_salt)
-                    if (self.offload_enabled and not _pool_mode) else None)
+                    if self.offload_enabled else None)
             p_cold = cold[2] if cold is not None else 0
             if self.offload_enabled:
                 # Longest restorable prefix wins (prefill cost dominates copy cost);
