@@ -2431,7 +2431,7 @@ class ExLlamaV2ForkGeneratorAsync:
         pg.mtp_gdn_trim(clen)
         return cache.current_seq_len
 
-    def _reprocess_gate(self, n_prompt, why=None):
+    def _reprocess_gate(self, n_prompt, why=None, job=None):
         """Hard full-prefill cap (max_reprocess_tokens, default 0 = off).
 
         Called on EVERY full-from-scratch prefill branch (brand-new prompts
@@ -2439,8 +2439,13 @@ class ExLlamaV2ForkGeneratorAsync:
         past the cap through continuations and edits. Raises
         FullReprocessExceededError (-> HTTP 400, code full_reprocess_disabled)
         before the prompt is prefilled.
+
+        A per-job cap (job.max_reprocess_tokens, captured in model.py from
+        beavernet.max_reprocess_tokens for BeaverNet-routed requests) wins
+        over the global cap; 0 / unset falls back to the global one. Jobs
+        run in a worker thread, so the cap must travel on the job itself.
         """
-        cap = self.max_reprocess_tokens
+        cap = getattr(job, "max_reprocess_tokens", 0) or self.max_reprocess_tokens
         if cap <= 0 or n_prompt <= cap:
             return
         reason = f" ({why})" if why else ""
@@ -2522,9 +2527,15 @@ class ExLlamaV2ForkGeneratorAsync:
             pos, wb = pg.cache.current_seq_len, pg.cache.window_beg
         min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
         if pos < min_len or pos != self._cached_pos:
+            if os.environ.get("EXL2_PCACHE_DBG", "0") == "1":
+                xlogger.info(f"[pcache-dbg] scalar save skipped: pos={pos} "
+                             f"cached_pos={self._cached_pos} min_len={min_len}")
             return
         try:
             if not self._cold_store.make_room(_estimate_offload_bytes(pg, 0, pos, wb)):
+                if os.environ.get("EXL2_PCACHE_DBG", "0") == "1":
+                    xlogger.info(f"[pcache-dbg] scalar save skipped: make_room "
+                                 f"refused (pos={pos})")
                 return
             bundle = pg.offload_row(0, pos=pos, wb=wb,
                                     prompt_boundary=self._prompt_boundary)
@@ -2732,7 +2743,7 @@ class ExLlamaV2ForkGeneratorAsync:
                             # lineage; the row was already reset above, so the snapshot
                             # no longer describes live K/V.
                             self._cache_valid = False
-                            self._reprocess_gate(n_prompt, kind)
+                            self._reprocess_gate(n_prompt, kind, job=job)
                         prefill_ids = ids_cpu[:, start:]
                         cold_partial = True   # cold path decided; skip the hot block
                         dt = (time.perf_counter() - t0) * 1000
@@ -2896,7 +2907,7 @@ class ExLlamaV2ForkGeneratorAsync:
             # prompts included); natural growth past the cap rides the partial
             # paths above. Gate BEFORE any mutation so a corrected retry still
             # finds a live lineage intact.
-            self._reprocess_gate(n_prompt, why)
+            self._reprocess_gate(n_prompt, why, job=job)
             # Tier the discarded lineage to RAM (opt-in) before the full reset.
             self._offload_scalar_lineage()
             pg.mtp_reset_cache()
@@ -3646,6 +3657,9 @@ class ExLlamaV2ForkGeneratorAsync:
         pos = pg.cache.seq_lens[r]
         min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
         if pos < min_len or pos != slot.cached_pos:
+            if os.environ.get("EXL2_PCACHE_DBG", "0") == "1":
+                xlogger.info(f"[pcache-dbg] slot {r} save skipped: pos={pos} "
+                             f"cached_pos={slot.cached_pos} min_len={min_len}")
             return
         # Short lineages are not worth tiering to RAM/disk: the pack + D2H costs more
         # than a fast re-prefill, and they churn the cold store. EXL2_PCACHE_SAVE_MIN
@@ -3653,6 +3667,9 @@ class ExLlamaV2ForkGeneratorAsync:
         # serves immediate continuations for free.
         save_min = int(os.environ.get("EXL2_PCACHE_SAVE_MIN", "2048"))
         if pos < save_min:
+            if os.environ.get("EXL2_PCACHE_DBG", "0") == "1":
+                xlogger.info(f"[pcache-dbg] slot {r} save skipped: pos={pos} "
+                             f"< save_min={save_min}")
             return
         try:
             _t0 = time.perf_counter()
@@ -3660,6 +3677,9 @@ class ExLlamaV2ForkGeneratorAsync:
                 xlogger.info(f"[offload-dbg] slot {r} save start (pos={pos})")
             if not self._cold_store.make_room(
                     _estimate_offload_bytes(pg, r, pos, pg.cache.window_begs[r])):
+                if os.environ.get("EXL2_PCACHE_DBG", "0") == "1":
+                    xlogger.info(f"[pcache-dbg] slot {r} save skipped: make_room "
+                                 f"refused (pos={pos})")
                 return
             bundle = pg.offload_row(r, pos=pos, wb=pg.cache.window_begs[r],
                                     prompt_boundary=slot.prompt_boundary)
@@ -3973,7 +3993,7 @@ class ExLlamaV2ForkGeneratorAsync:
                     # corrected retry must still find it (scheduler cleanup keeps
                     # cache_valid for FullReprocessExceededError).
                     self._reprocess_gate(
-                        n_prompt, "shared prefix outside the live SWA ring")
+                        n_prompt, "shared prefix outside the live SWA ring", job=job)
                     pg.mtp_reset_row(r)
                     start = 0
                     prefill_ids = ids_cpu
@@ -3989,7 +4009,7 @@ class ExLlamaV2ForkGeneratorAsync:
                     # state exists only at the source's full position -> reset.
                     # The prompt was processed before (source slot holds it) -> gate.
                     self._reprocess_gate(
-                        n_prompt, "hybrid exact-match clone unsupported")
+                        n_prompt, "hybrid exact-match clone unsupported", job=job)
                     pg.mtp_reset_row(r)
                     start = 0
                     prefill_ids = ids_cpu
@@ -4132,7 +4152,7 @@ class ExLlamaV2ForkGeneratorAsync:
                             f"snap={has_snap} n_prompt={n_prompt} kind={kind}")
                         slot.cache_valid = False
                         slot.cached_ids = None
-                        self._reprocess_gate(n_prompt, kind)
+                        self._reprocess_gate(n_prompt, kind, job=job)
                     prefill_ids = ids_cpu[:, start:]
                     cold_restored = True
                     self._cold_store.n_restore += 1
@@ -4157,12 +4177,12 @@ class ExLlamaV2ForkGeneratorAsync:
                     prefill_ids = ids_cpu
                     slot.cache_valid = False
                     slot.cached_ids = None
-                    self._reprocess_gate(n_prompt, "cold restore failed")
+                    self._reprocess_gate(n_prompt, "cold restore failed", job=job)
             else:
                 # ANY full from-scratch prefill over the cap is blocked (brand-new
                 # prompts included). Gate BEFORE any mutation so a corrected retry
                 # still reuses a live lineage.
-                self._reprocess_gate(n_prompt, why)
+                self._reprocess_gate(n_prompt, why, job=job)
                 self._offload_slot(slot, r)
                 pg.mtp_reset_row(r)
                 start = 0
@@ -4766,6 +4786,8 @@ class ExLlamaV2ForkJobAsync:
         # Adapter routing (theplan.md §13): 0 = base, else the loaded adapter's id.
         self.lora_id = int(kwargs.get("lora_id", 0) or 0)
         self.cache_salt = str(kwargs.get("cache_salt", "") or "")
+        # Per-job full-reprocess cap (BeaverNet jobs only; 0 = global).
+        self.max_reprocess_tokens = max(0, int(kwargs.get("max_reprocess_tokens", 0) or 0))
 
         self.queue: asyncio.Queue = asyncio.Queue()
         self.cancelled = False

@@ -479,6 +479,32 @@ class BeaverNetAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["http.disconnect"])
         self.assertEqual(heads, [200])
 
+    async def test_call_asgi_marks_current_source(self):
+        """model.py keys the BeaverNet reprocess cap off current_source,
+        set only for the duration of an in-process ASGI call."""
+        seen = []
+
+        async def app(scope, receive, send):
+            seen.append(auth.current_source.get())
+            await receive()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+        async def on_head(status, ct):
+            pass
+
+        async def on_body(chunk):
+            pass
+
+        async def on_end():
+            pass
+
+        self.agent.app = app
+        await self.agent._call_asgi(
+            "GET", "/v1/models", {}, b"", asyncio.Event(), on_head, on_body, on_end)
+        self.assertEqual(seen, ["beavernet"])
+        self.assertIsNone(auth.current_source.get())
+
     async def test_refused_path(self):
         async def scenario(ws, hello, request, index):
             await send_request(ws, "r1", "GET", "/v1/admin/nope")

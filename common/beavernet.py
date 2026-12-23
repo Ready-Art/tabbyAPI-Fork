@@ -610,7 +610,14 @@ class BeaverNetAgent:
             "client": ("127.0.0.1", 0),
             "server": (self.host, self.port),
         }
-        await self.app(scope, receive, send)
+        # Mark the origin so model.py can capture the BeaverNet-specific
+        # beavernet.max_reprocess_tokens cap onto the job (the gate
+        # itself runs in a worker thread, off this ContextVar).
+        _source_token = auth.current_source.set("beavernet")
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            auth.current_source.reset(_source_token)
 
     async def _local_get(self, path: str) -> tuple[int, bytes]:
         """GET a local route in-process, buffering the (small) answer."""

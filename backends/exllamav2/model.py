@@ -2985,8 +2985,17 @@ class ExllamaV2Container(BaseModelContainer):
             job_kwargs["lora_id"] = _lora_id
             # Per-tenant prefix-cache namespace: explicit cache_salt wins, else the
             # hashed authenticated API key (per-key isolation), else "" (shared).
-            from common.auth import effective_cache_salt
+            from common.auth import current_source, effective_cache_salt
             job_kwargs["cache_salt"] = effective_cache_salt(getattr(params, "cache_salt", None))
+            # BeaverNet-routed requests get their own full-reprocess cap
+            # (beavernet.max_reprocess_tokens, e.g. 64k vs the global 128k);
+            # prompt length itself is not capped. The gate runs in a worker
+            # thread, so the cap travels on the job, not via ContextVar.
+            if current_source.get() == "beavernet":
+                from common.tabby_config import config as _tabby_config
+                _bn_cap = getattr(_tabby_config.beavernet, "max_reprocess_tokens", 0) or 0
+                if _bn_cap > 0:
+                    job_kwargs["max_reprocess_tokens"] = int(_bn_cap)
         job = job_cls(self.generator, **job_kwargs)
         await disconnect_handler.add_cleanup_task(id(job), job.cancel, ())
 

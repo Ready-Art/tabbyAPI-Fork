@@ -157,6 +157,36 @@ class TestGateHelper(unittest.TestCase):
         # The gate itself marks the scalar job-end recording to be skipped.
         self.assertTrue(g._skip_cache_record)
 
+    def test_per_job_cap_overrides_global(self):
+        # Global 128k, BeaverNet-style per-job 64k: the job cap wins.
+        g = self._gen(131072)
+        job = types.SimpleNamespace(max_reprocess_tokens=65536)
+        self.assertIsNone(g._reprocess_gate(65536, job=job))
+        with self.assertRaises(FullReprocessExceededError):
+            g._reprocess_gate(65537, job=job)
+        # No job cap: global 128k applies.
+        self.assertIsNone(g._reprocess_gate(100000))
+        with self.assertRaises(FullReprocessExceededError):
+            g._reprocess_gate(131073)
+        # Job cap 0 falls back to the global cap.
+        self.assertIsNone(g._reprocess_gate(
+            100000, job=types.SimpleNamespace(max_reprocess_tokens=0)))
+
+    def test_job_stores_reprocess_cap(self):
+        import torch
+
+        class FakeGenerator:
+            def enqueue(self, job):
+                pass
+
+        job = self.fg.ExLlamaV2ForkJobAsync(
+            FakeGenerator(), torch.ones((1, 8), dtype=torch.long),
+            max_reprocess_tokens=65536)
+        self.assertEqual(job.max_reprocess_tokens, 65536)
+        job2 = self.fg.ExLlamaV2ForkJobAsync(
+            FakeGenerator(), torch.ones((1, 8), dtype=torch.long))
+        self.assertEqual(job2.max_reprocess_tokens, 0)
+
     def test_gated_job_preserves_snapshot(self):
         g = self._gen(25000)
         g.tp_group = None

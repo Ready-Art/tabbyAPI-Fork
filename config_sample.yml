@@ -986,6 +986,13 @@ beavernet:
   # Leave off while developing; flip on the dashboard or set true to share publicly.
   listed: false
 
+  # BeaverNet-only FULL-REPROCESS cap (default: 0 = fall back to
+  # model.max_reprocess_tokens). From-scratch prefills over this many
+  # tokens are rejected for BeaverNet-routed requests only; prompt
+  # length itself is not capped and partial reuse / continuations
+  # are never gated. Captured per job; enforced by _reprocess_gate.
+  max_reprocess_tokens: 0
+
   # Always create a new upstream instead of reattaching to this machine's
   # existing one (default: False). Use if the upstream is connected from
   # another machine (close code 4006).

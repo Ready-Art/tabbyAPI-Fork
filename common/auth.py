@@ -27,6 +27,14 @@ current_api_key: ContextVar[Optional[str]] = ContextVar("current_api_key", defau
 # shown in the console request-summary line. None when auth is disabled/unknown.
 current_user_id: ContextVar[Optional[str]] = ContextVar("current_user_id", default=None)
 
+# Request-scoped origin of the request ("beavernet" for requests routed
+# in-process by the built-in BeaverNet agent, None otherwise). Set only
+# by common/beavernet.py -- never from a client header -- so model.py
+# can capture the BeaverNet-specific max_reprocess_tokens cap onto
+# the job at creation time (jobs run in a worker thread, where the
+# request ContextVar is not visible to the reprocess gate).
+current_source: ContextVar[Optional[str]] = ContextVar("current_source", default=None)
+
 
 def effective_cache_salt(explicit: Optional[str]) -> str:
     """Resolve the prefix-cache namespace for a request.

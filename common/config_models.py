@@ -1616,6 +1616,21 @@ class BeavernetConfig(BaseConfigModel):
             "Leave off while developing; flip on the dashboard or set true to share publicly."
         ),
     )
+    max_reprocess_tokens: Optional[int] = Field(
+        0,
+        ge=0,
+        description=(
+            "Hard cap on FULL from-scratch prompt prefills for requests "
+            "routed by the BeaverNet agent (default: 0 = fall back to "
+            "model.max_reprocess_tokens). Prompt length itself is not "
+            "capped; partial reuse / continuations are never gated, so "
+            "conversations may grow past this cap incrementally. When > 0, "
+            "a BeaverNet request whose prompt would prefill from scratch "
+            "above this many tokens is rejected with HTTP 400 "
+            "(full_reprocess_disabled), regardless of the global cap. "
+            "Captured per job in model.py; enforced by _reprocess_gate."
+        ),
+    )
     new_upstream: Optional[bool] = Field(
         False,
         description=(
