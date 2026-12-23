@@ -121,20 +121,20 @@ class BaseSamplerRequest(BaseModel):
     )
 
     top_k: Optional[int] = Field(
-        default_factory=lambda: get_default_sampler_value("top_k", 64),
+        default_factory=lambda: get_default_sampler_value("top_k", 0),
         ge=-1,
     )
 
     top_p: Optional[float] = Field(
-        default_factory=lambda: get_default_sampler_value("top_p", 0.95),
+        default_factory=lambda: get_default_sampler_value("top_p", 1.0),
         ge=0,
         le=1,
-        examples=[0.95],
+        examples=[1.0],
     )
 
     top_a: Optional[float] = Field(default_factory=lambda: get_default_sampler_value("top_a", 0.0))
 
-    min_p: Optional[float] = Field(default_factory=lambda: get_default_sampler_value("min_p", 0.05))
+    min_p: Optional[float] = Field(default_factory=lambda: get_default_sampler_value("min_p", 0.0))
 
     tfs: Optional[float] = Field(
         default_factory=lambda: get_default_sampler_value("tfs", 1.0),
