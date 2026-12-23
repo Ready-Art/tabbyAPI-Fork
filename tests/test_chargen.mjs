@@ -40,6 +40,29 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(Number.isInteger(si) && si >= 0 && si < 2147483647, "sampling seed int in range");
 }
 
+// ---------------------------------------------------------------- requested names
+
+{
+  ok(CG.extractRequestedName("generate a character named Mara Voss who is a genius") === "Mara Voss", "named X Y extracted");
+  ok(CG.extractRequestedName("his name is Tomas") === "Tomas", "name is X extracted");
+  ok(CG.extractRequestedName("called Joon") === "Joon", "called X extracted");
+  ok(CG.extractRequestedName("Mara Voss, a genius with a reason") === "Mara Voss", "leading name extracted");
+  ok(CG.extractRequestedName("a grumpy dwarf") === null, "no name in idea → null (random seed)");
+  ok(CG.extractRequestedName("a genius with a reason") === null, "no capitalised name → null");
+  const forced = CG.parseGenCharacter(JSON.stringify({ name: "Drifted", description: "x" }), "Mara Voss");
+  ok(forced.name === "Mara Voss", "parseGenCharacter forces the requested/seed name");
+  ok(CG.parseGenPersona(JSON.stringify({ name: "Drifted", description: "x" }), "Mara Voss").name === "Mara Voss", "parseGenPersona forces the requested/seed name");
+  // Idea path drops identity-level random draws (archetype/twist) so a
+  // letter/mission twist cannot hijack the requested concept.
+  const seed2 = CG.drawSeed();
+  const ideaMsgs = CG.buildGenMessages("a genius with a reason", seed2, []);
+  ok(!ideaMsgs[1].content.includes(seed2.twist), "idea path drops random twist");
+  ok(!ideaMsgs[1].content.includes(seed2.archetype), "idea path drops random archetype");
+  ok(ideaMsgs[1].content.includes("Do not invent a mission"), "idea path forbids inventing missions/letters");
+  const noIdeaMsgs = CG.buildGenMessages("", seed2, []);
+  ok(noIdeaMsgs[1].content.includes(seed2.twist), "no-idea path keeps the twist");
+}
+
 // ---------------------------------------------------------------- prompt
 
 {
@@ -159,14 +182,15 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(msgs[0].content.includes("ONLY a single JSON object"), "persona system demands JSON only");
   ok(msgs[0].content.includes("pronounceable"), "persona system demands plausible invented names");
   ok(msgs[1].content.includes(`use exactly "${seed.name}"`), "persona mandatory name injected");
-  ok(msgs[1].content.includes(seed.origin) && msgs[1].content.includes(seed.hook), "persona details injected");
+  ok(!msgs[1].content.includes(seed.origin) && !msgs[1].content.includes(seed.hook), "persona idea path drops identity-level origin/hook");
+  ok(msgs[1].content.includes("Do not invent a mission"), "persona idea path forbids inventing missions/letters");
   ok(msgs[1].content.includes("a retired ship's cook"), "persona user idea included");
   ok(msgs[1].content.includes("AVOID") && msgs[1].content.includes("Elara — a mysterious healer"), "persona avoid-list injected");
   ok(msgs[1].content.includes('"description"'), "persona schema requests description");
   ok(!msgs[1].content.includes('"firstMessage"'), "persona schema has no character-only fields");
   ok(msgs[1].content.includes("5-8 sentences"), "persona description length guidance");
   ok(msgs[1].content.startsWith("CORE CONCEPT (mandatory"), "persona idea-first: core concept leads");
-  ok(msgs[1].content.indexOf("a retired ship's cook") < msgs[1].content.indexOf(seed.origin), "persona idea precedes flavor details");
+  ok(msgs[1].content.indexOf("a retired ship's cook") < msgs[1].content.indexOf(seed.trait), "persona idea precedes flavor details");
   ok(msgs[1].content.includes("FLAVOR DETAILS") && msgs[1].content.includes("adapt or drop"), "persona flavor details may yield");
   ok(msgs[0].content.includes("CORE CONCEPT is mandatory"), "persona system makes the idea mandatory");
   ok(msgs[1].content.includes("grounded FIRST in the core concept"), "persona description grounded in the idea");
@@ -175,6 +199,7 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(noIdea[1].content.includes("invent freely"), "persona empty idea → invent freely");
   ok(!noIdea[1].content.includes("AVOID"), "persona empty avoid-list → no AVOID block");
   ok(noIdea[1].content.includes("REQUIRED ELEMENTS (incorporate ALL of them, naturally)"), "persona no-idea keeps mandatory-seed engine");
+  ok(noIdea[1].content.includes(seed.origin) && noIdea[1].content.includes(seed.hook), "persona no-idea keeps origin/hook");
   ok(noIdea[0].content.includes("pronounceable"), "persona no-idea system demands plausible invented names");
   ok(!noIdea[1].content.includes("CORE CONCEPT"), "persona no-idea has no core-concept block");
 }

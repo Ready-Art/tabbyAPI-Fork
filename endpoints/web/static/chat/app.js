@@ -4885,6 +4885,8 @@ function generateCharacterDialog() {
     status.textContent = "Generating…";
     try {
       const seed = CG.drawSeed();
+      const reqName = CG.extractRequestedName(idea);
+      if (reqName) seed.name = reqName; // a name the user asked for beats the random draw
       const messages = CG.buildGenMessages(idea, seed, cgLoadAvoid());
       const req = {
         messages, max_tokens: genMaxTokens(4096), temperature: 1.1, top_p: 0.95,
@@ -4897,7 +4899,7 @@ function generateCharacterDialog() {
       cgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
-      const char = CG.parseGenCharacter(text);
+      const char = CG.parseGenCharacter(text, seed.name);
       last = char;
       cgPushAvoid(CG.fingerprint(char));
       root.querySelector("#cg-name").textContent = char.name;
@@ -4985,6 +4987,8 @@ function generatePersonaDialog() {
     status.textContent = "Generating…";
     try {
       const seed = CG.drawPersonaSeed();
+      const reqName = CG.extractRequestedName(idea);
+      if (reqName) seed.name = reqName; // a name the user asked for beats the random draw
       const messages = CG.buildPersonaGenMessages(idea, seed, pgLoadAvoid());
       const req = {
         messages, max_tokens: genMaxTokens(2048), temperature: 1.1, top_p: 0.95,
@@ -4997,7 +5001,7 @@ function generatePersonaDialog() {
       pgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       if (!text || !text.trim()) throw new Error("Empty reply returned.");
-      const persona = CG.parseGenPersona(text);
+      const persona = CG.parseGenPersona(text, seed.name);
       last = persona;
       pgPushAvoid(CG.personaFingerprint(persona));
       root.querySelector("#pg-name").textContent = persona.name;

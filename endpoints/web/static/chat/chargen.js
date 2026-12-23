@@ -174,6 +174,36 @@ const NAME_RULE =
   "unpronounceable syllable mashups, or keyboard-mash names. Place, faction and title " +
   "names must likewise be pronounceable words, not letter salad.";
 
+// Extract an explicitly requested name from a free-text idea, e.g.
+// "generate a character named Mara Voss who is a genius", "his name is
+// Tomas", "called Joon", or a leading "Mara Voss, a ...". Conservative:
+// only capitalized person-name shapes match, so ordinary ideas return null
+// and the random seed name is used. The caller's requested name always wins
+// over the random seed.
+export function extractRequestedName(text) {
+  const t = String(text || "");
+  if (!t.trim()) return null;
+  const NAME = "([A-Z][A-Za-z'’\\-]*)(?:\\s+([A-Z][A-Za-z'’\\-]*))?";
+  const patterns = [
+    new RegExp(`\\bnam(?:e|ed)\\s+is\\s*["“‘']?${NAME}`, "i"),
+    new RegExp(`\\bnam(?:e|ed)\\s+["“‘']?${NAME}`, "i"),
+    new RegExp(`\\bcalled\\s+["“‘']?${NAME}`, "i"),
+    new RegExp(`^["“‘']?${NAME}["”’']?\\s*[,—–:]`),
+  ];
+  const stop = new Set(["A", "The", "This", "That", "He", "She", "It", "His", "Her", "My"]);
+  for (const re of patterns) {
+    const m = t.match(re);
+    if (m) {
+      const first = m[1], second = m[2];
+      if (first && !stop.has(first)) {
+        const name = second && !stop.has(second) ? `${first} ${second}` : first;
+        return name.length <= 80 ? name : null;
+      }
+    }
+  }
+  return null;
+}
+
 // Draw the mandatory creative seed for one generation.
 export function drawSeed() {
   return {
@@ -214,8 +244,11 @@ export function buildGenMessages(userPrompt, seed, avoid = []) {
       "Seraphina, etc.) or generic archetypes. You always incorporate the REQUIRED elements " +
       "exactly, and you avoid anything on the AVOID list. You output ONLY a single JSON object, " +
       "no prose, no code fences.") + NAME_RULE;
+  // With a user idea, archetype + twist are identity-level random draws:
+  // they hijack the concept (e.g. a letter/mission twist replacing the
+  // requested character). Drop them there; keep texture-only details.
   const details =
-    `- ${idea ? "Archetype hint" : "Core concept"}: ${seed.archetype} ${seed.twist}.\n` +
+    (idea ? "" : `- Core concept: ${seed.archetype} ${seed.twist}.\n`) +
     `- They carry/keep: ${seed.object}.\n` +
     `- A habit: ${seed.habit}.\n` +
     `- A private fear: ${seed.fear}.\n` +
@@ -230,7 +263,8 @@ export function buildGenMessages(userPrompt, seed, avoid = []) {
       `- Name: use exactly "${seed.name}".\n` +
       `\nFLAVOR DETAILS (random texture, NOT identity): weave in the ones that fit the core ` +
       `concept; adapt or drop any that conflicts with it. No flavor detail may change who the ` +
-      `character is — the core concept decides that.\n` +
+      `character is — the core concept decides that. Do not invent a mission, quest, letter, ` +
+      `delivery or obligation unless the core concept states one.\n` +
       details
     : `REQUIRED ELEMENTS (incorporate ALL of them, naturally):\n` +
       `- Name: use exactly "${seed.name}".\n` +
@@ -380,10 +414,12 @@ export function parseChoices(text) {
 }
 
 // Extract the JSON object from a model reply (tolerates code fences / preamble).
-export function parseGenCharacter(text) {
+export function parseGenCharacter(text, expectedName = "") {
   const obj = extractJsonObj(text);
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
-  const name = str(obj.name, 80);
+  // The requested/seed name always wins: models drift to their own names
+  // despite "use exactly ..." instructions.
+  const name = str(expectedName, 80) || str(obj.name, 80);
   if (!name) throw new Error("The generated character has no name.");
   return {
     name,
@@ -477,8 +513,11 @@ export function drawPersonaSeed() {
 // recent persona fingerprints ("Name — core concept") the model must not reuse.
 export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
   const idea = (userPrompt || "").trim();
+  // With a user idea, origin + hook are identity-level random draws (they
+  // decide background and what brings the character into the story): drop
+  // them there, keep texture-only details.
   const details =
-    `- Background: ${seed.origin}.\n` +
+    (idea ? "" : `- Background: ${seed.origin}.\n`) +
     `- Core temperament: ${seed.trait}.\n` +
     `- A practical skill: ${seed.skill}.\n` +
     `- A habit: ${seed.habit}.\n` +
@@ -488,7 +527,7 @@ export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
     `- A driving motivation: ${seed.motivation}.\n` +
     `- Manner of speech: ${seed.voice}.\n` +
     `- A physical detail: ${seed.appearance}.\n` +
-    `- What brings them into the story: ${seed.hook}.\n`;
+    (idea ? "" : `- What brings them into the story: ${seed.hook}.\n`);
   const avoidBlock = avoid.length
     ? `\nAVOID — do NOT reuse these names or core concepts from recent personas:\n` +
       avoid.map((a) => `- ${a}`).join("\n") + "\n"
@@ -510,7 +549,8 @@ export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
       avoidBlock +
       `\nFLAVOR DETAILS (random texture, NOT identity): weave in the ones that fit the core ` +
       `concept; adapt or drop any that conflicts with it. No flavor detail may change who the ` +
-      `character is or what brings them into the story — the core concept decides that.\n` +
+      `character is or what brings them into the story — the core concept decides that. Do not ` +
+      `invent a mission, quest, letter, delivery or obligation unless the core concept states one.\n` +
       details +
       `\nReturn ONLY a JSON object with exactly these string fields:\n` +
       `{\n` +
@@ -550,10 +590,11 @@ export function buildPersonaGenMessages(userPrompt, seed, avoid = []) {
 }
 
 // Extract the persona JSON from a model reply (tolerates code fences/preamble).
-export function parseGenPersona(text) {
+export function parseGenPersona(text, expectedName = "") {
   const obj = extractJsonObj(text);
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
-  const name = str(obj.name, 80);
+  // The requested/seed name always wins (see parseGenCharacter).
+  const name = str(expectedName, 80) || str(obj.name, 80);
   if (!name) throw new Error("The generated persona has no name.");
   return { name, description: str(obj.description, 20000) };
 }
