@@ -242,6 +242,15 @@ function maxTokensDefault() {
   }
   return cap !== null && cap > 0 && cap < 4096 ? 0 : 4096;
 }
+// One-shot JSON generators' reasoning effort, by the model in use. Gemma-4
+// turns its thought channel off with "none" (system-first prompts force-enable
+// it otherwise); every other model uses the chat default "medium" — "none"
+// aliases to Muse's 8-token low tier, which truncates mid-thought and
+// corrupts the JSON start. Remote endpoints (BeaverNet/Custom) keep "medium".
+function genReasoningEffort() {
+  if (!remoteActive() && S.info && S.info.model && S.info.model.family === "gemma4") return "none";
+  return "medium";
+}
 // Clamp a one-shot generation request (character/lorebook/profile) to the
 // key's max_tokens cap: explicit values above the cap are REJECTED server-side,
 // so ask for the cap instead when it is lower than the wanted length.
@@ -2630,7 +2639,7 @@ async function generateChoices(chat) {
     // Muse thinks before answering (none->low alias); 400 tokens truncated the JSON
     // mid-array ("no usable options"). Give the thought + 4-choice JSON room.
     max_tokens: genMaxTokens(1200), temperature: 0.9, top_p: 0.95,
-    seed: CG.randomSeedInt(), reasoning_effort: "medium",
+    seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
   };
   const resp = await llmOnce(req);
   const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
@@ -2661,7 +2670,7 @@ async function generateTrackedProfile(name, chat, { excerpt = "", role = "" }) {
     excerpt,
   };
   const messages = CG.buildTrackMessages(name, ctx, chars.map((c) => CG.fingerprint(c)));
-  const req = { messages, max_tokens: genMaxTokens(2500), temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt(), reasoning_effort: "medium" };
+  const req = { messages, max_tokens: genMaxTokens(2500), temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort() };
   const resp = await llmOnce(req);
   const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
   if (!text || !text.trim()) throw new Error("Empty profile reply.");
@@ -2755,7 +2764,7 @@ async function runSceneDirector(chat, sc) {
       cast: cast().map((c) => ({ name: c.name, state: (chat.cast && chat.cast.states[c.name]) || "present" })),
       reply: reply.content.slice(0, 3500),
     };
-    const req = { messages: CG.buildDirectorMessages(ctx), max_tokens: 500, temperature: 0.3, reasoning_effort: "medium" };
+    const req = { messages: CG.buildDirectorMessages(ctx), max_tokens: 500, temperature: 0.3, reasoning_effort: genReasoningEffort() };
     const resp = await llmOnce(req);
     const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
     if (!text || !text.trim()) return;
@@ -5047,10 +5056,8 @@ function generateCharacterDialog() {
       const req = {
         messages, max_tokens: genMaxTokens(4096), temperature: 1.1, top_p: 0.95,
         frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
-        // JSON-only call: medium thinking (the chat default). "none" aliases to
-        // the 8-token low tier on Muse, which truncates mid-thought and
-        // corrupts the JSON start; medium leaves the budget for the JSON.
-        reasoning_effort: "medium",
+        // JSON-only call: genReasoningEffort() (Gemma-4: none; others: medium).
+        reasoning_effort: genReasoningEffort(),
       };
       const resp = await chatOnceAuto(jsonMode(req));
       cgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
@@ -5150,9 +5157,8 @@ function generatePersonaDialog() {
       const req = {
         messages, max_tokens: genMaxTokens(2048), temperature: 1.1, top_p: 0.95,
         frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
-        // JSON-only call: medium thinking (the chat default) — see
-        // generateCharacterDialog for why "none" corrupts the JSON start.
-        reasoning_effort: "medium",
+        // JSON-only call: genReasoningEffort() (Gemma-4: none; others: medium).
+        reasoning_effort: genReasoningEffort(),
       };
       const resp = await chatOnceAuto(jsonMode(req));
       pgFinish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
@@ -5241,9 +5247,8 @@ function generateBookDialog() {
       const req = {
         messages, max_tokens: genMaxTokens(4096), temperature: 1.1, top_p: 0.95,
         frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
-        // JSON-only call: medium thinking (the chat default) — "none" aliases to
-        // the 8-token low tier on Muse and truncates mid-thought.
-        reasoning_effort: "medium",
+        // JSON-only call: genReasoningEffort() (Gemma-4: none; others: medium).
+        reasoning_effort: genReasoningEffort(),
       };
       const resp = await chatOnceAuto(jsonMode(req));
       finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
@@ -5286,14 +5291,13 @@ function generateBookDialog() {
 // ---------------------------------------------------------------- build scenario
 
 // One-shot JSON generation against the active endpoint (local fork or BeaverNet),
-// mirroring the character/lorebook generators: medium thinking (the chat
-// default) — "none" aliases to the 8-token low tier on Muse and truncates
-// mid-thought, corrupting the JSON start.
+// mirroring the character/lorebook generators: genReasoningEffort() —
+// Gemma-4 gets "none" (thought channel off), others the chat default.
 async function scenarioGen(messages) {
   const req = {
     messages, max_tokens: genMaxTokens(4096), temperature: 1.1, top_p: 0.95,
     frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
-    reasoning_effort: "medium",
+    reasoning_effort: genReasoningEffort(),
   };
   const resp = await chatOnceAuto(jsonMode(req));
   const finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
@@ -5921,7 +5925,7 @@ function generateTitleDialog() {
         max_tokens: genMaxTokens(64),
         temperature: 0.7, top_p: 0.95,
         seed: CG.randomSeedInt(),
-        reasoning_effort: "medium",
+        reasoning_effort: genReasoningEffort(),
       });
       const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
       const title = CG.cleanGenTitle(text);

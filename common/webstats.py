@@ -542,7 +542,14 @@ def static_info():
             card = None
 
     model_out = {"loaded": loaded, "name": None, "max_seq_len": None, "slots": None,
-                 "cache_mode": None, "tp_backend": None, "draft": None}
+                 "cache_mode": None, "tp_backend": None, "draft": None, "family": None}
+    if loaded:
+        # Model family for the chat UI's per-family behaviour (e.g. Gemma-4's
+        # thought channel vs Muse's channel parser). Flag-based, no config.
+        if getattr(c, "is_gemma4", False):
+            model_out["family"] = "gemma4"
+        elif getattr(c, "is_muse", False):
+            model_out["family"] = "muse_glimmer"
     if card is not None:
         p = card.parameters
         model_out.update(
