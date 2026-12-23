@@ -778,6 +778,46 @@ async function probeFeatures() {
   }
 }
 
+// ---------------------------------------------------------------- image backend
+// Image generation backends: "none" (disabled), "comfyui" (local TabbyAPI
+// proxy — only when the server enabled it AND this key has allow_comfyui),
+// "runpod" (browser-direct RunPod Serverless; the API key lives in THIS
+// browser's localStorage and is never sent to the TabbyAPI server, so it
+// also works while BeaverNet / a Custom API is the text endpoint).
+// Selecting RunPod is an explicit opt-in: its prompts leave this device.
+const LS_IMG_BACKEND = "rpchat-img-backend";
+const LS_RUNPOD = "rpchat-runpod";
+
+function imageBackend() {
+  try {
+    const v = localStorage.getItem(LS_IMG_BACKEND);
+    if (["none", "comfyui", "runpod"].includes(v)) return v;
+  } catch { /* storage unavailable */ }
+  return S.feat && S.feat.comfyui ? "comfyui" : "none";
+}
+function setImageBackend(v) {
+  try { localStorage.setItem(LS_IMG_BACKEND, v); } catch { /* ignore */ }
+  renderEndpointBadge();
+  renderPanel();
+}
+function runpodCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem(LS_RUNPOD) || "{}");
+    return { apiKey: c.apiKey || "", endpointId: c.endpointId || "wan-2-6-t2i", safety: c.safety !== false };
+  } catch { return { apiKey: "", endpointId: "wan-2-6-t2i", safety: true }; }
+}
+function saveRunpodCfg(c) {
+  try { localStorage.setItem(LS_RUNPOD, JSON.stringify(c)); } catch { /* ignore */ }
+  renderEndpointBadge();
+}
+function imageBackendAvailable(b = imageBackend()) {
+  if (b === "comfyui") return !!(S.feat && S.feat.comfyui);
+  if (b === "runpod") return !!runpodCfg().apiKey;
+  return false;
+}
+function imageGenAvailable() { return imageBackendAvailable(); }
+function imageGenArgs() { return [imageBackend(), runpodCfg()]; }
+
 function logout() {
   store.clearSessionKey();
   api.setKey(null);
@@ -1257,6 +1297,11 @@ function renderEndpointBadge() {
   el.title = remote
     ? "Chat replies via " + remoteLabel() + (remoteModel() ? " (" + remoteModel() + ")" : "")
     : "Chat replies via the local TabbyAPI server";
+  // Persistent RunPod indicator: image prompts leave this device for the
+  // RunPod API. Shown whenever RunPod is the selected backend with a key,
+  // regardless of the chat text endpoint (works on BeaverNet too).
+  const rb = $("runpod-badge");
+  if (rb) rb.hidden = !(imageBackend() === "runpod" && !!runpodCfg().apiKey);
 }
 
 function renderComposerOpts() {
@@ -1412,6 +1457,7 @@ function assistantMsgHtml(m, isLastAssistant) {
         <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
         <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
         ${isLastAssistant && !S.streaming ? `<button class="icon-btn act-regen" data-id="${m.id}" title="Regenerate">↻</button>` : ""}
+        ${isLastAssistant && !S.streaming && m.content ? `<button class="icon-btn act-continue" data-id="${m.id}" title="Continue this reply">⏵</button>` : ""}
       </div>`;
   // Display-only failure notice: tool text streamed but no call parsed (token
   // limit hit mid-call, or malformed). Never sent to the model.
@@ -1474,6 +1520,7 @@ function msgHtml(m, isLastAssistant) {
           <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
           <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
           ${isLastAssistant && !S.streaming ? `<button class="icon-btn act-regen" data-id="${m.id}" title="Regenerate">↻</button>` : ""}
+          ${isLastAssistant && !S.streaming && m.content ? `<button class="icon-btn act-continue" data-id="${m.id}" title="Continue this reply">⏵</button>` : ""}
         </div>`
       : `<div class="msg-actions">
           <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
@@ -1579,6 +1626,7 @@ function bindMessageActions(box) {
   box.querySelectorAll(".act-edit").forEach((b) => b.addEventListener("click", () => editMessage(b.dataset.id)));
   box.querySelectorAll(".act-del").forEach((b) => b.addEventListener("click", () => deleteMessage(b.dataset.id)));
   box.querySelectorAll(".act-regen").forEach((b) => b.addEventListener("click", () => regenerate()));
+  box.querySelectorAll(".act-continue").forEach((b) => b.addEventListener("click", () => continueReply()));
   box.querySelectorAll(".choice-opt").forEach((b) => b.addEventListener("click", () => chooseOption(b.dataset.choice)));
   box.querySelectorAll(".tool-images img").forEach((img) => img.addEventListener("click", () => {
     modal(
@@ -1725,16 +1773,22 @@ function updateCtxMeter() {
 // message, never persisted into history and never in the system prompt. The
 // raw history stays a valid cached prefix — only the note's own tail tokens
 // are ever recomputed.
-function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbNote = "", kbSystem = "") {
+function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbNote = "", kbSystem = "", opts = {}) {
   const s = chat.settings;
   const body = {
     messages: P.buildMessages(chat, chars, pers, books, kbSystem,
                               P.effectiveTopSystem(chat, S.topSystem)),
   };
+  // Continue mode: the last message is a partial assistant reply. Prefill the
+  // model with it (trailing assistant + add_generation_prompt=false) and let
+  // it finish the same reply. Ephemeral depth0 notes would append a fresh user
+  // turn and break the continuation, and a response_prefix would corrupt the
+  // partial text — both are suppressed here.
+  if (opts.continue) body.add_generation_prompt = false;
   const slot = C.assistantReplyCount(chat) + 1;
   const personaNote = PB.breakthroughBlock(
     chat, chars, slot, (t) => P.macros(t, { persona: pers, characters: chars }));
-  const extra = [personaNote, castNote, castFix, kbNote].filter(Boolean).join("\n\n");
+  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote].filter(Boolean).join("\n\n");
   if (extra) {
     const last = body.messages[body.messages.length - 1];
     if (last && last.role === "user" && typeof last.content === "string") {
@@ -1763,7 +1817,7 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbN
     body.logprobs = Math.max(1, s.topLogprobs || 3);
     body.top_logprobs = Math.max(1, s.topLogprobs || 3);
   }
-  if (s.replyAs && s.replyAs !== "auto") {
+  if (s.replyAs && s.replyAs !== "auto" && !opts.continue) {
     body.response_prefix = s.emotions ? `**${s.replyAs}** [` : `**${s.replyAs}**: `;
   }
   return body;
@@ -2273,7 +2327,7 @@ async function generate() {
   const chat = S.chat;
   // Per-reply scene image (opt-in): generation starts BEFORE the reply text,
   // from the user's action + current scene; it attaches to the reply when done.
-  if (chat.settings.imgReplyScene && S.feat.comfyui) startReplyImage(chat);
+  if (chat.settings.imgReplyScene && imageGenAvailable()) startReplyImage(chat);
   // Scene Cast: the client owns the schedule; the model only narrates it.
   // Works with any endpoint (fork or BeaverNet) — all logic is client-side.
   const sc = sceneCastSettings(chat);
@@ -2455,6 +2509,71 @@ async function regenerate() {
   await saveChat();
   renderMessages();
   await generate();
+}
+
+// Continue a partial assistant reply in place: keep the last assistant
+// message, prefill the model with its content (trailing assistant message +
+// add_generation_prompt=false) and stream the remainder into the SAME
+// message instead of starting a new reply. Assistant-mode tool turns are
+// excluded (a partial tool call must be regenerated, not continued).
+async function continueReply() {
+  if (S.streaming || !S.chat) return;
+  const chat = S.chat;
+  const asst = chat.messages[chat.messages.length - 1];
+  if (!asst || asst.role !== "assistant" || !asst.content || asst.kind === "lore" || asst.kind === "summary" || asst.kind === "dice") {
+    toast("Nothing to continue — the last message is not a partial assistant reply.", "warn");
+    return;
+  }
+  if (isAssistant() && asst.toolCalls && asst.toolCalls.length) {
+    toast("Cannot continue a tool-call reply — regenerate it instead.", "warn");
+    return;
+  }
+  let body;
+  if (isAssistant()) {
+    body = buildAssistantRequest(chat, [], "", kbSystemFor(chat));
+  } else {
+    body = buildRequest(chat, cast(), persona(), chatBooks(), "", "", "", kbSystemFor(chat), { continue: true });
+  }
+  body.add_generation_prompt = false;
+  const hasImages = body.messages.some((m) => Array.isArray(m.content));
+  const viaRemote = remoteActive() && !hasImages;
+  if (remoteActive() && hasImages) toast("Images in context — this reply uses the local server (" + remoteLabel() + " is text-only).");
+  S.streaming = true;
+  S.abort = new AbortController();
+  updateSendButton();
+  renderMessages();
+  let lastPaint = 0;
+  const paint = () => {
+    const now = performance.now();
+    if (now - lastPaint > 90) { lastPaint = now; updateStreamingNode(asst); }
+  };
+  const before = asst.content;
+  const cb = {
+    onContent: (t) => { asst.queue = null; asst.content += t; paint(); },
+    onReasoning: (t) => { asst.queue = null; asst.reasoning = (asst.reasoning || "") + t; paint(); },
+    onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
+    onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
+    onQueue: (info) => {
+      if (asst.content !== before) return;
+      asst.queue = info.type === "queue" ? `Waiting in BeaverNet queue — position ${info.position}…`
+        : info.type === "processing" ? "BeaverNet is processing the prompt…" : null;
+      paint();
+    },
+  };
+  try {
+    await (viaRemote
+      ? chatStreamAuto(body, cb, S.abort.signal, asst)
+      : api.chatStream(body, cb, S.abort.signal));
+  } catch (e) {
+    if (e.name !== "AbortError") toast((viaRemote ? remoteLabel() + ": " : "") + api.featureNotice(e), "bad", 7000);
+  }
+  S.streaming = false;
+  S.abort = null;
+  updateSendButton();
+  await saveChat();
+  renderMessages();
+  renderPanel();
+  updateCtxMeter();
 }
 
 // ---------------------------------------------------------------- auto-track / scene director
@@ -3058,7 +3177,7 @@ function startReplyImage(chat) {
       const blob = await M.generateImage({
         prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
         width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
-      }, () => {});
+      }, () => {}, ...imageGenArgs());
       const asset = {
         id: store.uid(), ns: S.ns, kind: "scene", chatId,
         characterId: null, emotion: null, prompt, blob, createdAt: Date.now(),
@@ -3080,7 +3199,7 @@ function startReplyImage(chat) {
 }
 
 async function imageDialog(kind, character, emotion) {
-  if (!S.feat.comfyui) { toast("ComfyUI is not available on this server / for your key.", "warn"); return; }
+  if (!imageGenAvailable()) { toast(imageBackend() === "runpod" ? "RunPod API key not set — add it in the Images panel." : "Image generation is not available (no backend selected / ComfyUI unavailable for your key).", "warn"); return; }
   const preset = M.IMAGE_PRESETS[kind];
   const defaultPrompt =
     kind === "portrait" ? portraitPrompt(character, emotion) : kind === "scene" ? scenePrompt() : backgroundPrompt();
@@ -3116,7 +3235,7 @@ async function imageDialog(kind, character, emotion) {
     // Serialize generations (shared GPU).
     S.imgQueue = S.imgQueue.then(async () => {
       try {
-        const blob = await M.generateImage(opts, (st) => { status.textContent = "Status: " + st + "…"; });
+        const blob = await M.generateImage(opts, (st) => { status.textContent = "Status: " + st + "…"; }, undefined, ...imageGenArgs());
         const asset = {
           id: store.uid(), ns: S.ns, kind,
           chatId: S.chat ? S.chat.id : null,
@@ -3145,7 +3264,7 @@ async function imageDialog(kind, character, emotion) {
 
 function autoImages() {
   const chat = S.chat;
-  if (!chat || !S.feat.comfyui) return;
+  if (!chat || !imageGenAvailable()) return;
   const s = chat.settings;
   // Per-reply scene images supersede the every-N-turn auto scene (no double gen).
   if (s.imgAutoScene && !s.imgReplyScene && chat.turnsSinceCompact > 0 && chat.turnsSinceCompact % (s.imgAutoSceneEvery || 10) === 0) {
@@ -3161,7 +3280,7 @@ async function queueAutoImage(kind, character, emotion, prompt) {
       const blob = await M.generateImage({
         prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
         width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
-      }, () => {});
+      }, () => {}, ...imageGenArgs());
       await store.putAsset(S.ns, {
         id: store.uid(), ns: S.ns, kind, chatId: S.chat.id,
         characterId: character ? character.id : null, emotion: emotion || null,
@@ -3181,7 +3300,7 @@ async function queueAutoImage(kind, character, emotion, prompt) {
 // when this key has ComfyUI access and the entity has no avatar. Never
 // overwrites an avatar the user sets while the generation is queued.
 function queueAutoAvatar(c, persona = false) {
-  if (!S.feat.comfyui || !S.autoAvatar || !c || c.avatar) return;
+  if (!imageGenAvailable() || !S.autoAvatar || !c || c.avatar) return;
   const s = S.chat ? S.chat.settings : {};
   const preset = M.IMAGE_PRESETS.portrait;
   const prompt = portraitPrompt(c, null);
@@ -3190,7 +3309,7 @@ function queueAutoAvatar(c, persona = false) {
       const blob = await M.generateImage({
         prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
         width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
-      }, () => {});
+      }, () => {}, ...imageGenArgs());
       await store.putAsset(S.ns, {
         id: store.uid(), ns: S.ns, kind: "portrait",
         chatId: S.chat ? S.chat.id : null, characterId: persona ? null : c.id, emotion: null,
@@ -3215,8 +3334,8 @@ function queueAutoAvatar(c, persona = false) {
 // Unlike auto-avatar this replaces an existing avatar on demand. onDone
 // receives the downscaled data-URL, or null on failure.
 function queueEditorAvatar(entity, persona, onDone) {
-  if (!S.feat.comfyui) {
-    toast("ComfyUI is not available on this server / for your key.", "warn");
+  if (!imageGenAvailable()) {
+    toast(imageBackend() === "runpod" ? "RunPod API key not set — add it in the Images panel." : "Image generation is not available (no backend selected / ComfyUI unavailable for your key).", "warn");
     onDone(null);
     return;
   }
@@ -3228,7 +3347,7 @@ function queueEditorAvatar(entity, persona, onDone) {
       const blob = await M.generateImage({
         prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
         width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
-      }, () => {});
+      }, () => {}, ...imageGenArgs());
       await store.putAsset(S.ns, {
         id: store.uid(), ns: S.ns, kind: "portrait",
         chatId: S.chat ? S.chat.id : null, characterId: persona ? null : entity.id, emotion: null,
@@ -3995,17 +4114,25 @@ function panelKnowledge() {
 function panelImages() {
   const s = S.chat.settings;
   const chars = cast();
-  // Image generation runs ONLY through the TabbyAPI ComfyUI proxy with full
-  // key permissions (allow_comfyui) — never through BeaverNet/Custom API.
+  // Backends: None (disabled), ComfyUI (local TabbyAPI proxy — only when the
+  // server enabled it AND this key has allow_comfyui), RunPod API (browser-
+  // direct; key lives in this browser, works on BeaverNet / Custom API too).
+  const backend = imageBackend();
   const comfy = !!S.feat.comfyui;
+  const rp = runpodCfg();
+  const available = imageGenAvailable();
   const serverComfy = !!(S.info && S.info.aux_models && S.info.aux_models.comfyui
                          && S.info.aux_models.comfyui.loaded);
-  const gateNote = comfy ? "" : (remoteOnly()
-    ? `<p class="cast-warning">Image generation needs the built-in TabbyAPI server with ComfyUI access (${S.customOnly ? "Custom API" : "BeaverNet-only"} mode is text chat).</p>`
-    : serverComfy
-      ? `<p class="cast-warning">Your key lacks ComfyUI access — an admin can grant it on the console's Keys tab (Comfy column).</p>`
-      : `<p class="cast-warning">ComfyUI image generation is unavailable on this server.</p>`);
-  const dis = comfy ? "" : "disabled";
+  const gateNote = backend === "runpod" && !rp.apiKey
+    ? `<p class="cast-warning">RunPod API is selected but no API key is set — enter one below. Image prompts will go to RunPod (remote), not this server.</p>`
+    : backend === "runpod"
+      ? `<p class="cast-warning">☁️ <strong>RunPod API active (remote).</strong> Image prompts leave this device for api.runpod.ai — do not send anything you would not want a third party to see.</p>`
+    : backend === "comfyui" && !comfy
+      ? (serverComfy
+        ? `<p class="cast-warning">Your key lacks ComfyUI access — an admin can grant it on the console's Keys tab (Comfy column).</p>`
+        : `<p class="cast-warning">ComfyUI image generation is unavailable on this server.</p>`)
+    : "";
+  const dis = available ? "" : "disabled";
   return `
     ${gateNote}
     <h4>Generate</h4>
@@ -4021,6 +4148,21 @@ function panelImages() {
         <button class="secondary small img-emo-gen" data-id="${c.id}" ${dis}>Emotion sprite</button>
       </div>`;
     }).join("")}
+    <h4>Backend</h4>
+    <label>Image generation backend</label>
+    <select id="img-backend">
+      <option value="none" ${backend === "none" ? "selected" : ""}>None (disabled)</option>
+      <option value="comfyui" ${backend === "comfyui" ? "selected" : ""} ${comfy ? "" : "disabled"}>ComfyUI (local)${comfy ? "" : " — unavailable for your key"}</option>
+      <option value="runpod" ${backend === "runpod" ? "selected" : ""}>RunPod API (remote)</option>
+    </select>
+    <div id="runpod-settings" ${backend === "runpod" ? "" : "hidden"}>
+      <p class="cast-warning">☁️ <strong>RunPod API (remote).</strong> The key is stored only in this browser (localStorage) and sent only to api.runpod.ai. Image prompts leave this device — avoid erotic / sensitive prompts here. Works on BeaverNet and Custom API chats too.</p>
+      <label>RunPod API key</label>
+      <input id="runpod-key" type="password" value="${h(rp.apiKey || "")}" placeholder="RunPod API key (stored in this browser only)">
+      <label>Endpoint ID</label>
+      <input id="runpod-endpoint" value="${h(rp.endpointId || "wan-2-6-t2i")}">
+      <label class="check"><input type="checkbox" id="runpod-safety" ${rp.safety ? "checked" : ""}> Enable safety checker</label>
+    </div>
     <h4>Settings</h4>
     <div class="grid2">
       <div><label>Style</label><select data-set="imgStyle">
@@ -4030,11 +4172,11 @@ function panelImages() {
       <div><label>Model (unet)</label><input data-set="imgModel" value="${h(s.imgModel || "")}" placeholder="workflow default"></div>
       <div><label>Steps</label><input type="number" data-set="imgSteps" data-num="1" min="1" max="50" value="${s.imgSteps || 8}"></div>
     </div>
-    <label class="check"><input type="checkbox" id="img-auto-avatar" ${S.autoAvatar ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Auto-generate avatars for new characters &amp; personas (all chats)${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
-    <label class="check"><input type="checkbox" data-set="imgReplyScene" ${s.imgReplyScene ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Scene image on every reply — generation starts before the reply, from your action + the scene${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
-    <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""} ${S.feat.comfyui ? "" : "disabled"}> Auto scene image every N turns${S.feat.comfyui ? "" : " — ComfyUI unavailable"}</label>
+    <label class="check"><input type="checkbox" id="img-auto-avatar" ${S.autoAvatar ? "checked" : ""} ${available ? "" : "disabled"}> Auto-generate avatars for new characters &amp; personas (all chats)${available ? "" : " — no image backend available"}</label>
+    <label class="check"><input type="checkbox" data-set="imgReplyScene" ${s.imgReplyScene ? "checked" : ""} ${available ? "" : "disabled"}> Scene image on every reply — generation starts before the reply, from your action + the scene${available ? "" : " — no image backend available"}</label>
+    <label class="check"><input type="checkbox" data-set="imgAutoScene" ${s.imgAutoScene ? "checked" : ""} ${available ? "" : "disabled"}> Auto scene image every N turns${available ? "" : " — no image backend available"}</label>
     <div class="grid2"><div><label>N turns</label><input type="number" data-set="imgAutoSceneEvery" data-num="1" min="2" max="100" value="${s.imgAutoSceneEvery || 10}"></div></div>
-    <p class="dim small">Images generate through the server's ComfyUI proxy (one at a time). The style mode applies to every image — portraits, scenes, backgrounds, avatars and per-reply images; line art is the default. New characters and personas get an auto avatar by default when ComfyUI is available for your key; auto scene images stay opt-in to keep server load low. The per-reply scene image shows what is happening in the scene, appears above the reply when ready and never delays the text; it supersedes the every-N-turn option. ${S.feat.comfyui ? "" : "<strong>ComfyUI unavailable for your key.</strong>"}</p>
+    <p class="dim small">ComfyUI images generate through the server's proxy (one at a time); RunPod images go browser-direct to api.runpod.ai with the key stored in this browser only. The style mode applies to every image — portraits, scenes, backgrounds, avatars and per-reply images; line art is the default. New characters and personas get an auto avatar by default when an image backend is available; auto scene images stay opt-in to keep load low. The per-reply scene image shows what is happening in the scene, appears above the reply when ready and never delays the text; it supersedes the every-N-turn option. ${available ? "" : "<strong>No image backend available.</strong>"}</p>
     <button class="secondary small" id="img-gallery">Open gallery</button>`;
 }
 
@@ -4590,6 +4732,20 @@ function bindPanel(body) {
   on("img-scene", () => imageDialog("scene", null, null));
   on("img-bg", () => imageDialog("background", null, null));
   on("img-gallery", gallery);
+  const backendSel = body.querySelector("#img-backend");
+  if (backendSel) backendSel.addEventListener("change", () => setImageBackend(backendSel.value));
+  const rpSave = () => {
+    const k = body.querySelector("#runpod-key"), e = body.querySelector("#runpod-endpoint"), sf = body.querySelector("#runpod-safety");
+    if (!k && !e) return;
+    saveRunpodCfg({ apiKey: k ? k.value.trim() : runpodCfg().apiKey, endpointId: e ? e.value.trim() || "wan-2-6-t2i" : runpodCfg().endpointId, safety: sf ? sf.checked : runpodCfg().safety });
+    renderPanel();
+  };
+  const rpKey = body.querySelector("#runpod-key");
+  if (rpKey) rpKey.addEventListener("change", rpSave);
+  const rpEp = body.querySelector("#runpod-endpoint");
+  if (rpEp) rpEp.addEventListener("change", rpSave);
+  const rpSf = body.querySelector("#runpod-safety");
+  if (rpSf) rpSf.addEventListener("change", rpSave);
   const autoAv = body.querySelector("#img-auto-avatar");
   if (autoAv) autoAv.addEventListener("change", async () => {
     S.autoAvatar = autoAv.checked;

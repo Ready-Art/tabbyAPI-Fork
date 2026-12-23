@@ -1183,7 +1183,9 @@ class ExllamaV3Container(BaseModelContainer):
             stop_conditions=stop_conditions,
             banned_strings=params.banned_strings,
             embeddings=mm_embeddings_content,
-            return_top_tokens=params.top_logprobs,
+            # logprobs:true alone (top_logprobs unset) must report top-1;
+            # either field alone enables reporting, larger count wins.
+            return_top_tokens=max(int(params.logprobs or 0), int(params.top_logprobs or 0)),
             return_probs=bool(params.logprobs) or bool(params.top_logprobs),
             max_rq_tokens=self.max_rq_tokens,
             stop_on_loop=params.get_stop_on_loop(),
@@ -1235,7 +1237,7 @@ class ExllamaV3Container(BaseModelContainer):
                         "offset": len(full_response),
                     }
 
-                    if params.logprobs > 0:
+                    if max(int(params.logprobs or 0), int(params.top_logprobs or 0)) > 0:
                         self.handle_logprobs(result, generation)
 
                     yield generation

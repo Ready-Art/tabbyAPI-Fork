@@ -16,6 +16,7 @@ from backends.base_model_container import BaseModelContainer
 from backends.embedding.model import EmbeddingGemmaContainer
 from backends.rerank.model import RerankContainer
 from backends.vision.model import Gemma4VisionContainer
+from backends.vision.muse_model import MuseVisionContainer
 from common.errors import ContextLengthExceededError, ContextLengthHTTPException
 from common.logger import get_loading_progress_bar
 from common.multimodal import MultimodalEmbeddingWrapper
@@ -412,7 +413,19 @@ async def load_vision_model(model_path: pathlib.Path, **kwargs):
         await unload_vision_model()
 
     vision_container = None
-    new_vision_container = Gemma4VisionContainer(model_path)
+    # Dispatch on the mmproj artifact type: Muse-Glimmer towers are
+    # CPU-only (muse_model); everything else is the Gemma-4 tower.
+    _kind = "gemma4"
+    try:
+        import json as _json
+        _kind = _json.loads((model_path / "mmproj_config.json").read_text()).get(
+            "model_type", "gemma4")
+    except Exception:
+        pass
+    if _kind == "muse_glimmer_vision_mmproj":
+        new_vision_container = MuseVisionContainer(model_path)
+    else:
+        new_vision_container = Gemma4VisionContainer(model_path)
     await new_vision_container.load(**kwargs)
     vision_container = new_vision_container
 

@@ -2958,6 +2958,12 @@ class ExllamaV2Container(BaseModelContainer):
             job_filters = job_filters + [
                 MuseToolEotGate(self.model, self.tokenizer, eos_tokens)]
 
+        # OAI clients send logprobs:true (bool -> int 1) plus top_logprobs:N;
+        # either alone must enable reporting, and the larger count wins.
+        # (Previously return_top_tokens used params.logprobs only, so
+        # top_logprobs-only requests reported nothing and logprobs:true +
+        # top_logprobs:5 returned only top-1.)
+        _logprob_k = max(int(params.logprobs or 0), int(params.top_logprobs or 0))
         job_kwargs = dict(
             input_ids=input_ids,
             max_new_tokens=max_tokens,
@@ -2967,9 +2973,9 @@ class ExllamaV2Container(BaseModelContainer):
             decode_special_tokens=True,
             filters=job_filters,
             filter_prefer_eos=bool(grammar_handler.filters),
-            return_probs=params.logprobs > 0,
-            return_top_tokens=params.logprobs,
-            return_logits=params.logprobs > 0,
+            return_probs=_logprob_k > 0,
+            return_top_tokens=_logprob_k,
+            return_logits=_logprob_k > 0,
             banned_strings=banned_strings,
             token_healing=params.token_healing,
             identifier=request_id,
@@ -3025,7 +3031,7 @@ class ExllamaV2Container(BaseModelContainer):
                         gen_settings.token_repetition_range = generated_tokens
 
                     # Handle logprobs
-                    if params.logprobs > 0:
+                    if _logprob_k > 0:
                         self.handle_logprobs(result, generation)
 
                     yield generation

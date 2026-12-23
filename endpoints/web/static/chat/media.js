@@ -61,8 +61,97 @@ export function buildWorkflow({ prompt, model, width, height, steps, seed }) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ---------------------------------------------------------------- RunPod
+// Browser-direct RunPod Serverless image generation. The API key lives in
+// THIS browser (localStorage, never sent to the TabbyAPI server) and the
+// prompt goes straight from the browser to api.runpod.ai — independent of
+// the chat text endpoint, so it also works while BeaverNet / a Custom API
+// is the active text endpoint. Submit via POST /run, then poll
+// GET /status/{id} until COMPLETED. Works with any endpoint id that takes
+// the wan-2-6-t2i style input shape.
+
+export const RUNPOD_BASE = "https://api.runpod.ai/v2";
+
+function _b64ToBlob(b64, type = "image/png") {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+// Extract the first image from a RunPod job output of unknown exact shape:
+// data-URL, bare base64, URL, or nested {image|output|images:[...]}.
+async function _runpodOutputToBlob(output) {
+  const candidates = [];
+  const collect = (v) => {
+    if (typeof v === "string") candidates.push(v);
+    else if (Array.isArray(v)) v.forEach(collect);
+    else if (v && typeof v === "object") {
+      for (const k of ["image", "output", "images", "data", "base64", "url", "image_url"])
+        if (v[k] !== undefined) collect(v[k]);
+    }
+  };
+  collect(output);
+  for (const c of candidates) {
+    if (c.startsWith("data:image/")) {
+      const [head, b64] = c.split(",", 2);
+      return _b64ToBlob(b64, (head.match(/data:(image\/[a-z0-9.+-]+)/i) || [])[1] || "image/png");
+    }
+    if (/^https?:\/\//.test(c)) {
+      const r = await fetch(c);
+      if (!r.ok) throw new Error("RunPod image download failed (HTTP " + r.status + ").");
+      return await r.blob();
+    }
+    if (/^[A-Za-z0-9+/=\r\n]{100,}$/.test(c)) return _b64ToBlob(c.replace(/\s/g, ""));
+  }
+  throw new Error("RunPod job completed without a usable image in its output.");
+}
+
+export async function generateRunPodImage(opts, onStatus, signal, cfg) {
+  if (!cfg || !cfg.apiKey) throw new Error("RunPod API key not set — add it in the Images panel.");
+  const endpoint = (cfg.endpointId || "wan-2-6-t2i").trim() || "wan-2-6-t2i";
+  const headers = { "Content-Type": "application/json", Authorization: "Bearer " + cfg.apiKey };
+  const input = {
+    prompt: opts.prompt,
+    size: `${opts.width || 1024}*${opts.height || 1024}`,
+    seed: typeof opts.seed === "number" && opts.seed >= 0 ? opts.seed : -1,
+    enable_safety_checker: cfg.safety !== false,
+  };
+  onStatus && onStatus("RunPod: submitting");
+  const sub = await fetch(`${RUNPOD_BASE}/${encodeURIComponent(endpoint)}/run`, {
+    method: "POST", headers, body: JSON.stringify({ input }), signal,
+  });
+  if (!sub.ok) throw new Error("RunPod submit failed (HTTP " + sub.status + "). Check the API key / endpoint id.");
+  const job = await sub.json();
+  if (!job.id) throw new Error("RunPod returned no job id.");
+  onStatus && onStatus("RunPod: generating");
+  const deadline = Date.now() + 10 * 60 * 1000;
+  for (;;) {
+    if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
+    if (Date.now() > deadline) throw new Error("RunPod image generation timed out (10 min).");
+    await sleep(2000);
+    const st = await fetch(`${RUNPOD_BASE}/${encodeURIComponent(endpoint)}/status/${encodeURIComponent(job.id)}`, { headers, signal });
+    if (!st.ok) throw new Error("RunPod status failed (HTTP " + st.status + ").");
+    const data = await st.json();
+    if (data.status === "COMPLETED") {
+      onStatus && onStatus("RunPod: downloading");
+      return await _runpodOutputToBlob(data.output);
+    }
+    if (data.status === "FAILED") throw new Error("RunPod job failed: " + (data.error || "unknown error"));
+    if (data.status === "CANCELLED") throw new Error("RunPod job was cancelled.");
+    // IN_QUEUE / IN_PROGRESS: keep polling.
+  }
+}
+
 // One image at a time (server GPU is shared). Returns the image Blob.
-export async function generateImage(opts, onStatus, signal) {
+// backend: "comfyui" (local TabbyAPI proxy) or "runpod" (browser-direct,
+// key from runpodCfg). "none" is rejected by the caller.
+export async function generateImage(opts, onStatus, signal, backend = "comfyui", runpodCfg = null) {
+  if (backend === "runpod") return generateRunPodImage(opts, onStatus, signal, runpodCfg);
+  return generateComfyImage(opts, onStatus, signal);
+}
+
+async function generateComfyImage(opts, onStatus, signal) {
   const clientId = uid();
   const wf = buildWorkflow(opts);
   onStatus && onStatus("queued");

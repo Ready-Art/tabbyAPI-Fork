@@ -45,7 +45,7 @@ export function defaultSceneCast() {
     maxChurn: 2,             // churn only
     maxDeferrals: 1,
     maxRounds: 2,            // continuity fix retries before keeping + flagging
-    exitDetection: "evidence", // evidence | name | always
+    exitDetection: "always", // evidence | name | always (default: always)
     joinSlot: 0,             // 0 = automatic
     exitSlot: 0,             // 0 = automatic
     horizon: 8,              // expected replies from the schedule's start
@@ -452,7 +452,7 @@ export function findTransitionEvidence(text, name, kind, soleCandidate, allNames
 }
 
 function transitionLanded(text, name, type, sc, soleCandidate, allNames) {
-  const mode = ["evidence", "name", "always"].includes(sc.exitDetection) ? sc.exitDetection : "evidence";
+  const mode = ["evidence", "name", "always"].includes(sc.exitDetection) ? sc.exitDetection : "always";
   if (mode === "always") return true;
   if (mode === "name") {
     return sentences(text).some((s) => namePositions(s, name).length > 0);

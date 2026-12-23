@@ -79,15 +79,12 @@ def _compose_response(
             )
         )
 
+    _usl = [u for u in (get_usage_stats(g) for g in generations) if u is not None]
     response = CompletionResponse(
         id=f"cmpl-{request_id}",
         choices=choices,
         model=model_name,
-        usage=(
-            aggregate_usage_stats([get_usage_stats(g) for g in generations])
-            if return_usage
-            else None
-        ),
+        usage=(aggregate_usage_stats(_usl) if return_usage and _usl else None),
     )
     return response
 
@@ -386,7 +383,9 @@ async def generate_completion(
     """Non-streaming generate for completions"""
 
     gen_tasks: List[asyncio.Task] = []
-    return_usage = data.stream_options and data.stream_options.include_usage
+    # Non-streaming replies always report usage (OAI spec); streaming is
+    # gated on stream_options.include_usage in the streaming entry point.
+    return_usage = True
 
     if isinstance(prompts, str):
         prompts = [prompts]

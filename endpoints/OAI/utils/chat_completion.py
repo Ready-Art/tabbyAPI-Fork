@@ -593,24 +593,20 @@ async def _chat_stream_collector(
                 delta_tool += m_tool
                 full_tool += m_tool
 
-            # Collect logprobs in content span only. Also make sure we're not just coming
-            # out of a </think> tag
-            if (
-                "logprobs_content" in generation
-                and tag not in [t_think_end, t_tool_end]
-                and not in_reasoning
-                and not in_tool
-            ):
+            # Collect logprobs for every generated token (reasoning, tool and
+            # content spans alike) — logprobs:true must return the distribution
+            # for the tokens actually generated, not only the content span.
+            # Skip only the boundary chunk that just closed a think/tool tag.
+            if "logprobs_content" in generation and tag not in [t_think_end, t_tool_end]:
                 collected_logprobs += generation["logprobs_content"]
 
             # Add the output and emit
             if streaming_mode:
-                if delta_content:
-                    if len(collected_logprobs):
-                        generation["logprob_response"] = ChatCompletionLogprobs(
-                            content=collected_logprobs
-                        )
-                        collected_logprobs = []
+                if len(collected_logprobs):
+                    generation["logprob_response"] = ChatCompletionLogprobs(
+                        content=collected_logprobs
+                    )
+                    collected_logprobs = []
                 generation["delta_reasoning_content"] = delta_reasoning
                 generation["delta_content"] = delta_content
                 generation["delta_tool_calls"] = ""
@@ -635,7 +631,7 @@ async def _chat_stream_collector(
         # In non-streaming mode, return everything as a single result
         if not streaming_mode:
             has_content = bool(full_content.strip())
-            if has_content and len(collected_logprobs):
+            if len(collected_logprobs):
                 generation["logprob_response"] = ChatCompletionLogprobs(content=collected_logprobs)
             generation["reasoning_content"] = full_reasoning
             generation["content"] = full_content if has_content else None
@@ -789,7 +785,9 @@ async def generate_chat_completion(
     disconnect_handler: DisconnectHandler,
 ):
     gen_tasks: List[asyncio.Task] = []
-    return_usage = data.stream_options and data.stream_options.include_usage
+    # Non-streaming replies always report usage (OAI spec); streaming is
+    # gated on stream_options.include_usage in the streaming entry point.
+    return_usage = True
 
     try:
         xlogger.debug(
