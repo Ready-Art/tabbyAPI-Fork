@@ -227,11 +227,12 @@ async function assistantToolDefs(chat) {
   }
   return A.mcpToolDefs(S.mcpServers, S.mcpTools);
 }
-// 4096 only when the key/server can honor it; 0 = omit max_tokens and let
-// the server apply its own default (auto-filled lengths are clamped to the
-// key's cap, explicit ones above it are rejected). Per-key limits win; on
-// older servers without /v1/web/limits, fall back to the public config
-// defaults. Legacy owner keys are exempt (limits all 0 = unlimited).
+// 8192 default budget, degraded to the key's cap / model window when smaller;
+// 0 = omit max_tokens and let the server apply its own default (auto-filled
+// lengths are clamped to the key's cap, explicit ones above it are rejected).
+// Per-key limits win; on older servers without /v1/web/limits, fall back to
+// the public config defaults. Legacy owner keys are exempt (limits all 0 =
+// unlimited).
 function maxTokensDefault() {
   const seq = S.info && S.info.model && S.info.model.max_seq_len;
   if (seq && seq < 4096) return 0;
@@ -240,7 +241,12 @@ function maxTokensDefault() {
     const kd = S.info && S.info.policies && S.info.policies.key_limits_defaults;
     cap = kd && typeof kd.max_tokens === "number" ? kd.max_tokens : null;
   }
-  return cap !== null && cap > 0 && cap < 4096 ? 0 : 4096;
+  // Default budget 8192 (user order 2026-12-24); degrade to the key's cap or
+  // the model window when either is smaller instead of overshooting it.
+  let want = 8192;
+  if (cap !== null && cap > 0 && cap < want) want = cap;
+  if (seq && seq < want) want = seq;
+  return want;
 }
 // One-shot JSON generators' reasoning effort, by the model in use. Gemma-4
 // turns its thought channel off with "none" (system-first prompts force-enable
