@@ -463,7 +463,7 @@ export function defaultChatSettings() {
   return {
     samplers: defaultSamplers(),
     seed: null, // null = none provided; newChatRecord draws a random seed at creation
-    maxTokens: 0, // 0 = server default; app.js sets 8192 at creation when the key supports it
+    maxTokens: 0, // 0 = server default; app.js sets 12800 at creation when the key supports it
     stop: [],
     banRegex: [],
     banPresets: [], // opt-in preset rule ids (presets.js); OFF by default
@@ -507,7 +507,7 @@ export function defaultChatSettings() {
 export function defaultAssistantSettings() {
   return {
     samplers: defaultSamplers(),
-    maxTokens: 0, // 0 = server default; app.js sets 8192 when the key supports it
+    maxTokens: 0, // 0 = server default; app.js sets 12800 when the key supports it
     stop: [],
     banRegex: [],
     banPresets: [],

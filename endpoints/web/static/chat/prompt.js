@@ -277,7 +277,7 @@ export function chatTokenEstimate(chat, characters, persona, books, kbSystem = "
 
 export function contextBudget(info, chat, maxSeqOverride) {
   const maxSeq = maxSeqOverride || (info && info.model && info.model.max_seq_len) || 32768;
-  const reserve = (chat.settings.maxTokens || 8192) + 256;
+  const reserve = (chat.settings.maxTokens || 12800) + 256;
   return Math.max(1024, maxSeq - reserve);
 }
 

@@ -227,7 +227,7 @@ async function assistantToolDefs(chat) {
   }
   return A.mcpToolDefs(S.mcpServers, S.mcpTools);
 }
-// 8192 default budget, degraded to the key's cap / model window when smaller;
+// 12800 default budget, degraded to the key's cap / model window when smaller;
 // 0 = omit max_tokens and let the server apply its own default (auto-filled
 // lengths are clamped to the key's cap, explicit ones above it are rejected).
 // Per-key limits win; on older servers without /v1/web/limits, fall back to
@@ -241,9 +241,10 @@ function maxTokensDefault() {
     const kd = S.info && S.info.policies && S.info.policies.key_limits_defaults;
     cap = kd && typeof kd.max_tokens === "number" ? kd.max_tokens : null;
   }
-  // Default budget 8192 (user order 2026-12-24); degrade to the key's cap or
-  // the model window when either is smaller instead of overshooting it.
-  let want = 8192;
+  // Default budget 12800 (user order 2026-12-24, raised from 8192 after
+  // out-of-context reports); degrade to the key's cap or the model window
+  // when either is smaller instead of overshooting it.
+  let want = 12800;
   if (cap !== null && cap > 0 && cap < want) want = cap;
   if (seq && seq < want) want = seq;
   return want;
@@ -5884,7 +5885,7 @@ function generateBookDialog() {
 // One-shot JSON generation against the active endpoint (local fork or BeaverNet),
 // mirroring the character/lorebook generators: genReasoningEffort() —
 // Gemma-4 gets "none" (thought channel off), others the chat default.
-async function scenarioGen(messages, want = 4096, target = null) {
+async function scenarioGen(messages, target = null, want = 12800) {
   const local = sbIsLocal(target);
   const req = {
     // Local key caps apply only to local generations; external builder
@@ -6173,7 +6174,7 @@ async function scenarioDialog() {
       step = 1; setStatus("designing the scenario…");
       const sc = await scenarioGen(CG.buildScenarioMessages(
         idea, { charCount, wantBook, personaName, genre, tone, worldNotes, wantTimeline, wantFactions, charOpts },
-        cgLoadAvoid(), bgLoadAvoid()), 4096, sbTarget);
+        cgLoadAvoid(), bgLoadAvoid()), sbTarget);
       finish = sc.finish;
       const scenario = CG.parseScenario(sc.text, charCount);
       if (genre) scenario.genre = genre; // the user's explicit choice wins over model drift
@@ -6182,7 +6183,7 @@ async function scenarioDialog() {
 
       if (wantWorld) {
         step++; setStatus("building the world's history & factions…");
-        const wd = await scenarioGen(CG.buildScenarioWorldMessages(scenario, idea, { wantTimeline, wantFactions }, bgLoadAvoid()), 4096, sbTarget);
+        const wd = await scenarioGen(CG.buildScenarioWorldMessages(scenario, idea, { wantTimeline, wantFactions }, bgLoadAvoid()), sbTarget);
         finish = wd.finish;
         const world = CG.parseScenarioWorld(wd.text, { wantTimeline, wantFactions });
         scenario.world.timeline = world.timeline;
@@ -6194,9 +6195,10 @@ async function scenarioDialog() {
       if (wantCyoa) {
         step++; setStatus("designing the point-buy CYOA sheet…");
         // The sheet is the largest build output (origins + tiers + powers +
-        // perks + complications); 4096 truncated it mid-JSON and salvage lost
-        // the LAST field (complications → "None." in the picker).
-        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }), 8192, sbTarget);
+        // perks + complications); a small budget once truncated it mid-JSON
+        // and salvage lost the LAST field (complications → "None." in the
+        // picker). All builder passes now use the 12800 default.
+        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }), sbTarget);
         finish = cy.finish;
         cyoaSheet = CG.parseScenarioCyoa(cy.text);
         cyoaPartial = cyoaSheet.partial;
@@ -6205,7 +6207,7 @@ async function scenarioDialog() {
       let book = null;
       if (wantBook) {
         step++; setStatus("writing the lorebook…");
-        const bk = await scenarioGen(CG.buildScenarioBookMessages(scenario, idea, bgLoadAvoid()), 4096, sbTarget);
+        const bk = await scenarioGen(CG.buildScenarioBookMessages(scenario, idea, bgLoadAvoid()), sbTarget);
         finish = bk.finish;
         book = CG.parseGenBook(bk.text);
         bgPushAvoid(CG.bookFingerprint(book));
@@ -6216,7 +6218,7 @@ async function scenarioDialog() {
         step++; setStatus(`creating character ${i + 1} of ${scenario.characters.length} (${scenario.characters[i].name})…`);
         const brief = scenario.characters[i];
         const otherNames = scenario.characters.filter((_, j) => j !== i).map((c) => c.name);
-        const ch = await scenarioGen(CG.buildScenarioCharMessages(brief, scenario, { personaName, primary: i === 0, otherNames }, cgLoadAvoid()), 4096, sbTarget);
+        const ch = await scenarioGen(CG.buildScenarioCharMessages(brief, scenario, { personaName, primary: i === 0, otherNames }, cgLoadAvoid()), sbTarget);
         finish = ch.finish;
         const parsed = CG.parseGenCharacter(ch.text, brief.name); // the brief's name always wins (and is rewritten into the content)
         if (i > 0) parsed.firstMessage = ""; // only the primary character opens
