@@ -1799,6 +1799,15 @@ class ExLlamaV2ForkGeneratorAsync:
         return getattr(self, "_lora_ids", {}).get(name, 0)
 
     def enqueue(self, job: "ExLlamaV2ForkJobAsync"):
+        # Reject jobs once close() has started (upstream exllamav3 #712). A job
+        # enqueued after stop_scheduler() drained the queue and joined the worker
+        # would sit in the queue with no scheduler to service it -> its consumer
+        # hangs in __aiter__. try_reserve() already 429s new requests when closed;
+        # this closes the reserve->enqueue TOCTOU window (reserve passes, close()
+        # completes, then enqueue). The endpoint's exception path releases the
+        # admission reservation and returns an error instead of hanging.
+        if self._closed:
+            raise RuntimeError("Generator is closed")
         # Consume the request's admission reservation (n>1 requests reserve one
         # slot per choice; identifiers are "<request_id>-<idx>" there).
         if job.identifier is not None:
