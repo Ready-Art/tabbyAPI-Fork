@@ -6236,7 +6236,7 @@ async function scenarioDialog() {
         cgPushAvoid(CG.fingerprint(parsed));
       }
 
-      last = { scenario, book, chars, personaId, narrationMode, cyoaSheet };
+      last = { scenario, book, chars, personaId, narrationMode, cyoaSheet, patron };
       root.querySelector("#sb-title").textContent = scenario.title;
       const bits = [scenario.universe.replace(/\s+/g, " ").slice(0, 200)];
       const meta = [scenario.genre, scenario.tone].filter(Boolean).join(" · ");
@@ -6280,7 +6280,7 @@ async function scenarioDialog() {
   again.addEventListener("click", run);
   use.addEventListener("click", async () => {
     if (!last) return;
-    const { scenario, book, chars, personaId, narrationMode, cyoaSheet } = last;
+    const { scenario, book, chars, personaId, narrationMode, cyoaSheet, patron } = last;
     if (cyoaSheet) {
       if (!cyoaPicks || !cyoaPicks.origin) { toast("Pick an origin for your CYOA build first.", "warn"); return; }
       const t = CG.cyoaTotals(cyoaSheet, cyoaPicks);
