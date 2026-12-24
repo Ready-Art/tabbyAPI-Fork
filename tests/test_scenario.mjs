@@ -558,5 +558,58 @@ const SHEET = {
   ok(!P.buildSystem(noOrigin, [], null, []).includes("CYOA build"), "system: no origin picked → no block");
 }
 
+// ---------------------------------------------------------------- bigger cast + per-character options
+
+{
+  const six = CG.buildScenarioMessages("x", { charCount: 6 }, [], []);
+  ok(six[1].content.includes("EXACTLY 6 CHARACTERS"), "cast: six characters supported");
+  const over = CG.parseScenario(JSON.stringify({
+    ...SCENARIO,
+    characters: Array.from({ length: 9 }, (_, i) => ({ name: "N" + i, role: "r", concept: "c" })),
+  }), 9);
+  ok(over.characters.length === 6, "cast: parse clamps at 6");
+  const opts = {
+    charCount: 3,
+    charOpts: [
+      { toUser: "rival", toWorld: "faction member", hint: "a smuggler with a conscience" },
+      { toUser: "", toWorld: "rebel / outcast", hint: "" },
+      { toUser: "mentor", toWorld: "", hint: "" },
+    ],
+  };
+  const msgs = CG.buildScenarioMessages("x", opts, [], []);
+  ok(msgs[1].content.includes("PER-CHARACTER REQUIREMENTS"), "cast: per-slot block present");
+  ok(msgs[1].content.includes("Character 1 (the primary): relationship to the user: rival; place in the world: faction member; the user's hint for them: a smuggler with a conscience."), "cast: slot 1 full requirements");
+  ok(msgs[1].content.includes("Character 2: place in the world: rebel / outcast."), "cast: slot 2 partial (no toUser/hint)");
+  ok(msgs[1].content.includes("Character 3: relationship to the user: mentor."), "cast: slot 3 toUser only");
+  ok(msgs[1].content.includes('"toUser"') && msgs[1].content.includes('"toWorld"'), "cast: brief schema reports relationships");
+  const none = CG.buildScenarioMessages("x", { charCount: 2, charOpts: [{}, {}] }, [], []);
+  ok(!none[1].content.includes("PER-CHARACTER REQUIREMENTS"), "cast: all-any opts → no block");
+  const zero = CG.buildScenarioMessages("x", { charCount: 0, charOpts: [{ toUser: "rival" }] }, [], []);
+  ok(!zero[1].content.includes("PER-CHARACTER REQUIREMENTS"), "cast: charCount 0 → no block");
+}
+
+{
+  const reply = JSON.stringify({
+    ...SCENARIO,
+    characters: [
+      { name: "Vessa", role: "croupier", toUser: "rival", toWorld: "House enforcer", concept: "She deals memories." },
+      { name: "Mol", role: "security", toUser: "", toWorld: "", concept: "He keeps the peace." },
+    ],
+  });
+  const s = CG.parseScenario(reply, 2);
+  ok(s.characters[0].toUser === "rival" && s.characters[0].toWorld === "House enforcer", "cast: brief relationships parsed");
+  ok(s.characters[1].toUser === "" && s.characters[1].toWorld === "", "cast: missing relationships → empty");
+  const long = CG.parseScenario(JSON.stringify({
+    ...SCENARIO,
+    characters: [{ name: "V", role: "r", toUser: "u".repeat(400), toWorld: "w".repeat(600), concept: "c" }],
+  }), 1);
+  ok(long.characters[0].toUser.length === 200 && long.characters[0].toWorld.length === 300, "cast: relationship caps");
+  const primary = CG.buildScenarioCharMessages(s.characters[0], s, { personaName: "Rin", primary: true }, []);
+  ok(primary[1].content.includes("Their relationship to the user (Rin): rival"), "cast: char prompt toUser grounded");
+  ok(primary[1].content.includes("Their place in the world: House enforcer"), "cast: char prompt toWorld grounded");
+  const bare = CG.buildScenarioCharMessages(s.characters[1], s, { primary: false }, []);
+  ok(!bare[1].content.includes("Their relationship to the user") && !bare[1].content.includes("Their place in the world"), "cast: empty relationships → no injection");
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

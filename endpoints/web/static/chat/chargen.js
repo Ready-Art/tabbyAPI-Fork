@@ -962,12 +962,13 @@ export function bookFingerprint(book) {
 // toward coherence rather than forced variation.
 
 // Build the chat messages for the scenario pass.
-// opts: { charCount (0-3), wantBook (bool), personaName (string),
+// opts: { charCount (0-6), wantBook (bool), personaName (string),
 //         genre (string, "" = model picks), tone (string, "" = model picks),
-//         worldNotes (string), wantTimeline (bool), wantFactions (bool) }
+//         worldNotes (string), wantTimeline (bool), wantFactions (bool),
+//         charOpts ([{toUser, toWorld, hint}] per cast slot, "" = model picks) }
 export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], avoidBooks = []) {
   const idea = (userPrompt || "").trim();
-  const charCount = Math.max(0, Math.min(4, opts.charCount | 0));
+  const charCount = Math.max(0, Math.min(6, opts.charCount | 0));
   const system =
     "You are a scenario designer for interactive roleplay. You build a complete, ready-to-play " +
     "scenario from the user's idea: a vivid, concrete world, an opening situation, and (when asked) " +
@@ -994,6 +995,19 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
       `with the user. The FIRST character is the primary one the user meets first; make them the most ` +
       `developed. Do not duplicate roles or core concepts between them.`
     );
+    const charOpts = Array.isArray(opts.charOpts) ? opts.charOpts : [];
+    const slotLines = [];
+    for (let i = 0; i < charCount; i++) {
+      const o = charOpts[i] || {};
+      const bits = [];
+      if (o.toUser) bits.push(`relationship to the user: ${o.toUser}`);
+      if (o.toWorld) bits.push(`place in the world: ${o.toWorld}`);
+      if (o.hint) bits.push(`the user's hint for them: ${o.hint}`);
+      if (bits.length) slotLines.push(`- Character ${i + 1}${i === 0 ? " (the primary)" : ""}: ${bits.join("; ")}.`);
+    }
+    if (slotLines.length) {
+      parts.push(`PER-CHARACTER REQUIREMENTS (honor each slot; report the relationships in the briefs):\n` + slotLines.join("\n"));
+    }
   } else {
     parts.push(`Introduce NO characters — return an empty "characters" array. The narrator runs the world alone.`);
   }
@@ -1034,7 +1048,7 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
     `  "scene": "4-8 sentences: the OPENING situation — where the user is right now, the time, atmosphere, sensory detail, what is happening and the hook that draws them in",\n` +
     `  "opening": "120-250 words of in-world opening narration that sets the scene and ends at a natural point for the user to act or speak; third person; never speak, act or decide for the user; NPC dialogue may appear formatted **Name**: \\"...\\"",\n` +
     `  "characters": [\n` +
-    `    {"name": "a unique, plausible, pronounceable personal name (real-world style, any culture; not a stock fantasy name, never a random letter string)", "role": "who they are in one line", "concept": "2-4 sentences: who they are, what they want, and how they connect to the user and the opening scene"}\n` +
+    `    {"name": "a unique, plausible, pronounceable personal name (real-world style, any culture; not a stock fantasy name, never a random letter string)", "role": "who they are in one line", "toUser": "their relationship to the user — the one required for this slot, or your choice if none was given", "toWorld": "their place in the world's power structure — the one required for this slot, or your choice if none was given", "concept": "2-4 sentences: who they are, what they want, and how they connect to the user and the opening scene"}\n` +
     `  ]\n` +
     `}\n` +
     `Rules:\n` +
@@ -1114,7 +1128,7 @@ export function parseScenario(text, charCount = 0) {
     }
   }
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
-  const want = Math.max(0, Math.min(4, charCount | 0));
+  const want = Math.max(0, Math.min(6, charCount | 0));
   const universe = str(obj.universe, 20000);
   if (!universe) throw new Error("The generated scenario has no universe.");
   const title = str(obj.title, 100) || "New scenario";
@@ -1127,6 +1141,8 @@ export function parseScenario(text, charCount = 0) {
     ? raw.slice(0, want).map((c) => ({
         name: str(c && c.name, 80),
         role: str(c && c.role, 300),
+        toUser: str(c && c.toUser, 200),
+        toWorld: str(c && c.toWorld, 300),
         concept: str(c && c.concept, 2000),
       })).filter((c) => c.name)
     : [];
@@ -1705,6 +1721,8 @@ export function buildScenarioCharMessages(brief, scenario, ctx = {}, avoid = [])
     "list. You output ONLY a single JSON object, no prose, no code fences." + NAME_RULE;
   const parts = [`CHARACTER TO BUILD: "${brief.name}" — use this name exactly.`];
   if (brief.role) parts.push(`Their role in the scenario: ${brief.role}`);
+  if (brief.toUser) parts.push(`Their relationship to the user${ctx.personaName ? ` (${ctx.personaName})` : ""}: ${brief.toUser}. Build the relationships field, their attitude and the opening around this.`);
+  if (brief.toWorld) parts.push(`Their place in the world: ${brief.toWorld}. Ground their role, reputation and faction ties in it.`);
   if (brief.concept) parts.push(`Core concept (build on it, keep it consistent): ${brief.concept}`);
   parts.push(`WORLD / UNIVERSE:\n${scenario.universe}`);
   if (scenario.scene) parts.push(`OPENING SCENE: ${scenario.scene}`);

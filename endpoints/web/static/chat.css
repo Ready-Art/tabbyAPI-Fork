@@ -707,3 +707,6 @@ ul.plain li { padding: 2px 0; }
 .cyoa-opt summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .cyoa-opt summary .cyoa-check { margin: 0; }
 .cyoa-times { width: 56px; margin-left: 6px; }
+
+/* ---------- Scenario builder per-character option rows ---------- */
+.sb-char-row { margin: 8px 0; padding: 8px; border: 1px solid var(--border, #2a2f3a); border-radius: 9px; }

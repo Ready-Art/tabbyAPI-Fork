@@ -5772,6 +5772,14 @@ const SB_TONES = [
   "Dark & gritty", "Hopeful & warm", "Lighthearted", "Tense / thriller",
   "Romantic", "Melancholic", "Epic & sweeping", "Satirical",
 ];
+const SB_REL_USER = [
+  "stranger", "ally", "friend", "rival", "enemy", "love interest",
+  "family", "mentor", "protector", "subordinate", "mysterious",
+];
+const SB_REL_WORLD = [
+  "local / native", "outsider / newcomer", "authority / establishment",
+  "faction member", "rebel / outcast", "wanderer", "power player", "common folk",
+];
 
 function scenarioDialog() {
   const persOpts = S.personas.map((p) => `<option value="${p.id}">${h(p.name)}</option>`).join("");
@@ -5798,7 +5806,9 @@ function scenarioDialog() {
       <label>Number of characters</label>
       <select id="sb-count" title="How many characters">
         <option value="1">1</option><option value="2" selected>2</option><option value="3">3</option>
+        <option value="4">4</option><option value="5">5</option><option value="6">6</option>
       </select>
+      <div id="sb-char-opts"></div>
       <label>Persona (you)</label><select id="sb-pers"><option value="">— none —</option>${persOpts}</select>
       <label class="check"><input type="checkbox" id="sb-narr" checked> Narrator mode</label>
       <p class="dim small">Builds a ready-to-play chat from your idea: a world with its history and factions, an opening scene, and (optionally) a detailed lorebook and a cast of characters — all grounded in the same scenario. The timeline and factions are injected into every prompt and editable later in Scene → World details. The optional point-buy CYOA generates a setup sheet (origins, difficulty budgets, powers, perks, complications) for you to pick your build from before creating the chat (editable later in Scene → CYOA). Uses the active chat endpoint (local server or BeaverNet). Several generations run in sequence; this can take a little while.</p>
@@ -5825,7 +5835,36 @@ function scenarioDialog() {
   const use = root.querySelector("#sb-use");
   const charsCb = root.querySelector("#sb-chars");
   const countSel = root.querySelector("#sb-count");
-  charsCb.addEventListener("change", () => { countSel.disabled = !charsCb.checked; });
+  // Per-slot relationship options; state survives count changes.
+  const charOptsState = Array.from({ length: 6 }, () => ({ toUser: "", toWorld: "", hint: "" }));
+  const charOptsBox = root.querySelector("#sb-char-opts");
+  const renderCharOpts = () => {
+    const n = charsCb.checked ? parseInt(countSel.value, 10) || 1 : 0;
+    if (!n) { charOptsBox.innerHTML = ""; return; }
+    charOptsBox.innerHTML = `<p class="dim small">Per-character options ("any" lets the model decide):</p>` +
+      charOptsState.slice(0, n).map((o, i) => `
+        <div class="grid2 sb-char-row">
+          <label class="dim small">Character ${i + 1}${i === 0 ? " (primary)" : ""} — to you</label>
+          <label class="dim small">…and to the world</label>
+          <select data-co="${i}" data-f="toUser" title="Who they are to you">
+            <option value="">— any —</option>
+            ${SB_REL_USER.map((r) => `<option value="${h(r)}" ${o.toUser === r ? "selected" : ""}>${h(r)}</option>`).join("")}
+          </select>
+          <select data-co="${i}" data-f="toWorld" title="Who they are to the world">
+            <option value="">— any —</option>
+            ${SB_REL_WORLD.map((r) => `<option value="${h(r)}" ${o.toWorld === r ? "selected" : ""}>${h(r)}</option>`).join("")}
+          </select>
+          <input data-co="${i}" data-f="hint" value="${h(o.hint)}" placeholder="Optional hint (concept, vibe, role…)" style="grid-column:1/-1">
+        </div>`).join("");
+    charOptsBox.querySelectorAll("[data-co]").forEach((inp) => {
+      const i = parseInt(inp.dataset.co, 10);
+      const evt = inp.tagName === "SELECT" ? "change" : "input";
+      inp.addEventListener(evt, () => { charOptsState[i][inp.dataset.f] = inp.value; });
+    });
+  };
+  renderCharOpts();
+  charsCb.addEventListener("change", () => { countSel.disabled = !charsCb.checked; renderCharOpts(); });
+  countSel.addEventListener("change", renderCharOpts);
   const genreSel = root.querySelector("#sb-genre");
   const genreCustom = root.querySelector("#sb-genre-custom");
   genreSel.addEventListener("change", () => { genreCustom.hidden = genreSel.value !== "__custom"; });
@@ -5834,6 +5873,7 @@ function scenarioDialog() {
     const idea = root.querySelector("#sb-prompt").value;
     const wantBook = root.querySelector("#sb-book").checked;
     const charCount = charsCb.checked ? parseInt(countSel.value, 10) || 1 : 0;
+    const charOpts = charOptsState.slice(0, charCount);
     const personaId = root.querySelector("#sb-pers").value || null;
     const pers = S.personas.find((p) => p.id === personaId) || null;
     const personaName = pers ? pers.name : "";
@@ -5857,7 +5897,7 @@ function scenarioDialog() {
     try {
       step = 1; setStatus("designing the scenario…");
       const sc = await scenarioGen(CG.buildScenarioMessages(
-        idea, { charCount, wantBook, personaName, genre, tone, worldNotes, wantTimeline, wantFactions },
+        idea, { charCount, wantBook, personaName, genre, tone, worldNotes, wantTimeline, wantFactions, charOpts },
         cgLoadAvoid(), bgLoadAvoid()));
       finish = sc.finish;
       const scenario = CG.parseScenario(sc.text, charCount);
