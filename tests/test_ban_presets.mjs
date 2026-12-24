@@ -1,7 +1,7 @@
 // Preset ban-regex rules (Roleplay Chat) — pure Node, no browser.
-// The four presets mirror the operator's config.yml sampling.ban_regex
-// ("not X but Y" antislop family). Opt-in per chat; merged with custom
-// patterns into ban_regex at request build.
+// The eight presets mirror the operator's regex.yml banlist ("not X but Y"
+// antislop family + minimizers + comma-splice body-language beats). Opt-in per
+// chat; merged with custom patterns into ban_regex at request build.
 //
 // Run: node tests/test_ban_presets.mjs
 
@@ -14,8 +14,8 @@ function eq(a, b, label) { ok(JSON.stringify(a) === JSON.stringify(b), `${label}
 
 // ---------------------------------------------------------------- catalog
 
-eq(PR.BAN_PRESETS.length, 4, "four presets");
-eq(new Set(PR.BAN_PRESETS.map((p) => p.id)).size, 4, "unique ids");
+eq(PR.BAN_PRESETS.length, 8, "eight presets");
+eq(new Set(PR.BAN_PRESETS.map((p) => p.id)).size, 8, "unique ids");
 ok(PR.BAN_PRESETS.every((p) => p.label && p.desc && p.pattern), "every preset has label/desc/pattern");
 for (const p of PR.BAN_PRESETS) {
   let re = null;
@@ -36,9 +36,24 @@ ok(!matches("not-x-but-y", "The butler was not there."), "not-x-but-y clean pros
 ok(matches("not-only-but-also", "not only brave but also kind"), "not-only-but-also catches slop");
 ok(!matches("not-only-but-also", "not only brave, he was kind"), "not-only-but-also needs but also");
 
-ok(matches("its-not-x-its-y", "it's not a bug — it's a feature"), "its-not-x-its-y catches em-dash");
-ok(matches("its-not-x-its-y", "Its not about speed, its about control"), "its-not-x-its-y catches comma + apostrophe-less");
+ok(matches("its-not-x-its-y", "it's not just a bug — it's a feature"), "its-not-x-its-y catches em-dash");
+ok(matches("its-not-x-its-y", "It's not only about speed, it's about control"), "its-not-x-its-y catches comma form");
 ok(!matches("its-not-x-its-y", "it's not fair. it's raining."), "its-not-x-its-y respects sentence boundary");
+
+ok(matches("more-than-just", "It was more than just a warning."), "more-than-just catches slop");
+ok(matches("more-than-just", "more than just the beginning"), "more-than-just catches bare form");
+ok(!matches("more-than-just", "more than enough"), "more-than-just needs 'just'");
+
+ok(matches("less-about-more-about", "It's less about speed and more about control."), "less-about catches slop");
+ok(matches("less-about-more-about", "less about winning and so much more about trying"), "less-about catches so-much-more");
+ok(!matches("less-about-more-about", "less about speed"), "less-about needs the pivot");
+
+ok(matches("contraction-comma-splice", "He isn't tired — he is exhausted."), "contraction-splice catches em-dash");
+ok(matches("contraction-comma-splice", "He isn't tired; he is exhausted."), "contraction-splice catches semicolon");
+ok(!matches("contraction-comma-splice", "He isn't tired."), "contraction-splice clean prose passes");
+
+ok(matches("body-language-comma-splice", "She smiled, her eyes flashing."), "body-language-splice catches slop");
+ok(!matches("body-language-comma-splice", "She said, hello."), "body-language-splice respects speech verb");
 
 ok(matches("x-is-not-about-y", "This is not about money — it's about trust"), "x-is-not-about-y catches slop");
 ok(matches("x-is-not-about-y", "Life is not just about winning, it's about trying"), "x-is-not-about-y catches just/about variant");
