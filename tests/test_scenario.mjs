@@ -550,6 +550,10 @@ const SHEET = {
   ok(!sys.includes("Old Hands"), "system: unpurchased perk excluded");
   ok(sys.includes("- Marked ×2: A faction takes your arrival personally"), "system: complication with repeat count");
   ok(sys.includes("Victory condition: Survive ten years and go home"), "system: origin victory");
+  ok(sys.includes("Unspent points: 4"), "system: leftover points announced");
+  ok(sys.includes("spend them mid-story"), "system: mid-story spend guidance");
+  const spent = { ...chat, cyoa: { sheet, picks: { ...picks, powers: ["Memory Deal", "Tide Sense", "House Credit"] } } };
+  ok(!P.buildSystem(spent, [], null, []).includes("Unspent points"), "system: fully spent → no unspent line");
   ok(sys.includes("never nerf or ignore them"), "system: powers honored");
   ok(sys.includes("MUST drive the story on their stated schedule"), "system: complications are real threats");
   const bare = { ...chat, cyoa: null };

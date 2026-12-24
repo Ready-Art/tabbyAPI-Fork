@@ -304,6 +304,28 @@ async function chatOnceAuto(req, signal) {
   if (remoteActive()) return api.extChatOnce(remoteBase(), api.bnetBody(req, remoteModel(), customActive() && !!S.custom.isFork), remoteKey(), signal);
   return api.chatOnce(req, signal);
 }
+// Builder-only endpoint override (Build scenario dialog): "active" keeps the
+// chat endpoint, "local"/"bnet"/"custom" route the builder's generations
+// elsewhere WITHOUT touching the chat's endpoint. Chat replies never use this.
+function sbIsLocal(target) {
+  const kind = target ? target.kind : "active";
+  return kind === "local" || (kind === "active" && !remoteActive());
+}
+function sbLabel(target) {
+  const kind = target ? target.kind : "active";
+  return kind === "bnet" ? "BeaverNet (builder)" : kind === "custom" ? "Custom API (builder)" : kind === "local" ? "Local server" : remoteLabel();
+}
+async function sbChatOnce(req, target, signal) {
+  const kind = target ? target.kind : "active";
+  if (kind === "bnet") {
+    return api.extChatOnce(api.BNET_BASE, api.bnetBody(req, (target.model || "beaverlite").trim() || "beaverlite", false), target.key || "", signal);
+  }
+  if (kind === "custom") {
+    return api.extChatOnce(api.normalizeBase(target.url), api.bnetBody(req, (target.model || "").trim(), !!target.isFork), target.key || "", signal);
+  }
+  if (kind === "local") return api.chatOnce(req, signal);
+  return chatOnceAuto(req, signal);
+}
 // Streaming generation against the active endpoint. Annotates the assistant
 // message with the answering model; BeaverNet pools also update the prefer hint.
 async function chatStreamAuto(body, cb, signal, asst) {
@@ -1947,6 +1969,8 @@ function ctxStats() {
   used += P.estimateTokens(PB.breakthroughBlock(S.chat, cast(), slot), S.chat.calib);
   // Ephemeral RPG state note (depth0, pure).
   used += P.estimateTokens(P.rpgStateNote(S.chat), S.chat.calib);
+  // Ephemeral patron-quest note (depth0, pure).
+  used += P.estimateTokens(P.patronNote(S.chat), S.chat.calib);
   const budget = P.contextBudget(S.info, S.chat, activeContextLen());
   return { used, budget };
 }
@@ -2002,7 +2026,7 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbN
   const slot = C.assistantReplyCount(chat) + 1;
   const personaNote = PB.breakthroughBlock(
     chat, chars, slot, (t) => P.macros(t, { persona: pers, characters: chars }));
-  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat)].filter(Boolean).join("\n\n");
+  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat), P.patronNote(chat)].filter(Boolean).join("\n\n");
   if (extra) {
     const last = body.messages[body.messages.length - 1];
     if (last && last.role === "user" && typeof last.content === "string") {
@@ -2700,6 +2724,11 @@ async function generate() {
   if (!errored && !continued && asst && asst.content && chat.rpg && chat.rpg.enabled) {
     void runRpgUpdate(chat, asst);
   }
+  // Opt-in higher power: every N replies the patron may speak / issue a quest.
+  if (!errored && !continued && asst && asst.content && chat.patron && chat.patron.enabled) {
+    const every = Math.max(1, chat.patron.every || 3);
+    if (C.assistantReplyCount(chat) % every === 0) void runPatronPass(chat, false);
+  }
   if (!errored && !continued && asst && asst.content && chat.settings.ttsAuto && ttsAvailable()) speakMessage(asst);
   if (!errored && !continued) autoImages();
 }
@@ -2901,6 +2930,52 @@ async function generateRpgUpdate(chat, asst) {
   const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
   const text = (msg && (msg.content || msg.reasoning_content)) || "";
   return CG.parseRpgUpdate(text);
+}
+
+// Higher-power pass: the patron watches the latest exchange and may speak,
+// issue a quest or update one. Best-effort, never blocks/breaks the reply.
+// forced = the "Summon a quest" button (ignores the every-N schedule).
+async function runPatronPass(chat, forced) {
+  const p = chat.patron;
+  if (!p || !p.enabled) return;
+  try {
+    const pers = persona();
+    const questStore = (chat.rpg && chat.rpg.enabled) ? (chat.rpg.quests || []) : (p.quests || []);
+    const ctx = {
+      name: p.name, nature: p.nature,
+      universe: (chat.universe || "").slice(0, 400),
+      personaName: pers ? pers.name : "",
+      quests: questStore.filter((q) => q.source === "patron"),
+      transcript: sceneTranscript(chat, 1800),
+    };
+    const req = {
+      messages: CG.buildPatronMessages(ctx),
+      max_tokens: genMaxTokens(1200), temperature: 0.9, top_p: 0.95,
+      seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
+    };
+    const resp = await llmOnce(req);
+    const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
+    const text = (msg && (msg.content || msg.reasoning_content)) || "";
+    const upd = CG.parsePatronUpdate(text);
+    // The chat may have switched while the pass was in flight.
+    if (S.chat !== chat || !chat.patron || !chat.patron.enabled) return;
+    const res = CG.applyPatronUpdate(chat, upd, store.uid);
+    if (upd.speak && upd.speak.trim()) {
+      chat.messages.push({
+        id: store.uid(), role: "assistant", kind: "normal", name: p.name || "The ROB",
+        content: upd.speak.trim(), ts: Date.now(),
+      });
+    }
+    if (res.questAdded || res.updated || (upd.speak && upd.speak.trim())) {
+      await saveChat();
+      if (S.chat === chat) { renderMessages(); renderPanel(); updateCtxMeter(); }
+      if (res.questAdded) toast(`${p.name || "The ROB"} demands: ${res.questAdded}`, "warn", 8000);
+    } else if (forced) {
+      toast(`${p.name || "The ROB"} watches in silence — no demand this time.`, "ok", 5000);
+    }
+  } catch (e) {
+    toast("Patron pass failed: " + (e && e.message ? e.message : "endpoint error"), "warn", 6000);
+  }
 }
 
 async function runRpgUpdate(chat, asst) {
@@ -3281,6 +3356,7 @@ async function continueStory(auto = false) {
       world: chat.world ? JSON.parse(JSON.stringify(chat.world)) : null,
       cyoa: chat.cyoa ? JSON.parse(JSON.stringify(chat.cyoa)) : null,
       rpg: chat.rpg ? JSON.parse(JSON.stringify(chat.rpg)) : null,
+      patron: chat.patron ? JSON.parse(JSON.stringify(chat.patron)) : null,
       narrationMode: chat.narrationMode,
       narrationPrompt: chat.narrationPrompt,
       settings: JSON.parse(JSON.stringify(chat.settings)),
@@ -4172,10 +4248,36 @@ function panelCyoa() {
   } else {
     summary = `<p class="dim small">No CYOA build — freeform roleplay. The Scenario Builder can generate a point-buy sheet.</p>`;
   }
+  const left = has ? CG.cyoaTotals(c.sheet, c.picks).left : 0;
   return `<h4>CYOA build</h4>
     ${summary}
-    <button class="secondary small" id="cyoa-edit">🎲 Edit build</button>
-    <p class="dim small">Point-buy setup: origin + difficulty set your point budget; powers and perks spend it; complications grant more. Your build is injected into every prompt. Re-picking changes the stable prefix — the next generation re-prefills it once.</p>`;
+    <button class="secondary small" id="cyoa-edit">🎲 View build</button>
+    ${has && left > 0 ? `<button class="secondary small" id="cyoa-spend">✨ Spend leftover points (${left})</button>` : ""}
+    <p class="dim small">Point-buy setup, locked at creation: origin + difficulty set your point budget; powers and perks spend it; complications grant more. Your build is injected into every prompt. Unspent points stay available — spend them mid-story on additional powers/perks (one re-prefill).</p>`;
+}
+
+function panelPatron() {
+  const p = S.chat.patron;
+  const on = !!(p && p.enabled);
+  let html = `<h4>Higher power (patron)</h4>
+    <label class="check"><input type="checkbox" id="patron-enable" ${on ? "checked" : ""}> A higher power issues quests as the story progresses</label>
+    <p class="dim small">A ROB (Random Omnipotent Being) or any higher power watches the story: it speaks in-character, issues demands with concrete rewards and penalties, and judges completion. Demands bind the story and affect your character.</p>`;
+  if (!on) return html;
+  const questStore = (S.chat.rpg && S.chat.rpg.enabled) ? (S.chat.rpg.quests || []) : (p.quests || []);
+  const pq = questStore.filter((q) => q.source === "patron");
+  html += `
+    <div class="grid2">
+      <div><label>Name</label><input id="patron-name" maxlength="80" value="${h(p.name || "The ROB")}"></div>
+      <div><label>Nature</label><select id="patron-nature">${CG.PATRON_NATURES.map((n) => `<option value="${n}" ${p.nature === n ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+    </div>
+    <label>Issue quests every N replies</label>
+    <input type="number" id="patron-every" min="1" max="20" value="${p.every || 3}">
+    <button class="secondary small" id="patron-summon">📨 Summon a quest now</button>
+    <h4>Patron demands</h4>` +
+    (pq.length
+      ? pq.map((q) => `<div class="rpg-quest"><span class="rpg-qstatus ${q.status}">${q.status}</span><span>${h(q.title)}${q.reward ? ` <span class="rpg-qnote">reward: ${h(q.reward)}</span>` : ""}${q.penalty ? ` <span class="rpg-qnote">penalty: ${h(q.penalty)}</span>` : ""}</span></div>`).join("")
+      : `<p class="dim small">No demands yet — the patron watches.</p>`);
+  return html;
 }
 
 function panelScene() {
@@ -4187,6 +4289,7 @@ function panelScene() {
     <textarea data-set="universe" rows="4" placeholder="The world the roleplay takes place in…">${h(S.chat.universe)}</textarea>
     ${panelWorldDetails()}
     ${panelCyoa()}
+    ${panelPatron()}
     <label>Persona (you)</label>
     <select data-set="personaId"><option value="">— none —</option>${persOptions}</select>
     <label>Tags</label>
@@ -4432,7 +4535,7 @@ function panelLore() {
     <h4>Activation</h4>
     <div class="grid2">
       <div><label>Scan depth (messages)</label><input type="number" data-set="loreScanDepth" data-num="1" min="1" max="20" value="${s.loreScanDepth || 4}"></div>
-      <div><label>Lore token budget</label><input type="number" data-set="loreBudget" data-num="1" min="100" max="100000" value="${s.loreBudget || 25000}"></div>
+      <div><label>Lore token budget</label><input type="number" data-set="loreBudget" data-num="1" min="100" max="25000" value="${s.loreBudget || 25000}"></div>
     </div>
     <label class="check"><input type="checkbox" data-set="loreSemantic" ${s.loreSemantic ? "checked" : ""} ${embedAvailable() ? "" : "disabled"}> Semantic activation (embeddings)${embedAvailable() ? "" : " — unavailable"}</label>
     <label class="check"><input type="checkbox" data-set="loreRerank" ${s.loreRerank ? "checked" : ""} ${rerankAvailable() ? "" : "disabled"}> Refine with reranker${rerankAvailable() ? "" : " — unavailable"}</label>
@@ -5047,6 +5150,7 @@ function bindPanel(body) {
   on("narration-reset", async () => { S.chat.narrationPrompt = ""; await saveChat(); renderPanel(); });
   on("world-edit", () => worldEditor(S.chat));
   on("cyoa-edit", () => cyoaEditor(S.chat));
+  on("cyoa-spend", () => cyoaSpendEditor(S.chat));
   on("rpg-enable", async () => {
     const cb = body.querySelector("#rpg-enable");
     if (!S.chat.rpg) S.chat.rpg = CG.defaultRpg(store.uid);
@@ -5056,6 +5160,30 @@ function bindPanel(body) {
     updateCtxMeter();
   });
   on("rpg-edit", () => rpgEditor(S.chat));
+  on("patron-enable", async () => {
+    const cb = body.querySelector("#patron-enable");
+    if (!S.chat.patron) S.chat.patron = CG.defaultPatron();
+    else S.chat.patron.enabled = cb.checked;
+    await saveChat();
+    renderPanel();
+    updateCtxMeter();
+  });
+  on("patron-summon", () => { if (!S.streaming) void runPatronPass(S.chat, true); });
+  const patronName = body.querySelector("#patron-name");
+  if (patronName) patronName.addEventListener("change", async () => {
+    S.chat.patron.name = patronName.value.trim() || "The ROB";
+    await saveChat();
+  });
+  const patronNature = body.querySelector("#patron-nature");
+  if (patronNature) patronNature.addEventListener("change", async () => {
+    S.chat.patron.nature = patronNature.value;
+    await saveChat();
+  });
+  const patronEvery = body.querySelector("#patron-every");
+  if (patronEvery) patronEvery.addEventListener("change", async () => {
+    S.chat.patron.every = Math.max(1, Math.min(20, parseInt(patronEvery.value, 10) || 3));
+    await saveChat();
+  });
   const topGlobal = body.querySelector("#top-global");
   if (topGlobal) topGlobal.addEventListener("change", async () => {
     S.topSystem = topGlobal.value;
@@ -5756,13 +5884,17 @@ function generateBookDialog() {
 // One-shot JSON generation against the active endpoint (local fork or BeaverNet),
 // mirroring the character/lorebook generators: genReasoningEffort() —
 // Gemma-4 gets "none" (thought channel off), others the chat default.
-async function scenarioGen(messages, want = 4096) {
+async function scenarioGen(messages, want = 4096, target = null) {
+  const local = sbIsLocal(target);
   const req = {
-    messages, max_tokens: genMaxTokens(want), temperature: 1.1, top_p: 0.95,
+    // Local key caps apply only to local generations; external builder
+    // endpoints get the full wanted budget (they enforce their own limits).
+    messages, max_tokens: local ? genMaxTokens(want) : want, temperature: 1.1, top_p: 0.95,
     frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
-    reasoning_effort: genReasoningEffort(),
+    reasoning_effort: local && S.info && S.info.model && S.info.model.family === "gemma4" ? "none" : "medium",
   };
-  const resp = await chatOnceAuto(jsonMode(req));
+  if (local) req.response_format = { type: "json_object" };
+  const resp = await sbChatOnce(req, target);
   const finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
   const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
   if (!text || !text.trim()) throw new Error("Empty reply returned.");
@@ -5787,7 +5919,19 @@ const SB_REL_WORLD = [
   "faction member", "rebel / outcast", "wanderer", "power player", "common folk",
 ];
 
-function scenarioDialog() {
+async function scenarioDialog() {
+  // Builder-only generation endpoint (persisted per namespace); never touches
+  // the chat's active endpoint.
+  const savedApi = (await store.getPref(S.ns, "sbApi", null)) || {};
+  const apiCfg = {
+    kind: savedApi.kind || "active",
+    bnetModel: savedApi.bnetModel || (S.bnet && (S.bnet.custom || S.bnet.model)) || "beaverlite",
+    bnetKey: savedApi.bnetKey || (S.bnet && S.bnet.key) || "",
+    customUrl: savedApi.customUrl || (S.custom && S.custom.url) || "",
+    customKey: savedApi.customKey || (S.custom && S.custom.key) || "",
+    customModel: savedApi.customModel || (S.custom && (S.custom.custom || S.custom.model)) || "",
+    customIsFork: savedApi.customIsFork !== undefined ? savedApi.customIsFork : !!(S.custom && S.custom.isFork),
+  };
   const persOpts = S.personas.map((p) => `<option value="${p.id}">${h(p.name)}</option>`).join("");
   const genreOpts = SB_GENRES.map((g) => `<option value="${h(g)}">${h(g)}</option>`).join("");
   const toneOpts = SB_TONES.map((t) => `<option value="${h(t)}">${h(t)}</option>`).join("");
@@ -5796,6 +5940,28 @@ function scenarioDialog() {
      <div class="modal-body">
       <label>Your scenario idea</label>
       <textarea id="sb-prompt" rows="3" placeholder="e.g. a heist on a floating casino during a storm; a border outpost where the dead send letters"></textarea>
+      <label>Generation API (builder only)</label>
+      <select id="sb-api">
+        <option value="active">Active chat endpoint</option>
+        <option value="local">Local TabbyAPI server</option>
+        <option value="bnet">BeaverNet</option>
+        <option value="custom">Custom API</option>
+      </select>
+      <div id="sb-api-bnet" hidden>
+        <div class="grid2">
+          <div><label>BeaverNet model</label><input id="sb-api-bnet-model" value="${h(apiCfg.bnetModel)}"></div>
+          <div><label>BeaverNet key</label><input type="password" id="sb-api-bnet-key" value="${h(apiCfg.bnetKey)}"></div>
+        </div>
+      </div>
+      <div id="sb-api-custom" hidden>
+        <label>Base URL</label><input id="sb-api-custom-url" value="${h(apiCfg.customUrl)}" placeholder="https://…/v1">
+        <div class="grid2">
+          <div><label>API key</label><input type="password" id="sb-api-custom-key" value="${h(apiCfg.customKey)}"></div>
+          <div><label>Model</label><input id="sb-api-custom-model" value="${h(apiCfg.customModel)}"></div>
+        </div>
+        <label class="check"><input type="checkbox" id="sb-api-custom-fork" ${apiCfg.customIsFork ? "checked" : ""}> Endpoint is an exllamav2 fork</label>
+      </div>
+      <p class="dim small">Used ONLY for this builder's generations — chat replies keep the active endpoint.</p>
       <div class="grid2">
         <div><label>Genre</label><select id="sb-genre"><option value="">— from the idea —</option>${genreOpts}<option value="__custom">Custom…</option></select></div>
         <div><label>Tone</label><select id="sb-tone"><option value="">— from the idea —</option>${toneOpts}</select></div>
@@ -5807,6 +5973,15 @@ function scenarioDialog() {
       <label class="check"><input type="checkbox" id="sb-factions" checked> Generate factions &amp; powers</label>
       <label class="check"><input type="checkbox" id="sb-cyoa"> Build a point-buy CYOA (origins, powers, perks, complications — spend a point budget)</label>
       <label class="check"><input type="checkbox" id="sb-rpg"> Enable RPG mode (track stats, quests, inventory &amp; NPCs)</label>
+      <label class="check"><input type="checkbox" id="sb-patron"> Higher power patron (ROB) issues quests as the story progresses</label>
+      <div id="sb-patron-opts" hidden>
+        <div class="grid2">
+          <div><label>Patron name</label><input id="sb-patron-name" value="The ROB" maxlength="80"></div>
+          <div><label>Nature</label><select id="sb-patron-nature">${CG.PATRON_NATURES.map((n) => `<option value="${n}" ${n === "capricious" ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+        </div>
+        <label>Issue quests every N replies</label>
+        <input type="number" id="sb-patron-every" min="1" max="20" value="3">
+      </div>
       <label class="check"><input type="checkbox" id="sb-book" checked> Generate a detailed lorebook for this world</label>
       <label class="check"><input type="checkbox" id="sb-chars" checked> Generate characters</label>
       <label>Number of characters</label>
@@ -5871,11 +6046,44 @@ function scenarioDialog() {
   renderCharOpts();
   charsCb.addEventListener("change", () => { countSel.disabled = !charsCb.checked; renderCharOpts(); });
   countSel.addEventListener("change", renderCharOpts);
+  const patronCb = root.querySelector("#sb-patron");
+  const patronOpts = root.querySelector("#sb-patron-opts");
+  patronCb.addEventListener("change", () => { patronOpts.hidden = !patronCb.checked; });
+  const apiSel = root.querySelector("#sb-api");
+  const apiBnet = root.querySelector("#sb-api-bnet");
+  const apiCustom = root.querySelector("#sb-api-custom");
+  const syncApiUi = () => { apiBnet.hidden = apiCfg.kind !== "bnet"; apiCustom.hidden = apiCfg.kind !== "custom"; };
+  apiSel.value = apiCfg.kind;
+  syncApiUi();
+  const saveApiCfg = () => { store.setPref(S.ns, "sbApi", apiCfg).catch(() => {}); };
+  apiSel.addEventListener("change", () => { apiCfg.kind = apiSel.value; syncApiUi(); saveApiCfg(); });
+  const apiBind = (id, key, isCheck) => {
+    const el = root.querySelector(id);
+    el.addEventListener(isCheck ? "change" : "input", () => { apiCfg[key] = isCheck ? el.checked : el.value; saveApiCfg(); });
+  };
+  apiBind("#sb-api-bnet-model", "bnetModel");
+  apiBind("#sb-api-bnet-key", "bnetKey");
+  apiBind("#sb-api-custom-url", "customUrl");
+  apiBind("#sb-api-custom-key", "customKey");
+  apiBind("#sb-api-custom-model", "customModel");
+  apiBind("#sb-api-custom-fork", "customIsFork", true);
   const genreSel = root.querySelector("#sb-genre");
   const genreCustom = root.querySelector("#sb-genre-custom");
   genreSel.addEventListener("change", () => { genreCustom.hidden = genreSel.value !== "__custom"; });
 
   async function run() {
+    const sbTarget = apiCfg.kind === "active" ? null
+      : apiCfg.kind === "bnet" ? { kind: "bnet", model: apiCfg.bnetModel, key: apiCfg.bnetKey }
+      : apiCfg.kind === "custom" ? { kind: "custom", url: apiCfg.customUrl, key: apiCfg.customKey, model: apiCfg.customModel, isFork: apiCfg.customIsFork }
+      : { kind: "local" };
+    if (sbTarget && sbTarget.kind === "bnet" && !(sbTarget.key || "").trim()) {
+      status.textContent = "Builder API: BeaverNet needs a key.";
+      return;
+    }
+    if (sbTarget && sbTarget.kind === "custom" && (!(sbTarget.url || "").trim() || !(sbTarget.model || "").trim())) {
+      status.textContent = "Builder API: Custom API needs a URL and a model.";
+      return;
+    }
     const idea = root.querySelector("#sb-prompt").value;
     const wantBook = root.querySelector("#sb-book").checked;
     const charCount = charsCb.checked ? parseInt(countSel.value, 10) || 1 : 0;
@@ -5890,6 +6098,13 @@ function scenarioDialog() {
     const wantTimeline = root.querySelector("#sb-timeline").checked;
     const wantFactions = root.querySelector("#sb-factions").checked;
     const wantCyoa = root.querySelector("#sb-cyoa").checked;
+    const patron = patronCb.checked ? {
+      enabled: true,
+      name: root.querySelector("#sb-patron-name").value.trim() || "The ROB",
+      nature: root.querySelector("#sb-patron-nature").value,
+      every: Math.max(1, Math.min(20, parseInt(root.querySelector("#sb-patron-every").value, 10) || 3)),
+      quests: [],
+    } : null;
     last = null;
     go.disabled = true; again.hidden = true; use.hidden = true;
     root.querySelector("#sb-result").hidden = true;
@@ -5904,7 +6119,7 @@ function scenarioDialog() {
       step = 1; setStatus("designing the scenario…");
       const sc = await scenarioGen(CG.buildScenarioMessages(
         idea, { charCount, wantBook, personaName, genre, tone, worldNotes, wantTimeline, wantFactions, charOpts },
-        cgLoadAvoid(), bgLoadAvoid()));
+        cgLoadAvoid(), bgLoadAvoid()), 4096, sbTarget);
       finish = sc.finish;
       const scenario = CG.parseScenario(sc.text, charCount);
       if (genre) scenario.genre = genre; // the user's explicit choice wins over model drift
@@ -5913,7 +6128,7 @@ function scenarioDialog() {
 
       if (wantWorld) {
         step++; setStatus("building the world's history & factions…");
-        const wd = await scenarioGen(CG.buildScenarioWorldMessages(scenario, idea, { wantTimeline, wantFactions }, bgLoadAvoid()));
+        const wd = await scenarioGen(CG.buildScenarioWorldMessages(scenario, idea, { wantTimeline, wantFactions }, bgLoadAvoid()), 4096, sbTarget);
         finish = wd.finish;
         const world = CG.parseScenarioWorld(wd.text, { wantTimeline, wantFactions });
         scenario.world.timeline = world.timeline;
@@ -5927,7 +6142,7 @@ function scenarioDialog() {
         // The sheet is the largest build output (origins + tiers + powers +
         // perks + complications); 4096 truncated it mid-JSON and salvage lost
         // the LAST field (complications → "None." in the picker).
-        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }), 8192);
+        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }), 8192, sbTarget);
         finish = cy.finish;
         cyoaSheet = CG.parseScenarioCyoa(cy.text);
         cyoaPartial = cyoaSheet.partial;
@@ -5936,7 +6151,7 @@ function scenarioDialog() {
       let book = null;
       if (wantBook) {
         step++; setStatus("writing the lorebook…");
-        const bk = await scenarioGen(CG.buildScenarioBookMessages(scenario, idea, bgLoadAvoid()));
+        const bk = await scenarioGen(CG.buildScenarioBookMessages(scenario, idea, bgLoadAvoid()), 4096, sbTarget);
         finish = bk.finish;
         book = CG.parseGenBook(bk.text);
         bgPushAvoid(CG.bookFingerprint(book));
@@ -5947,7 +6162,7 @@ function scenarioDialog() {
         step++; setStatus(`creating character ${i + 1} of ${scenario.characters.length} (${scenario.characters[i].name})…`);
         const brief = scenario.characters[i];
         const otherNames = scenario.characters.filter((_, j) => j !== i).map((c) => c.name);
-        const ch = await scenarioGen(CG.buildScenarioCharMessages(brief, scenario, { personaName, primary: i === 0, otherNames }, cgLoadAvoid()));
+        const ch = await scenarioGen(CG.buildScenarioCharMessages(brief, scenario, { personaName, primary: i === 0, otherNames }, cgLoadAvoid()), 4096, sbTarget);
         finish = ch.finish;
         const parsed = CG.parseGenCharacter(ch.text, brief.name); // the brief's name always wins (and is rewritten into the content)
         if (i > 0) parsed.firstMessage = ""; // only the primary character opens
@@ -5994,14 +6209,14 @@ function scenarioDialog() {
       }
       const notes = [];
       if (scenario.partial || worldPartial || cyoaPartial || (book && book.partial)) notes.push("A reply hit the token limit — recovered what was complete; review before creating.");
-      if (cyoaSheet) notes.push("Pick your CYOA build below (origin + difficulty required, stay within budget).");
+      if (cyoaSheet) notes.push("Pick your CYOA build below (origin + difficulty required, stay within budget). The build locks at creation — you may leave points unspent and use them later in the story.");
       status.textContent = notes.join(" ");
       again.hidden = false; use.hidden = false;
     } catch (e) {
       const limit = finish === "length"
         ? " — a reply hit the max_tokens limit before completing the JSON; try again or raise this key's token cap"
         : "";
-      status.textContent = "Build failed: " + (remoteActive() ? remoteLabel() + ": " : "") + (e.message || api.featureNotice(e)) + limit;
+      status.textContent = "Build failed: " + (sbTarget && sbTarget.kind !== "active" ? sbLabel(sbTarget) + ": " : remoteActive() ? remoteLabel() + ": " : "") + (e.message || api.featureNotice(e)) + limit;
     } finally {
       go.disabled = false;
     }
@@ -6043,6 +6258,7 @@ function scenarioDialog() {
         world: (w && (w.genre || w.tone || w.timeline.length || w.factions.length)) ? w : null,
         cyoa: cyoaSheet ? { sheet: cyoaSheet, picks: cyoaPicks } : null,
         rpg: root.querySelector("#sb-rpg").checked ? CG.defaultRpg(store.uid) : null,
+        patron,
         narrationMode,
         settings: { maxTokens: maxTokensDefault() },
       });
@@ -6154,12 +6370,18 @@ function worldEditor(chat) {
   });
 }
 
-// Point-buy CYOA picker — shared by the Build scenario dialog and the Scene
-// editor. Mutates `picks` in place; re-renders on every change. Origin gates
+// Point-buy CYOA picker — shared by the Build scenario dialog (interactive),
+// the Scene viewer (locked) and the leftover-points spend modal (spendOnly).
+// Mutates `picks` in place; re-renders on every change. Origin gates
 // perk/complication availability (gated picks are pruned on origin switch);
 // complication repeat counts clamp to their max; the meter shows the live
 // budget. Over-budget is allowed in the UI but blocks Create/Save.
-function cyoaPicker(container, sheet, picks, onChange) {
+// opts: { locked (read-only view), spendOnly (only unpurchased powers/perks
+// selectable — the build is locked at creation, leftover points stay usable) }
+function cyoaPicker(container, sheet, picks, onChange, opts = {}) {
+  const locked = !!opts.locked;
+  const spendOnly = !!opts.spendOnly;
+  const ro = locked || spendOnly;
   const find = (arr, name) => (arr || []).find((x) => x.name.toLowerCase() === String(name || "").toLowerCase());
   const render = () => {
     const t = CG.cyoaTotals(sheet, picks);
@@ -6169,13 +6391,16 @@ function cyoaPicker(container, sheet, picks, onChange) {
       const gated = x.origin && !gateOk(x.origin);
       const comp = kind === "complications" ? (picks.complications || []).find((c) => c.name.toLowerCase() === x.name.toLowerCase()) : null;
       const checked = kind === "complications" ? !!comp : (picks[kind] || []).some((n) => n.toLowerCase() === x.name.toLowerCase());
+      // Locked: nothing editable. SpendOnly: only NEW powers/perks — origin,
+      // difficulty, complications and everything already bought stay fixed.
+      const rowLocked = locked || (spendOnly && (kind === "complications" || checked));
       const badge = kind === "complications" ? `+${x.points}` : `−${x.cost}`;
       return `<details class="entry cyoa-opt${gated ? " gated" : ""}">
         <summary>
-          <label class="check cyoa-check"><input type="checkbox" data-kind="${kind}" data-name="${h(x.name)}" ${checked ? "checked" : ""} ${gated ? "disabled" : ""}> ${h(x.name)}</label>
+          <label class="check cyoa-check"><input type="checkbox" data-kind="${kind}" data-name="${h(x.name)}" ${checked ? "checked" : ""} ${gated || rowLocked ? "disabled" : ""}> ${h(x.name)}</label>
           <span class="cyoa-cost">${badge}</span>
           ${x.origin ? `<span class="dim small">(${h(x.origin)} only)</span>` : ""}
-          ${kind === "complications" && x.max > 1 && comp ? `<input type="number" class="cyoa-times" data-name="${h(x.name)}" min="1" max="${x.max}" value="${comp.times || 1}" title="Times taken (max ${x.max})">` : ""}
+          ${kind === "complications" && x.max > 1 && comp ? `<input type="number" class="cyoa-times" data-name="${h(x.name)}" min="1" max="${x.max}" value="${comp.times || 1}" title="Times taken (max ${x.max})" ${ro ? "disabled" : ""}>` : ""}
         </summary>
         <p class="dim small">${h(x.description)}</p>
       </details>`;
@@ -6187,10 +6412,10 @@ function cyoaPicker(container, sheet, picks, onChange) {
     container.innerHTML = `
       ${sheet.premise ? `<p class="dim small">${h(sheet.premise)}</p>` : ""}
       <label>Origin (pick one)</label>
-      <div class="cyoa-origins">${(sheet.origins || []).map((o) => `<button type="button" class="cyoa-origin${origin === o.name ? " active" : ""}" data-origin="${h(o.name)}">${h(o.name)}</button>`).join("")}</div>
+      <div class="cyoa-origins">${(sheet.origins || []).map((o) => `<button type="button" class="cyoa-origin${origin === o.name ? " active" : ""}" data-origin="${h(o.name)}" ${ro ? "disabled" : ""}>${h(o.name)}</button>`).join("")}</div>
       ${originDef ? `<p class="dim small">${h(originDef.description)}${originDef.victory ? ` <strong>Victory:</strong> ${h(originDef.victory)}` : ""}</p>` : ""}
       <div class="grid2">
-        <div><label>Difficulty</label><select data-diff><option value="">— pick —</option>${(sheet.difficulties || []).map((d) => `<option value="${h(d.name)}" ${picks.difficulty === d.name ? "selected" : ""}>${h(d.name)} — ${d.points} pts</option>`).join("")}</select></div>
+        <div><label>Difficulty</label><select data-diff ${ro ? "disabled" : ""}><option value="">— pick —</option>${(sheet.difficulties || []).map((d) => `<option value="${h(d.name)}" ${picks.difficulty === d.name ? "selected" : ""}>${h(d.name)} — ${d.points} pts</option>`).join("")}</select></div>
         <div><label>Points</label><div class="cyoa-meter${t.left < 0 ? " over" : ""}">${t.spent} spent / ${t.budget} budget — <strong>${t.left} left</strong></div></div>
       </div>
       <label>Powers (spend points)</label>${rows(sheet.powers, "powers") || `<p class="dim small">${noneMsg}</p>`}
@@ -6237,44 +6462,54 @@ function cyoaPicker(container, sheet, picks, onChange) {
   render();
 }
 
-// CYOA build editor (Scene tab): re-pick the build on the saved sheet.
+// CYOA build viewer (Scene tab): the build is LOCKED once created — read-only.
+// The only post-creation change allowed is spending leftover points (below).
 function cyoaEditor(chat) {
   const c = chat.cyoa;
   if (!c || !c.sheet) { toast("No CYOA sheet on this chat — build one with the Scenario Builder (🎬 Build scenario).", "warn", 6000); return; }
-  const picks = JSON.parse(JSON.stringify(c.picks || { origin: "", difficulty: "", powers: [], perks: [], complications: [] }));
   const { root, close } = modal(
-    `<h3>CYOA build</h3>
+    `<h3>CYOA build (locked)</h3>
      <div class="modal-body">
       <div id="cyoa-pick"></div>
-      <p class="dim small">Your build is injected into every prompt: the narrator honors your powers/perks and runs the complications as real threats. Re-picking changes the stable prefix — the next generation re-prefills it once.</p>
+      <p class="dim small">Your build was fixed when the chat was created and cannot be re-picked. It is injected into every prompt: the narrator honors your powers/perks and runs the complications as real threats. Leftover points stay available — spend them mid-story via "Spend leftover points".</p>
      </div>
-     <div class="modal-actions">
-       <button class="secondary" id="cyoa-remove">Remove CYOA</button>
-       <span class="spacer"></span>
-       <button class="secondary" data-close>Cancel</button>
-       <button class="primary" id="cyoa-save">Save build</button>
-     </div>`,
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Close</button></div>`,
     { wide: true }
   );
-  cyoaPicker(root.querySelector("#cyoa-pick"), c.sheet, picks);
-  root.querySelector("#cyoa-save").addEventListener("click", async () => {
-    if (!picks.origin) { toast("Pick an origin first.", "warn"); return; }
+  cyoaPicker(root.querySelector("#cyoa-pick"), c.sheet, c.picks, null, { locked: true });
+}
+
+// Spend leftover CYOA points mid-story: acquire ADDITIONAL powers/perks from
+// the sheet within the remaining budget. Origin, difficulty, complications
+// and everything already bought stay fixed (spendOnly picker).
+function cyoaSpendEditor(chat) {
+  const c = chat.cyoa;
+  if (!c || !c.sheet || !c.picks || !c.picks.origin) { toast("No CYOA build on this chat.", "warn"); return; }
+  const before = CG.cyoaTotals(c.sheet, c.picks);
+  if (before.left <= 0) { toast("No leftover points to spend.", "warn"); return; }
+  const picks = JSON.parse(JSON.stringify(c.picks));
+  const { root, close } = modal(
+    `<h3>Spend leftover points</h3>
+     <div class="modal-body">
+      <div id="cyoa-spend-pick"></div>
+      <p class="dim small">Acquire additional powers or perks from your sheet within the remaining budget. The rest of your build stays locked. Confirming updates the build injected into every prompt — the next generation re-prefills it once.</p>
+     </div>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="cyoa-spend-save">Acquire</button></div>`,
+    { wide: true }
+  );
+  cyoaPicker(root.querySelector("#cyoa-spend-pick"), c.sheet, picks, null, { spendOnly: true });
+  root.querySelector("#cyoa-spend-save").addEventListener("click", async () => {
     const t = CG.cyoaTotals(c.sheet, picks);
     if (t.left < 0) { toast(`Over budget (${t.spent} spent / ${t.budget} points).`, "warn"); return; }
+    const newPowers = (picks.powers || []).filter((n) => !(c.picks.powers || []).some((o) => o.toLowerCase() === n.toLowerCase()));
+    const newPerks = (picks.perks || []).filter((n) => !(c.picks.perks || []).some((o) => o.toLowerCase() === n.toLowerCase()));
+    if (!newPowers.length && !newPerks.length) { toast("Nothing new selected.", "warn"); return; }
     c.picks = picks;
     await saveChat();
     close();
     renderPanel();
     updateCtxMeter();
-    toast("CYOA build saved.", "ok");
-  });
-  root.querySelector("#cyoa-remove").addEventListener("click", async () => {
-    chat.cyoa = null;
-    await saveChat();
-    close();
-    renderPanel();
-    updateCtxMeter();
-    toast("CYOA removed — freeform roleplay.", "ok");
+    toast(`Acquired: ${[...newPowers, ...newPerks].join(", ")}. ${t.left} points left.`, "ok", 7000);
   });
 }
 

@@ -9,6 +9,7 @@
 import { get, put } from "./store.js";
 import * as api from "./api.js";
 import { breakthroughActive } from "./persona.js";
+import { cyoaTotals } from "./chargen.js";
 
 export const DEFAULT_NARRATION = `<entry title="constraints">
 - **Role:** Narrator and NPC Controller.
@@ -101,6 +102,21 @@ export function rpgStateNote(chat) {
   return lines.join("\n");
 }
 
+// Ephemeral patron-quest note — ALWAYS depth0 (like rpgStateNote): demands
+// change mid-story, so they never enter the stable system prefix.
+export function patronNote(chat) {
+  const p = chat && chat.patron;
+  if (!p || !p.enabled) return "";
+  const store = (chat.rpg && chat.rpg.enabled) ? (chat.rpg.quests || []) : (p.quests || []);
+  const active = store.filter((q) => q.source === "patron" && q.status === "active");
+  const lines = [`[Patron demands — ${p.name || "The ROB"} requires these; they bind the story. Enforce rewards on completion and penalties on failure; the patron may issue new demands as the story progresses.]`];
+  if (!active.length) lines.push("(no active demands — the patron watches)");
+  for (const q of active) {
+    lines.push(`- ${q.title}: ${(q.notes || [])[0] || ""}${q.reward ? " Reward: " + q.reward : ""}${q.penalty ? " Penalty: " + q.penalty : ""}${q.deadline ? " Deadline: " + q.deadline : ""}`);
+  }
+  return lines.join("\n");
+}
+
 export function buildSystem(chat, characters, persona, books, kbSystem = "", topSystem = "") {
   // The top prompt sits ABOVE everything — including a full systemOverride.
   const top = topSystem && topSystem.trim()
@@ -157,11 +173,29 @@ export function buildSystem(chat, characters, persona, books, kbSystem = "", top
         comps.map((x) => `- ${x.def.name}${x.times > 1 ? " ×" + x.times : ""}: ${m(x.def.description)}`).join("\n"));
     }
     if (origin && origin.victory) lines.push(`Victory condition: ${m(origin.victory)}`);
+    const left = cyoaTotals(sh, pk).left;
+    if (left > 0) {
+      lines.push(
+        `Unspent points: ${left}. The player may spend them mid-story to acquire additional powers or perks from ` +
+        `the sheet (the client records the purchase and it appears in this build); offer natural opportunities to do so.`
+      );
+    }
     lines.push(
       `The player character HAS these powers and perks — never nerf or ignore them. The complications are real and ` +
       `unfold as described. Run the story by this build; conflict is inevitable.`
     );
     blocks.push(`## CYOA build (the player's chosen setup)\n` + lines.join("\n\n"));
+  }
+  // Optional higher-power patron: stable CONFIG only (name/nature/role). Its
+  // mutable demands ride the ephemeral depth-0 patronNote, never this prefix.
+  const patron = chat.patron;
+  if (patron && patron.enabled) {
+    blocks.push(`## Higher power (patron)\n` + m(
+      `A higher power watches this story: ${patron.name || "The ROB"} (${patron.nature || "capricious"}). ` +
+      `It intervenes through demands, omens and quests — never by acting for the player. Its pronouncements ` +
+      `appear as named messages in the story; treat them as real events. Enforce quest rewards on completion ` +
+      `and penalties on failure.`
+    ));
   }
   if (chat.narrationMode) {
     blocks.push(`## Narration\n${m(chat.narrationPrompt || DEFAULT_NARRATION)}`);

@@ -589,6 +589,9 @@ export function newChatRecord(ns, fields) {
     cyoa: fields.cyoa || null,
     // Optional RPG sheet: { enabled, stats, quests, inventory, npcs, log }. null = off.
     rpg: fields.rpg || null,
+    // Optional higher-power patron: { enabled, name, nature, every, quests }.
+    // Issued quests live on the RPG sheet (source:"patron") when RPG is on. null = off.
+    patron: fields.patron || null,
     narrationMode: fields.narrationMode !== false,
     narrationPrompt: fields.narrationPrompt || "",
     systemOverride: "",

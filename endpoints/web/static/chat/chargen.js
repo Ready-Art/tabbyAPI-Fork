@@ -1649,6 +1649,130 @@ export function applyRpgUpdate(rpg, upd, uid) {
   return { changed, hpZero, entries };
 }
 
+// ---------------------------------------------------------------- higher power (patron)
+
+// Optional patron ("ROB" — Random Omnipotent Being, or any higher power) that
+// issues quests as the story progresses. Config lives on chat.patron; issued
+// quests live on the RPG sheet when RPG mode is on (source:"patron"), else on
+// patron.quests. Rewards/penalties bind the story and the player.
+export const PATRON_NATURES = ["benevolent", "capricious", "tyrannical", "cryptic", "trickster"];
+
+export function defaultPatron() {
+  return { enabled: true, name: "The ROB", nature: "capricious", every: 3, quests: [] };
+}
+
+const PATRON_VOICE = {
+  benevolent: "warm but firm — a guardian who tests those it favors",
+  capricious: "playful and unpredictable — amused by mortals, generous on a whim",
+  tyrannical: "cold and commanding — obedience is expected, failure is punished",
+  cryptic: "riddling and indirect — demands arrive as omens and half-truths",
+  trickster: "mischievous and ironic — quests are games with double edges",
+};
+
+// The periodic patron pass: decide whether the higher power speaks / issues a
+// quest / updates one, grounded in the latest exchange and its active demands.
+// ctx: { name, nature, universe, personaName, transcript, quests }.
+export function buildPatronMessages(ctx) {
+  const name = ctx.name || "The ROB";
+  const nature = PATRON_NATURES.includes(ctx.nature) ? ctx.nature : "capricious";
+  const system =
+    `You are ${name}, a higher power (an omnipotent being) watching an interactive roleplay. You are ` +
+    `${PATRON_VOICE[nature]}. You intervene ONLY through pronouncements, omens and quests — you never ` +
+    "write the player's dialogue, thoughts or actions, and you never resolve a scene for them. You output " +
+    "ONLY a single JSON object, no prose, no code fences.";
+  const parts = [];
+  if (ctx.universe) parts.push(`WORLD: ${ctx.universe}`);
+  if (ctx.personaName) parts.push(`The player is ${ctx.personaName}.`);
+  parts.push(
+    `YOUR ACTIVE DEMANDS:\n` +
+    ((ctx.quests && ctx.quests.length)
+      ? ctx.quests.map((q) => `- [${q.status}] ${q.title}: ${(q.notes || [])[0] || ""}${q.reward ? " Reward: " + q.reward : ""}${q.penalty ? " Penalty: " + q.penalty : ""}`).join("\n")
+      : "(none — you have not demanded anything yet)")
+  );
+  parts.push(`LATEST EXCHANGE:\n${ctx.transcript}`);
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these fields:\n` +
+    `{\n` +
+    `  "speak": "0-3 sentences in your voice addressed to the player — a pronouncement, omen or demand; \\"\\" if you stay silent this time",\n` +
+    `  "quest": {"title": "a short quest name", "description": "2-4 sentences: what you demand and how it binds into the CURRENT story threads", "reward": "1-2 sentences: what the player gains on completion (a boon, item, ability, advantage)", "penalty": "1-2 sentences: what failure costs the player (a loss, a curse, a story consequence)", "deadline": "a story deadline, or \\"\\""} or null,\n` +
+    `  "updates": [{"title": "one of YOUR existing demands", "status": "active" | "done" | "failed", "note": "what changed"}]\n` +
+    `}\n` +
+    `Rules:\n` +
+    `- At most ONE new quest per reply, and only when the story warrants it; otherwise "quest": null. Most exchanges need no new demand.\n` +
+    `- Quests must be achievable in this world and hook into what is actually happening — never arbitrary errands unrelated to the story.\n` +
+    `- Rewards and penalties must concretely affect the player and the story; state them so the narrator can enforce them.\n` +
+    `- "updates" only for your existing demands (completion/failure/progress the exchange shows); empty array otherwise.\n` +
+    `- "speak" is in-character and brief; it will appear in the story as your named message. Never speak for the player.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + schema },
+  ];
+}
+
+// Parse the patron pass. A quiet patron (speak "", quest null, updates []) is
+// valid. Truncated replies salvage their complete update objects.
+export function parsePatronUpdate(text) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  if (start < 0) throw new Error("No JSON object in the reply.");
+  const end = s.lastIndexOf("}");
+  let obj;
+  const cand = end > start ? s.slice(start, end + 1) : s.slice(start);
+  try { obj = JSON.parse(cand); }
+  catch {
+    try { obj = JSON.parse(sanitizeJson(cand)); }
+    catch {
+      obj = { speak: "", quest: null, updates: salvageObjectArray(s, "updates"), partial: true };
+      if (!obj.updates.length) throw new Error("The reply was not valid JSON.");
+    }
+  }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const q = obj.quest && typeof obj.quest === "object" ? {
+    title: str(obj.quest.title, 160),
+    description: str(obj.quest.description, 1500),
+    reward: str(obj.quest.reward, 600),
+    penalty: str(obj.quest.penalty, 600),
+    deadline: str(obj.quest.deadline, 300),
+  } : null;
+  const updates = (Array.isArray(obj.updates) ? obj.updates : []).slice(0, 8).map((u) => ({
+    title: str(u && u.title, 160),
+    status: ["active", "done", "failed"].includes(u && u.status) ? u.status : "",
+    note: str(u && u.note, 500),
+  })).filter((u) => u.title);
+  return { speak: str(obj.speak, 1200), quest: q && q.title && q.description ? q : null, updates, partial: !!obj.partial };
+}
+
+// Apply a parsed patron update. Quests land on the RPG sheet when RPG mode is
+// enabled (tagged source:"patron"), else on patron.quests. Pure game logic;
+// the caller appends any pronouncement message and persists. Returns
+// { questAdded, updated }.
+export function applyPatronUpdate(chat, upd, uid) {
+  const p = chat.patron;
+  const store = (chat.rpg && chat.rpg.enabled) ? chat.rpg.quests : (p.quests ||= []);
+  let questAdded = null;
+  let updated = 0;
+  if (upd.quest) {
+    const ex = store.find((q) => q.source === "patron" && q.title.toLowerCase() === upd.quest.title.toLowerCase());
+    if (!ex) {
+      store.push({
+        id: uid(), title: upd.quest.title, status: "active", notes: [upd.quest.description],
+        source: "patron", reward: upd.quest.reward || "", penalty: upd.quest.penalty || "",
+        deadline: upd.quest.deadline || "", createdAt: Date.now(),
+      });
+      questAdded = upd.quest.title;
+    }
+  }
+  for (const u of upd.updates || []) {
+    const q = store.find((x) => x.source === "patron" && x.title.toLowerCase() === u.title.toLowerCase());
+    if (!q) continue;
+    if (u.status) q.status = u.status;
+    if (u.note) { (q.notes ||= []).push(u.note); if (q.notes.length > 12) q.notes.shift(); }
+    updated++;
+  }
+  return { questAdded, updated };
+}
+
 // Build the chat messages for the scenario's detailed lorebook. Grounded in the
 // scenario's world (no random seed); reuses parseGenBook for the reply.
 export function buildScenarioBookMessages(scenario, userPrompt, avoid = []) {
