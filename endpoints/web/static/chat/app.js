@@ -366,6 +366,7 @@ function kbSystemFor(chat) {
   return K.buildKBSystemBlock(chatKnowledge(chat));
 }
 function embedModelId() {
+  if (embedBackend() === "api") return embedApiCfg().model || "external";
   const e = S.info && S.info.aux_models && S.info.aux_models.embeddings;
   return (e && (e.model || e.id)) || "";
 }
@@ -581,6 +582,10 @@ function showLogin(remembered, error) {
       <p class="dim">Sign in with your API key. Roleplay and assistant chats, characters and lorebooks are stored
       <strong>only in this browser</strong>, private to your key. Nothing is saved on the server.</p>
       ${error ? `<div class="msg bad">${h(error)}</div>` : ""}
+      <div class="login-config">
+        <button class="secondary" id="login-load-config" type="button">📂 Load config file</button>
+        <p class="dim small">Load a ReadyArt chat config (saved via ⚙ → Advanced → Data → <strong>Save config</strong>) to restore your login and image/embeddings/rerank/TTS backend settings on this device and sign in automatically. The file contains your API keys — keep it private.</p>
+      </div>
       ${list ? `<div class="key-list">${list}</div>` : ""}
       <form id="login-form" autocomplete="off">
         <label for="login-label">Label (optional)</label>
@@ -609,6 +614,14 @@ function showLogin(remembered, error) {
     </div>`;
   ov.querySelector("#login-bnet").addEventListener("click", () => {
     enterBnetOnly(ov.querySelector("#login-bnkey").value);
+  });
+  ov.querySelector("#login-load-config").addEventListener("click", async () => {
+    const f = await pickFile(".json,application/json");
+    if (!f) return;
+    let cfg;
+    try { cfg = JSON.parse(await f.text()); }
+    catch { toast("Load config failed: the file is not valid JSON.", "bad", 6000); return; }
+    await loadChatConfigAndEnter(cfg, ov);
   });
   ov.querySelector("#login-custom").addEventListener("click", () => {
     enterCustomOnly(
@@ -754,14 +767,19 @@ async function probeFeatures() {
     tts: !!(aux.tts && aux.tts.loaded),
     comfyui: !!(aux.comfyui && aux.comfyui.loaded),
   };
-  if (S.feat.tts) {
-    try {
-      const v = await api.voices();
-      S.voices = v.voices || [];
-      S.ttsDefaultVoice = v.default_voice || "";
-    } catch {
-      S.feat.tts = false; // key lacks TTS permission
+  syncAuxBackends();
+  if (ttsBackend() === "tabbyapi") {
+    if (S.feat.tts) {
+      try {
+        const v = await api.voices();
+        S.voices = v.voices || [];
+        S.ttsDefaultVoice = v.default_voice || "";
+      } catch {
+        S.feat.tts = false; // key lacks TTS permission
+      }
     }
+  } else {
+    await refreshVoices();
   }
   if (S.feat.comfyui) {
     try {
@@ -826,6 +844,185 @@ function imageBackendAvailable(b = imageBackend()) {
 }
 function imageGenAvailable() { return imageBackendAvailable(); }
 function imageGenArgs() { return [imageBackend(), runpodCfg()]; }
+
+// ---------------------------------------------------------------- embeddings / rerank backend
+// Same shape as the image backend selector: "none" (disabled), "tabbyapi"
+// (this server's aux models) or "api" (a browser-direct OpenAI-compatible
+// endpoint; URL/key/model live only in this browser). Selection is pushed to
+// api.js so EVERY consumer (knowledge retrieval, lore semantic activation)
+// routes consistently.
+const LS_EMBED_BACKEND = "rpchat-embed-backend";
+const LS_RERANK_BACKEND = "rpchat-rerank-backend";
+const LS_EMBED_API = "rpchat-embed-api";
+const LS_RERANK_API = "rpchat-rerank-api";
+
+function embedBackend() {
+  try {
+    const v = localStorage.getItem(LS_EMBED_BACKEND);
+    if (["none", "tabbyapi", "api"].includes(v)) return v;
+  } catch { /* storage unavailable */ }
+  return "tabbyapi";
+}
+function rerankBackend() {
+  try {
+    const v = localStorage.getItem(LS_RERANK_BACKEND);
+    if (["none", "tabbyapi", "api"].includes(v)) return v;
+  } catch { /* storage unavailable */ }
+  return "tabbyapi";
+}
+function setEmbedBackend(v) {
+  try { localStorage.setItem(LS_EMBED_BACKEND, v); } catch { /* ignore */ }
+  syncAuxBackends(); renderPanel();
+}
+function setRerankBackend(v) {
+  try { localStorage.setItem(LS_RERANK_BACKEND, v); } catch { /* ignore */ }
+  syncAuxBackends(); renderPanel();
+}
+function embedApiCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem(LS_EMBED_API) || "{}");
+    return { url: c.url || "", key: c.key || "", model: c.model || "" };
+  } catch { return { url: "", key: "", model: "" }; }
+}
+function rerankApiCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem(LS_RERANK_API) || "{}");
+    return { url: c.url || "", key: c.key || "", model: c.model || "" };
+  } catch { return { url: "", key: "", model: "" }; }
+}
+function saveEmbedApiCfg(c) {
+  try { localStorage.setItem(LS_EMBED_API, JSON.stringify(c)); } catch { /* ignore */ }
+  syncAuxBackends();
+}
+function saveRerankApiCfg(c) {
+  try { localStorage.setItem(LS_RERANK_API, JSON.stringify(c)); } catch { /* ignore */ }
+  syncAuxBackends();
+}
+function embedAvailable(b = embedBackend()) {
+  if (b === "tabbyapi") return !!(S.feat && S.feat.embeddings);
+  if (b === "api") { const c = embedApiCfg(); return !!(c.url && c.key); }
+  return false;
+}
+function rerankAvailable(b = rerankBackend()) {
+  if (b === "tabbyapi") return !!(S.feat && S.feat.rerank);
+  if (b === "api") { const c = rerankApiCfg(); return !!(c.url && c.key); }
+  return false;
+}
+const LS_TTS_BACKEND = "rpchat-tts-backend";
+const LS_TTS_API = "rpchat-tts-api";
+function ttsBackend() {
+  try {
+    const v = localStorage.getItem(LS_TTS_BACKEND);
+    if (["none", "tabbyapi", "api"].includes(v)) return v;
+  } catch { /* storage unavailable */ }
+  return "tabbyapi";
+}
+function setTtsBackend(v) {
+  try { localStorage.setItem(LS_TTS_BACKEND, v); } catch { /* ignore */ }
+  syncAuxBackends(); refreshVoices(); renderPanel();
+}
+function ttsApiCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem(LS_TTS_API) || "{}");
+    return { url: c.url || "", key: c.key || "", model: c.model || "", voice: c.voice || "" };
+  } catch { return { url: "", key: "", model: "", voice: "" }; }
+}
+function saveTtsApiCfg(c) {
+  try { localStorage.setItem(LS_TTS_API, JSON.stringify(c)); } catch { /* ignore */ }
+  syncAuxBackends(); refreshVoices();
+}
+function ttsAvailable(b = ttsBackend()) {
+  if (b === "tabbyapi") return !!(S.feat && S.feat.tts);
+  if (b === "api") { const c = ttsApiCfg(); return !!(c.url && c.key); }
+  return false;
+}
+async function refreshVoices() {
+  if (ttsBackend() === "tabbyapi" && !(S.feat && S.feat.tts)) { S.voices = []; S.ttsDefaultVoice = ""; return; }
+  if (ttsBackend() === "none") { S.voices = []; S.ttsDefaultVoice = ""; return; }
+  try {
+    const v = await api.voices();
+    S.voices = v.voices || [];
+    S.ttsDefaultVoice = v.default_voice || "";
+  } catch { S.voices = []; S.ttsDefaultVoice = ttsBackend() === "api" ? (ttsApiCfg().voice || "") : ""; }
+}
+function syncAuxBackends() {
+  api.setAuxBackends(
+    { backend: embedBackend(), cfg: embedApiCfg() },
+    { backend: rerankBackend(), cfg: rerankApiCfg() },
+    { backend: ttsBackend(), cfg: ttsApiCfg() },
+  );
+}
+syncAuxBackends();
+
+// ---------------------------------------------------------------- portable config
+// A small JSON carrying login credentials + provider/backend selections, so a
+// user can sign in on a new browser/device without re-entering everything.
+// Unlike "Backup everything" (which deliberately excludes keys), this file
+// CONTAINS API keys — it is sensitive and meant to be kept private.
+function buildChatConfig() {
+  const mode = S.customOnly ? "custom" : S.bnetOnly ? "beavernet" : "server";
+  return {
+    readyart_chat_config: 1,
+    savedAt: new Date().toISOString(),
+    login: {
+      mode,
+      serverUrl: location.origin,
+      key: S.key || "",
+      label: S.keyLabel || "",
+      custom: {
+        url: (S.custom && S.custom.url) || "",
+        key: (S.custom && S.custom.key) || "",
+        model: (S.custom && (S.custom.custom || S.custom.model)) || "",
+      },
+      bnetKey: (S.bnet && S.bnet.key) || "",
+    },
+    backends: {
+      image: { backend: imageBackend(), runpod: runpodCfg() },
+      embed: { backend: embedBackend(), cfg: embedApiCfg() },
+      rerank: { backend: rerankBackend(), cfg: rerankApiCfg() },
+      tts: { backend: ttsBackend(), cfg: ttsApiCfg() },
+    },
+  };
+}
+function applyChatConfigBackends(b) {
+  if (!b) return;
+  try {
+    if (b.image) {
+      localStorage.setItem(LS_IMG_BACKEND, b.image.backend || "none");
+      if (b.image.runpod) localStorage.setItem(LS_RUNPOD, JSON.stringify(b.image.runpod));
+    }
+    if (b.embed) {
+      localStorage.setItem(LS_EMBED_BACKEND, b.embed.backend || "tabbyapi");
+      if (b.embed.cfg) localStorage.setItem(LS_EMBED_API, JSON.stringify(b.embed.cfg));
+    }
+    if (b.rerank) {
+      localStorage.setItem(LS_RERANK_BACKEND, b.rerank.backend || "tabbyapi");
+      if (b.rerank.cfg) localStorage.setItem(LS_RERANK_API, JSON.stringify(b.rerank.cfg));
+    }
+    if (b.tts) {
+      localStorage.setItem(LS_TTS_BACKEND, b.tts.backend || "tabbyapi");
+      if (b.tts.cfg) localStorage.setItem(LS_TTS_API, JSON.stringify(b.tts.cfg));
+    }
+  } catch { /* storage unavailable */ }
+  syncAuxBackends();
+}
+async function loadChatConfigAndEnter(cfg, ov) {
+  if (!cfg || cfg.readyart_chat_config !== 1) {
+    toast("Not a ReadyArt chat config file.", "bad", 6000); return;
+  }
+  applyChatConfigBackends(cfg.backends);
+  const L = cfg.login || {};
+  if (L.mode === "custom" && L.custom && L.custom.url) {
+    await enterCustomOnly(L.custom.url, L.custom.key, L.custom.model, { remember: true });
+  } else if (L.mode === "beavernet") {
+    await enterBnetOnly(L.bnetKey || "");
+  } else if (L.key) {
+    await enter(L.key, L.label || "key", true);
+  } else if (ov) {
+    const k = ov.querySelector("#login-key"); if (k) k.value = L.key || "";
+    toast("Config loaded — no key in file; enter your key to sign in.", "warn", 6000);
+  }
+}
 
 function logout() {
   store.clearSessionKey();
@@ -1460,7 +1657,7 @@ function assistantMsgHtml(m, isLastAssistant) {
         <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
       </div>`
     : `<div class="msg-actions">
-        ${S.feat && S.feat.tts ? `<button class="icon-btn act-tts" data-id="${m.id}" title="Read aloud">🔊</button>` : ""}
+        ${ttsAvailable() ? `<button class="icon-btn act-tts" data-id="${m.id}" title="Read aloud">🔊</button>` : ""}
         ${m.logprobs && m.logprobs.length ? `<button class="icon-btn act-lp" data-id="${m.id}" title="Token logprobs">📊</button>` : ""}
         <button class="icon-btn act-copy" data-id="${m.id}" title="Copy">⧉</button>
         <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
@@ -1523,7 +1720,7 @@ function msgHtml(m, isLastAssistant) {
   const actions =
     m.role === "assistant"
       ? `<div class="msg-actions">
-          ${S.feat && S.feat.tts ? `<button class="icon-btn act-tts" data-id="${m.id}" title="Read aloud">🔊</button>` : ""}
+          ${ttsAvailable() ? `<button class="icon-btn act-tts" data-id="${m.id}" title="Read aloud">🔊</button>` : ""}
           ${m.logprobs && m.logprobs.length ? `<button class="icon-btn act-lp" data-id="${m.id}" title="Token logprobs">📊</button>` : ""}
           <button class="icon-btn act-copy" data-id="${m.id}" title="Copy">⧉</button>
           <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
@@ -1837,7 +2034,7 @@ async function runLore(chat, chars, pers, pendingText) {
   if (!books.length) return;
   const acts = P.keywordActivations(chat, books, pers, chars, pendingText);
   const seen = new Set(acts.map((a) => a.uid));
-  if (chat.settings.loreSemantic && S.feat.embeddings) {
+  if (chat.settings.loreSemantic && embedAvailable()) {
     for (const a of await P.semanticActivations(chat, books, pers, chars, pendingText)) {
       if (!seen.has(a.uid)) { acts.push(a); seen.add(a.uid); }
     }
@@ -2490,7 +2687,7 @@ async function generate() {
       }
     })();
   }
-  if (!errored && !continued && asst && asst.content && chat.settings.ttsAuto && S.feat.tts) speakMessage(asst);
+  if (!errored && !continued && asst && asst.content && chat.settings.ttsAuto && ttsAvailable()) speakMessage(asst);
   if (!errored && !continued) autoImages();
 }
 
@@ -2628,12 +2825,20 @@ async function generateChoices(chat) {
   const transcript = sceneTranscript(chat, 1800);
   const universe = (chat.universe || "").slice(0, 400);
   const scene = (chat.cast && chat.cast.scene) || "";
-  const sys = "You generate exactly FOUR short, distinct, actionable options for what the user could do next in an interactive roleplay story. " +
-    "Each option is one concise sentence (max ~12 words), phrased as a choice the user picks (e.g. 'Follow the stranger into the alley', 'Ask the merchant about the rumor'). " +
-    "Offer varied directions (advance, investigate, talk, retreat, …). Respond ONLY with JSON: {\"choices\":[\"...\",\"...\",\"...\",\"...\"]}.";
+  const states = (chat.cast && chat.cast.states) || {};
+  const present = Object.keys(states).filter((n) => states[n] === "present");
+  const sys = "You write the FOUR choices a player picks from to continue an interactive roleplay scene. " +
+    "Make each choice IRRESISTIBLE — a hook the player is curious to click, never a generic menu item.\n" +
+    "- Ground every choice in THIS scene: the actual characters (by name), objects, secrets, tensions and stakes just established. Never invent unrelated elements.\n" +
+    "- Each choice is one vivid, concrete present-tense action phrased as what the player does (e.g. 'Slide the sealed letter across the table and watch her face change'). One sentence, ~12-20 words.\n" +
+    "- Imply a consequence, risk or reveal in each so the player wonders 'what happens if I pick this?'. Favor intrigue, tension, desire, danger or a surprising twist over safe, bland actions.\n" +
+    "- Make the four DISTINCT in flavor and direction: e.g. one bold/confrontational, one sly/deceptive, one intimate/emotional, one reckless/curious. Not four versions of the same move.\n" +
+    "- No generic filler ('look around', 'ask a question', 'continue', 'investigate'), no clichés, no numbering.\n" +
+    "Respond ONLY with JSON: {\"choices\":[\"...\",\"...\",\"...\",\"...\"]}.";
   const user = `Story so far:\n${transcript}\n\n` +
     (universe ? `Universe: ${universe}\n` : "") + (scene ? `Scene: ${scene}\n` : "") +
-    `Give 4 next-action choices for the user.`;
+    (present.length ? `Characters present: ${present.join(", ")}\n` : "") +
+    `Write 4 enticing, scene-specific next-action choices for the player — varied, vivid, and full of consequence.`;
   const req = {
     messages: [{ role: "system", content: sys }, { role: "user", content: user }],
     // Muse thinks before answering (none->low alias); 400 tokens truncated the JSON
@@ -3079,7 +3284,7 @@ function instructFor(name) {
 }
 
 async function speakMessage(m) {
-  if (!S.feat.tts) { toast("TTS is not available for your key.", "warn"); return; }
+  if (!ttsAvailable()) { toast("TTS is not available (no backend selected / unavailable for your key).", "warn"); return; }
   if (S.speakingMsg === m.id) { M.ttsStop(); S.speakingMsg = null; return; }
   M.ttsStop();
   S.speakingMsg = m.id;
@@ -3838,46 +4043,47 @@ function panelScene() {
   const s = S.chat.settings;
   const persOptions = S.personas.map((p) => `<option value="${p.id}" ${S.chat.personaId === p.id ? "selected" : ""}>${h(p.name)}</option>`).join("");
   return `
-    <h4>Top system prompt</h4>
-    <label>Global — every roleplay chat</label>
-    <textarea id="top-global" rows="3" placeholder="Prepended to the system prompt of ALL roleplay chats, above everything else. Empty = none.">${h(S.topSystem)}</textarea>
-    <label>This chat — overrides the global</label>
-    <textarea data-set="topSystem" rows="3" placeholder="Empty = use the global top prompt. Non-empty replaces it for this chat only.">${h(S.chat.topSystem || "")}</textarea>
-    <p class="dim small">Sits at the very top of the system message — above the roleplay engine instructions and any override below. {{user}}/{{char}} macros work. Assistant mode is unaffected.</p>
-    <h4>Tags</h4>
+    <h4>Scene</h4>
+    <label>Universe</label>
+    <textarea data-set="universe" rows="4" placeholder="The world the roleplay takes place in…">${h(S.chat.universe)}</textarea>
+    <label>Persona (you)</label>
+    <select data-set="personaId"><option value="">— none —</option>${persOptions}</select>
+    <label>Tags</label>
     <div class="ce-avatar-btns">
       <input data-set="tags" value="${h((S.chat.tags || []).join(", "))}" placeholder="auto-generated if empty" style="flex:1;min-width:0">
       <button class="secondary small" id="scene-tags-auto" title="Regenerate tags from the chat's universe, characters and opening">✨ Auto</button>
     </div>
     <p class="dim small">Auto-extracted locally (genre, names, keywords). Filter chats by tag in the sidebar; chats sharing a universe group under it.</p>
-    <h4>Universe</h4>
-    <textarea data-set="universe" rows="4" placeholder="The world the roleplay takes place in…">${h(S.chat.universe)}</textarea>
-    <h4>Persona (you)</h4>
-    <select data-set="personaId"><option value="">— none —</option>${persOptions}</select>
     <h4>Narration</h4>
     <label class="check"><input type="checkbox" data-set="narrationMode" ${S.chat.narrationMode ? "checked" : ""}> Narrator mode (NPC controller)</label>
     <textarea data-set="narrationPrompt" rows="8" placeholder="Narrator system prompt ({{user}} is replaced)">${h(S.chat.narrationPrompt || P.DEFAULT_NARRATION)}</textarea>
     <button class="secondary small" id="narration-reset">Reset to default narrator</button>
-    <h4>System prompt override</h4>
+    <h4>System prompts</h4>
+    <label>Top prompt — global (every roleplay chat)</label>
+    <textarea id="top-global" rows="3" placeholder="Prepended to the system prompt of ALL roleplay chats, above everything else. Empty = none.">${h(S.topSystem)}</textarea>
+    <label>Top prompt — this chat (overrides the global)</label>
+    <textarea data-set="topSystem" rows="3" placeholder="Empty = use the global top prompt. Non-empty replaces it for this chat only.">${h(S.chat.topSystem || "")}</textarea>
+    <p class="dim small">Sits at the very top of the system message — above the roleplay engine instructions and any override below. {{user}}/{{char}} macros work. Assistant mode is unaffected.</p>
+    <label>System prompt override</label>
     <textarea data-set="systemOverride" rows="4" placeholder="Leave empty to use the built system prompt (universe + narration + characters + lore).">${h(S.chat.systemOverride)}</textarea>
-    <p class="dim small">Editing anything above changes the stable prefix — the next generation re-prefills it once.</p>
-    <h4>Choices</h4>
+    <p class="dim small">Editing the universe, narration or prompts changes the stable prefix — the next generation re-prefills it once.</p>
+    <h4>Reply options</h4>
     <label class="check"><input type="checkbox" data-set="choicesEnabled" ${s.choicesEnabled ? "checked" : ""}> Offer 4 choice options after each reply</label>
     <p class="dim small">Off by default. When on, each reply ends with 4 clickable next-action options (one extra short generation); picking one sends it as your next action.</p>
-    <h4>Compaction</h4>
-    <label class="check"><input type="checkbox" data-set="compactEnabled" ${s.compactEnabled ? "checked" : ""}> Enable prompt compaction</label>
+    <h4>Context management</h4>
+    <p class="cast-warning">💡 <strong>For roleplay, use Story continuation — compaction is discouraged.</strong> Compaction summarizes older messages in place, which can flatten narrative detail, character voice and pacing. Continuation instead carries a faithful summary plus the recent scene into a fresh sub-chat, keeping the story coherent as it grows.</p>
+    <button class="primary small" id="continue-story">Continue story in new chat</button>
+    <p class="dim small">Runs automatically when the story reaches <strong>75% of context</strong>, or on demand here. Summarizes the whole story (≤8000 tokens) into a new sub-chat under this one, indented in the chat list, carrying the summary and the last ${s.compactKeep || 8} messages. This chat stays untouched — your next message continues the story in the sub-chat.</p>
+    <label class="check"><input type="checkbox" data-set="compactEnabled" ${s.compactEnabled ? "checked" : ""}> Enable prompt compaction (discouraged for roleplay)</label>
     ${s.compactEnabled ? `
     <div class="grid2">
       <div><label>Trigger at % of context</label><input type="number" data-set="compactThreshold" data-num="1" min="50" max="95" value="${Math.round((s.compactThreshold || 0.85) * 100)}"></div>
       <div><label>Keep last N messages</label><input type="number" data-set="compactKeep" data-num="1" min="2" max="50" value="${s.compactKeep || 8}"></div>
     </div>
     <button class="primary small" id="compact-now">Compact now</button>
-    <p class="dim small">Guards: ≥10 messages, ≥2000 new tokens since last compaction, 10-min cooldown, confirmation required.</p>
+    <p class="dim small">Guards: ≥10 messages, ≥2000 new tokens since last compaction, 10-min cooldown, confirmation required. Prefer Story continuation above for roleplay.</p>
     ` : `
-    <p class="dim small">Off by default. When enabled, older messages can be summarized in place (one re-prefill).</p>
-    <h4>Story continuation</h4>
-    <button class="primary small" id="continue-story">Continue story in new chat</button>
-    <p class="dim small">Runs automatically when the story reaches <strong>75% of context</strong>, or on demand here. Summarizes the whole story (≤8000 tokens) into a new sub-chat under this one, indented in the chat list, carrying the summary and the last ${s.compactKeep || 8} messages. This chat stays untouched — your next message continues the story in the sub-chat.</p>
+    <p class="dim small">Off by default. When enabled, older messages can be summarized in place (one re-prefill) — prefer Story continuation for roleplay.</p>
     `}`;
 }
 
@@ -4087,8 +4293,8 @@ function panelLore() {
       <div><label>Scan depth (messages)</label><input type="number" data-set="loreScanDepth" data-num="1" min="1" max="20" value="${s.loreScanDepth || 4}"></div>
       <div><label>Lore token budget</label><input type="number" data-set="loreBudget" data-num="1" min="100" max="20000" value="${s.loreBudget || 1500}"></div>
     </div>
-    <label class="check"><input type="checkbox" data-set="loreSemantic" ${s.loreSemantic ? "checked" : ""} ${S.feat.embeddings ? "" : "disabled"}> Semantic activation (embeddings)${S.feat.embeddings ? "" : " — unavailable"}</label>
-    <label class="check"><input type="checkbox" data-set="loreRerank" ${s.loreRerank ? "checked" : ""} ${S.feat.rerank ? "" : "disabled"}> Refine with reranker${S.feat.rerank ? "" : " — unavailable"}</label>
+    <label class="check"><input type="checkbox" data-set="loreSemantic" ${s.loreSemantic ? "checked" : ""} ${embedAvailable() ? "" : "disabled"}> Semantic activation (embeddings)${embedAvailable() ? "" : " — unavailable"}</label>
+    <label class="check"><input type="checkbox" data-set="loreRerank" ${s.loreRerank ? "checked" : ""} ${rerankAvailable() ? "" : "disabled"}> Refine with reranker${rerankAvailable() ? "" : " — unavailable"}</label>
     <div class="grid2"><div><label>Cosine threshold</label><input type="number" step="0.05" min="0" max="1" data-set="loreThreshold" data-num="1" value="${s.loreThreshold || 0.6}"></div></div>
     <p class="dim small">Activated entries are inserted <strong>once</strong> as permanent lore messages — the prompt stays append-only, so lore never causes re-prefill. Constant entries live in the system prompt.</p>
     <h4>Activated this chat (${journal.length})</h4>
@@ -4108,16 +4314,50 @@ function panelKnowledge() {
   return `
     <h4>Attached knowledge</h4>
     ${rows || `<div class="empty">No documents in the ${isAssistant() ? "coding" : "roleplay"} library. Add some in the sidebar (Knowledge tab).</div>`}
-    <p class="dim small"><strong>Full context</strong> documents are included whole in every prompt. <strong>Semantic</strong> documents are searched by meaning — only relevant excerpts are added to your message${S.feat.embeddings ? "" : " (embeddings unavailable on this server)"}. Toggle per document in the sidebar Knowledge tab.</p>
+    <p class="dim small"><strong>Full context</strong> documents are included whole in every prompt. <strong>Semantic</strong> documents are searched by meaning — only relevant excerpts are added to your message${embedAvailable() ? "" : " (embeddings unavailable)"}. Toggle per document in the sidebar Knowledge tab.</p>
     <h4>Retrieval</h4>
-    <label class="check"><input type="checkbox" data-set="kbSemantic" ${s.kbSemantic !== false ? "checked" : ""} ${S.feat.embeddings ? "" : "disabled"}> Semantic retrieval (embeddings)${S.feat.embeddings ? "" : " — unavailable"}</label>
-    <label class="check"><input type="checkbox" data-set="kbRerank" ${s.kbRerank ? "checked" : ""} ${S.feat.rerank ? "" : "disabled"}> Refine with reranker${S.feat.rerank ? "" : " — unavailable"}</label>
+    <label class="check"><input type="checkbox" data-set="kbSemantic" ${s.kbSemantic !== false ? "checked" : ""} ${embedAvailable() ? "" : "disabled"}> Semantic retrieval (embeddings)${embedAvailable() ? "" : " — unavailable"}</label>
+    <label class="check"><input type="checkbox" data-set="kbRerank" ${s.kbRerank ? "checked" : ""} ${rerankAvailable() ? "" : "disabled"}> Refine with reranker${rerankAvailable() ? "" : " — unavailable"}</label>
     <div class="grid2">
       <div><label>Cosine threshold</label><input type="number" step="0.05" min="0" max="1" data-set="kbThreshold" data-num="1" value="${s.kbThreshold ?? 0.5}"></div>
       <div><label>Max excerpts (top-k)</label><input type="number" data-set="kbTopK" data-num="1" min="1" max="20" value="${s.kbTopK ?? 4}"></div>
     </div>
     <div class="grid2"><div><label>Knowledge token budget</label><input type="number" data-set="kbBudget" data-num="1" min="100" max="20000" value="${s.kbBudget ?? 2000}"></div></div>
+    <h4>Embeddings &amp; rerank backends</h4>
+    ${auxBackendSection()}
     <p class="dim small">Retrieved excerpts are added to your message at request time only — never stored in history, so the prompt cache stays intact. The roleplay and coding libraries are separate; documents never cross modes. Use the sidebar Knowledge tab's <strong>Export / Import library</strong> to move a library (content + embeddings) to another browser without re-processing.</p>`;
+}
+
+// Backend selector for embeddings + rerank (mirrors the image-gen backend UI):
+// None / TabbyAPI (local aux models) / Custom API (browser-direct, key stored
+// only in this browser). Shared by the Knowledge panel.
+function auxBackendSection() {
+  const eb = embedBackend(), rb = rerankBackend();
+  const ec = embedApiCfg(), rc = rerankApiCfg();
+  const sel = (id, cur, featOk) => `
+    <select id="${id}">
+      <option value="none" ${cur === "none" ? "selected" : ""}>None (disabled)</option>
+      <option value="tabbyapi" ${cur === "tabbyapi" ? "selected" : ""} ${featOk ? "" : "disabled"}>TabbyAPI (local)${featOk ? "" : " — unavailable for your key"}</option>
+      <option value="api" ${cur === "api" ? "selected" : ""}>Custom API (remote)</option>
+    </select>`;
+  const apiFields = (prefix, c, urlPh, modelPh) => `
+    <div id="${prefix}-api-settings" ${(prefix === "embed" ? eb : rb) === "api" ? "" : "hidden"}>
+      <p class="cast-warning">☁️ <strong>Custom ${prefix === "embed" ? "embeddings" : "rerank"} API (remote).</strong> ${prefix === "embed" ? "Texts" : "Queries and excerpts"} leave this device for the endpoint below. The key is stored only in this browser (localStorage). Works on BeaverNet and Custom API chats too.</p>
+      <label>Base URL</label>
+      <input id="${prefix}-url" value="${h(c.url || "")}" placeholder="${urlPh}">
+      <label>API key</label>
+      <input id="${prefix}-key" type="password" value="${h(c.key || "")}" placeholder="stored in this browser only">
+      <label>Model</label>
+      <input id="${prefix}-model" value="${h(c.model || "")}" placeholder="${modelPh}">
+    </div>`;
+  return `
+    <label>Embeddings backend</label>
+    ${sel("embed-backend", eb, !!(S.feat && S.feat.embeddings))}
+    ${apiFields("embed", ec, "https://api.openai.com/v1", "text-embedding-3-small")}
+    <label>Rerank backend</label>
+    ${sel("rerank-backend", rb, !!(S.feat && S.feat.rerank))}
+    ${apiFields("rerank", rc, "https://api.jina.ai/v1", "jina-reranker-v2-base-multilingual")}
+    <p class="dim small">TabbyAPI uses this server's loaded embedding / rerank models. Custom API uses an OpenAI-compatible <span class="mono">/embeddings</span> endpoint and a Cohere/Jina-style <span class="mono">/rerank</span> endpoint (browser-direct). Changing the embeddings backend/model re-embeds semantic documents on next use.</p>`;
 }
 
 function panelImages() {
@@ -4197,10 +4437,13 @@ function panelVoice() {
   const charRows = cast().map((c) =>
     `<label>${h(c.name)}</label><select data-charvoice="${c.id}">${voiceOpts(c.voice)}</select>`
   ).join("");
-  if (!S.feat.tts) {
-    return `<div class="empty">TTS is not available on this server or for your key. An admin can enable it per key.</div>`;
+  const backendHtml = ttsBackendSection();
+  if (!ttsAvailable()) {
+    return `${backendHtml}
+    <div class="empty">TTS is unavailable for the selected backend. Choose TabbyAPI (needs a key with TTS access) or a Custom API endpoint above.</div>`;
   }
   return `
+    ${backendHtml}
     <label class="check"><input type="checkbox" data-set="ttsEnabled" ${s.ttsEnabled ? "checked" : ""}> Enable voice playback</label>
     <label class="check"><input type="checkbox" data-set="ttsAuto" ${s.ttsAuto ? "checked" : ""}> Auto-read new replies</label>
     <h4>Narrator voice</h4>
@@ -4210,6 +4453,34 @@ function panelVoice() {
     <div class="grid2"><div><label>Speed</label><input type="number" step="0.05" min="0.5" max="2" data-set="ttsSpeed" data-num="1" value="${s.ttsSpeed || 1}"></div></div>
     <button class="secondary small" id="tts-stop">⏹ Stop playback</button>
     <p class="dim small">Each character speaks with their own voice; narration uses the narrator voice. Long text is chunked at sentence boundaries.</p>`;
+}
+
+// TTS backend selector (mirrors embeddings/rerank): None / TabbyAPI (local) /
+// Custom API (browser-direct OpenAI-compatible /audio/speech).
+function ttsBackendSection() {
+  const tb = ttsBackend();
+  const c = ttsApiCfg();
+  const featOk = !!(S.feat && S.feat.tts);
+  return `
+    <h4>Voice backend</h4>
+    <label>TTS backend</label>
+    <select id="tts-backend">
+      <option value="none" ${tb === "none" ? "selected" : ""}>None (disabled)</option>
+      <option value="tabbyapi" ${tb === "tabbyapi" ? "selected" : ""} ${featOk ? "" : "disabled"}>TabbyAPI (local)${featOk ? "" : " — unavailable for your key"}</option>
+      <option value="api" ${tb === "api" ? "selected" : ""}>Custom API (remote)</option>
+    </select>
+    <div id="tts-api-settings" ${tb === "api" ? "" : "hidden"}>
+      <p class="cast-warning">☁️ <strong>Custom TTS API (remote).</strong> Reply text leaves this device for the endpoint below. The key is stored only in this browser (localStorage). Works on BeaverNet and Custom API chats too.</p>
+      <label>Base URL</label>
+      <input id="tts-url" value="${h(c.url || "")}" placeholder="https://api.openai.com/v1">
+      <label>API key</label>
+      <input id="tts-key" type="password" value="${h(c.key || "")}" placeholder="stored in this browser only">
+      <label>Model</label>
+      <input id="tts-model" value="${h(c.model || "")}" placeholder="gpt-4o-mini-tts">
+      <label>Default voice</label>
+      <input id="tts-voice" value="${h(c.voice || "")}" placeholder="alloy">
+    </div>
+    <p class="dim small">TabbyAPI uses this server's loaded TTS model and voice list. Custom API uses an OpenAI-compatible <span class="mono">/audio/speech</span> endpoint (browser-direct); set a default voice above.</p>`;
 }
 
 function panelProvider() {
@@ -4395,8 +4666,10 @@ function panelAdvanced() {
     <div class="row wrap">
       <button class="primary small" id="backup-all">Backup everything</button>
       <button class="secondary small" id="restore-all">Restore everything</button>
+      <button class="secondary small" id="save-config">Save config (login + backends)</button>
     </div>
     <p class="dim small"><strong>Backup everything</strong> saves ALL chats, characters, lorebooks, personas, generated images and settings (sampler presets, BeaverNet config, active chat) to one JSON file. <strong>Restore</strong> merges it into the current data or replaces everything. Your server API keys are never included.</p>
+    <p class="dim small"><strong>Save config</strong> writes a small portable JSON with your login (server key / custom provider / BeaverNet) and the image, embeddings, rerank and TTS backend selections. Use <strong>📂 Load config file</strong> on the login page to sign in on another browser/device. ⚠ This file <strong>contains your API keys</strong> — store it privately.</p>
     <h4>Key</h4>
     <div class="kv"><div><span>Signed in as</span><span>${h(S.keyLabel)}</span></div>
     <div><span>Storage namespace</span><span class="mono small">${h(S.ns.slice(0, 12))}…</span></div></div>
@@ -4755,6 +5028,34 @@ function bindPanel(body) {
   if (rpEp) rpEp.addEventListener("change", rpSave);
   const rpSf = body.querySelector("#runpod-safety");
   if (rpSf) rpSf.addEventListener("change", rpSave);
+  // Embeddings / rerank backend selectors + custom-API fields.
+  const embedSel = body.querySelector("#embed-backend");
+  if (embedSel) embedSel.addEventListener("change", () => setEmbedBackend(embedSel.value));
+  const rerankSel = body.querySelector("#rerank-backend");
+  if (rerankSel) rerankSel.addEventListener("change", () => setRerankBackend(rerankSel.value));
+  const embedSave = () => {
+    const u = body.querySelector("#embed-url"), k = body.querySelector("#embed-key"), m = body.querySelector("#embed-model");
+    if (!u && !k && !m) return;
+    const prev = embedApiCfg();
+    saveEmbedApiCfg({ url: u ? u.value.trim() : prev.url, key: k ? k.value.trim() : prev.key, model: m ? m.value.trim() : prev.model });
+  };
+  const rerankSave = () => {
+    const u = body.querySelector("#rerank-url"), k = body.querySelector("#rerank-key"), m = body.querySelector("#rerank-model");
+    if (!u && !k && !m) return;
+    const prev = rerankApiCfg();
+    saveRerankApiCfg({ url: u ? u.value.trim() : prev.url, key: k ? k.value.trim() : prev.key, model: m ? m.value.trim() : prev.model });
+  };
+  ["#embed-url", "#embed-key", "#embed-model"].forEach((s) => { const el = body.querySelector(s); if (el) el.addEventListener("change", embedSave); });
+  ["#rerank-url", "#rerank-key", "#rerank-model"].forEach((s) => { const el = body.querySelector(s); if (el) el.addEventListener("change", rerankSave); });
+  const ttsSel = body.querySelector("#tts-backend");
+  if (ttsSel) ttsSel.addEventListener("change", () => setTtsBackend(ttsSel.value));
+  const ttsSave = () => {
+    const u = body.querySelector("#tts-url"), k = body.querySelector("#tts-key"), m = body.querySelector("#tts-model"), v = body.querySelector("#tts-voice");
+    if (!u && !k && !m && !v) return;
+    const prev = ttsApiCfg();
+    saveTtsApiCfg({ url: u ? u.value.trim() : prev.url, key: k ? k.value.trim() : prev.key, model: m ? m.value.trim() : prev.model, voice: v ? v.value.trim() : prev.voice });
+  };
+  ["#tts-url", "#tts-key", "#tts-model", "#tts-voice"].forEach((s) => { const el = body.querySelector(s); if (el) el.addEventListener("change", ttsSave); });
   const autoAv = body.querySelector("#img-auto-avatar");
   if (autoAv) autoAv.addEventListener("change", async () => {
     S.autoAvatar = autoAv.checked;
@@ -4815,6 +5116,16 @@ function bindPanel(body) {
       toast(`Imported ${counts.chats} chat${counts.chats === 1 ? "" : "s"}${target ? ` — opened “${target.title}” (${chatMode(target)} mode)` : ""}.`, "ok", 7000);
     } catch (e) {
       toast("Import failed: " + e.message, "bad", 7000);
+    }
+  });
+  on("save-config", () => {
+    try {
+      const cfg = buildChatConfig();
+      const day = new Date().toISOString().slice(0, 10);
+      download(`rpchat-config-${day}.json`, new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" }));
+      toast("Config saved (login + backends). It contains API keys — keep it private.", "ok", 7000);
+    } catch (e) {
+      toast("Save config failed: " + e.message, "bad", 7000);
     }
   });
   on("backup-all", async () => {
@@ -6314,7 +6625,20 @@ async function importKnowledgeLib() {
     const n = await store.importKnowledge(S.ns, text, S.mode);
     S.knowledge = await store.allByNs("knowledge", S.ns);
     renderAll();
-    toast(`Imported ${n} document${n === 1 ? "" : "s"} into the ${S.mode === "assistant" ? "coding" : "roleplay"} library (embeddings preserved).`, "ok", 7000);
+    // Tell the user whether the imported vectors are reused as-is or will be
+    // recomputed. Vectors ride along verbatim; retrieval skips re-embedding
+    // whenever the document's embedModel matches the active embedding model.
+    const cur = embedModelId();
+    const sem = S.knowledge.filter((d) => !d.fullContext && (d.chunks || []).length);
+    const reused = sem.filter((d) => d.embedModel === cur
+      && (d.chunks || []).every((c) => Array.isArray(c.vector))).length;
+    const reprocess = sem.length - reused;
+    let msg = `Imported ${n} document${n === 1 ? "" : "s"} into the ${S.mode === "assistant" ? "coding" : "roleplay"} library.`;
+    if (sem.length) {
+      if (reprocess === 0) msg += " Embeddings reused — no re-processing needed.";
+      else msg += ` ${reused} reused; ${reprocess} will re-embed on next use (their embedding model differs from the active "${cur || "none"}").`;
+    }
+    toast(msg, "ok", 9000);
   } catch (e) {
     toast("Knowledge import failed: " + e.message, "bad", 7000);
   }

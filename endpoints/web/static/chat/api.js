@@ -325,7 +325,52 @@ export async function mcpCall(url, headers, name, args, signal) {
 
 // ---------------------------------------------------------------- aux models
 
+// Aux-model backend routing (mirrors the image-gen backend selector). Each of
+// embeddings/rerank can run on "none" (disabled), "tabbyapi" (this server's
+// /v1 endpoints) or "api" (a browser-direct OpenAI-compatible external endpoint
+// whose URL/key/model live only in this browser's localStorage). app.js pushes
+// the selection here via setAuxBackends(); the default keeps every existing
+// caller on the local server, so this module stays Node-testable.
+let AUX = {
+  embed: { backend: "tabbyapi", cfg: null },
+  rerank: { backend: "tabbyapi", cfg: null },
+  tts: { backend: "tabbyapi", cfg: null },
+};
+export function setAuxBackends(embed, rerank, tts) {
+  AUX.embed = embed || { backend: "tabbyapi", cfg: null };
+  AUX.rerank = rerank || { backend: "tabbyapi", cfg: null };
+  AUX.tts = tts || { backend: "tabbyapi", cfg: null };
+}
+
+export async function extEmbeddings(base, key, texts, model) {
+  const body = { input: texts };
+  if (model) body.model = model;
+  const resp = await fetch(base + "/embeddings", {
+    method: "POST", headers: extHeaders(key), body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw await parseError(resp);
+  const data = await resp.json();
+  return data.data.sort((a, b) => a.index - b.index).map((d) => d.embedding);
+}
+
+export async function extRerank(base, key, query, documents, topN, model) {
+  // Cohere/Jina-style contract (matches this server's /v1/rerank shape).
+  const body = { query, documents, top_n: topN };
+  if (model) body.model = model;
+  const resp = await fetch(base + "/rerank", {
+    method: "POST", headers: extHeaders(key), body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw await parseError(resp);
+  const data = await resp.json();
+  return data.results; // [{index, relevance_score}]
+}
+
 export async function embeddings(texts) {
+  if (AUX.embed.backend === "none") throw new Error("embeddings disabled");
+  if (AUX.embed.backend === "api") {
+    const c = AUX.embed.cfg || {};
+    return extEmbeddings(normalizeBase(c.url), c.key, texts, c.model);
+  }
   const resp = await request("/v1/embeddings", {
     method: "POST",
     body: JSON.stringify({ input: texts }),
@@ -335,6 +380,11 @@ export async function embeddings(texts) {
 }
 
 export async function rerank(query, documents, topN) {
+  if (AUX.rerank.backend === "none") throw new Error("rerank disabled");
+  if (AUX.rerank.backend === "api") {
+    const c = AUX.rerank.cfg || {};
+    return extRerank(normalizeBase(c.url), c.key, query, documents, topN, c.model);
+  }
   const resp = await request("/v1/rerank", {
     method: "POST",
     body: JSON.stringify({ query, documents, top_n: topN }),
@@ -343,12 +393,39 @@ export async function rerank(query, documents, topN) {
   return data.results; // [{index, relevance_score}]
 }
 
+export async function extSpeech(base, key, text, voice, speed, format, instruct, model) {
+  // OpenAI-compatible /audio/speech (browser-direct).
+  const body = { input: text, response_format: format || "wav" };
+  if (voice) body.voice = voice;
+  if (model) body.model = model;
+  if (speed && speed !== 1) body.speed = speed;
+  if (instruct) body.instruct = instruct;
+  const resp = await fetch(base + "/audio/speech", {
+    method: "POST", headers: extHeaders(key), body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw await parseError(resp);
+  return resp.blob();
+}
+
 export async function voices() {
+  if (AUX.tts.backend === "none") return { default_voice: "", voices: [] };
+  if (AUX.tts.backend === "api") {
+    // External endpoints rarely expose a voice list; surface the configured
+    // voice so the picker has a sensible default (editable in the panel).
+    const c = AUX.tts.cfg || {};
+    const v = c.voice ? [{ id: c.voice, description: "custom API voice" }] : [];
+    return { default_voice: c.voice || "", voices: v };
+  }
   const resp = await request("/v1/audio/voices");
   return resp.json(); // {default_voice, default_model, voices:[{id,description,language}]}
 }
 
 export async function speech(text, voice, speed, format = "wav", instruct) {
+  if (AUX.tts.backend === "none") throw new Error("TTS disabled");
+  if (AUX.tts.backend === "api") {
+    const c = AUX.tts.cfg || {};
+    return extSpeech(normalizeBase(c.url), c.key, text, voice || c.voice, speed, format, instruct, c.model);
+  }
   const body = { input: text, response_format: format };
   if (voice) body.voice = voice;
   if (speed && speed !== 1) body.speed = speed;
