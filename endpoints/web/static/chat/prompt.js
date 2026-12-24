@@ -134,28 +134,34 @@ export function buildSystem(chat, characters, persona, books, kbSystem = "", top
         (f.relations ? ` Relations: ${f.relations}` : "") +
         (f.secret ? ` Secret (hidden — let it surface only through play): ${f.secret}` : ""))).join("\n"));
   }
-  // Optional CYOA skeleton: the narrator steers the story through these
-  // decision points live (progress is tracked from the history, not a counter).
+  // Optional point-buy CYOA build: the player's chosen origin/difficulty/
+  // powers/perks/complications. Stable-prefix content — the build is fixed at
+  // creation (re-picking in the editor is an explicit edit, warned as re-prefill).
   const cyoa = chat.cyoa;
-  if (cyoa && cyoa.acts && cyoa.acts.length) {
+  if (cyoa && cyoa.sheet && cyoa.picks && cyoa.picks.origin) {
+    const sh = cyoa.sheet, pk = cyoa.picks;
+    const find = (arr, name) => (arr || []).find((x) => x.name.toLowerCase() === String(name || "").toLowerCase());
+    const origin = find(sh.origins, pk.origin);
+    const diff = find(sh.difficulties, pk.difficulty);
     const lines = [];
-    if (cyoa.premise) lines.push(`Premise: ${m(cyoa.premise)}`);
-    cyoa.acts.forEach((a, i) => {
-      lines.push(`${i + 1}. ${a.title || "Decision point"} — ${m(a.situation)}`);
-      for (const c of a.choices || []) lines.push(`   - ${m(c.label)} → ${m(c.outcome)}`);
-    });
-    if (cyoa.endings && cyoa.endings.length) {
-      lines.push(`Endings:`);
-      for (const e of cyoa.endings) lines.push(`- ${e.name || "Ending"} (${m(e.condition)}): ${m(e.description)}`);
+    if (sh.premise) lines.push(m(sh.premise));
+    if (origin) lines.push(`Origin — ${origin.name}: ${m(origin.description)}`);
+    if (diff) lines.push(`Difficulty — ${diff.name}: ${m(diff.description)}`);
+    const powers = (pk.powers || []).map((n) => find(sh.powers, n)).filter(Boolean);
+    if (powers.length) lines.push(`Powers:\n` + powers.map((p) => `- ${p.name}: ${m(p.description)}`).join("\n"));
+    const perks = (pk.perks || []).map((n) => find(sh.perks, n)).filter(Boolean);
+    if (perks.length) lines.push(`Perks:\n` + perks.map((p) => `- ${p.name}: ${m(p.description)}`).join("\n"));
+    const comps = (pk.complications || []).map((c) => ({ def: find(sh.complications, c.name), times: c.times || 1 })).filter((x) => x.def);
+    if (comps.length) {
+      lines.push(`Complications (active threats — they MUST drive the story on their stated schedule):\n` +
+        comps.map((x) => `- ${x.def.name}${x.times > 1 ? " ×" + x.times : ""}: ${m(x.def.description)}`).join("\n"));
     }
+    if (origin && origin.victory) lines.push(`Victory condition: ${m(origin.victory)}`);
     lines.push(
-      `Run this as a choose-your-own adventure: steer the story toward the next decision point it has not reached yet ` +
-      `(track progress from the history). Present its choices naturally through the scene and NPCs — never as a numbered meta menu. ` +
-      `When the user takes a path (or improvises), honor the matching consequence — map improvised actions to the closest branch — ` +
-      `and move the story on to the next decision point. Never choose for the user. After the final decision point, resolve into ` +
-      `the ending that best fits the choices made.`
+      `The player character HAS these powers and perks — never nerf or ignore them. The complications are real and ` +
+      `unfold as described. Run the story by this build; conflict is inevitable.`
     );
-    blocks.push(`## Adventure structure (choose your own adventure)\n` + lines.join("\n"));
+    blocks.push(`## CYOA build (the player's chosen setup)\n` + lines.join("\n\n"));
   }
   if (chat.narrationMode) {
     blocks.push(`## Narration\n${m(chat.narrationPrompt || DEFAULT_NARRATION)}`);

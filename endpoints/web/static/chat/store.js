@@ -584,8 +584,8 @@ export function newChatRecord(ns, fields) {
     // Scenario-builder world details: { genre, tone, timeline:[{when,event,impact}],
     // factions:[{name,kind,goal,methods,leader,relations,secret}] }. null = none.
     world: fields.world || null,
-    // Optional CYOA adventure skeleton: { premise, acts:[{title,situation,
-    // choices:[{label,outcome}]}], endings:[{name,condition,description}] }. null = none.
+    // Optional point-buy CYOA: { sheet:{premise,origins,difficulties,powers,
+    // perks,complications}, picks:{origin,difficulty,powers,perks,complications} }. null = none.
     cyoa: fields.cyoa || null,
     // Optional RPG sheet: { enabled, stats, quests, inventory, npcs, log }. null = off.
     rpg: fields.rpg || null,

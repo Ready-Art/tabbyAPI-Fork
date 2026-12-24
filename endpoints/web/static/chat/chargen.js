@@ -1261,19 +1261,23 @@ export function parseScenarioWorld(text, opts = {}) {
   };
 }
 
-// Build the chat messages for the scenario's optional CYOA pass: a branching
-// adventure skeleton (decision points with choices + consequences, and the
-// endings they lead to) grounded in the scenario and its world details. The
-// narrator runs it live — the structure steers the story, it is not a static
-// gamebook. opts: { personaName (string) }
+// Build the chat messages for the scenario's optional point-buy CYOA pass —
+// the forum-CYOA format (Worm CYOA et al.): a premise, mutually exclusive
+// ORIGINS (how the player enters the world, each with a victory condition),
+// DIFFICULTY tiers that set a limited POINT BUDGET, POWERS and PERKS that cost
+// points, and COMPLICATIONS that GRANT points (drawbacks/plot hooks, some
+// origin-gated, some repeatable). Generic — themed to THIS world's genre and
+// rules, never assumed to be superheroes/Worm. opts: { personaName (string) }
 export function buildScenarioCyoaMessages(scenario, userPrompt, opts = {}) {
   const idea = (userPrompt || "").trim();
   const system =
-    "You are an adventure designer for interactive roleplay. You plot a choose-your-own-adventure " +
-    "skeleton for an ALREADY-DEFINED scenario: ordered decision points, each with concrete branching " +
-    "choices and consequences, and the endings they lead to. Stay faithful to the given world — never " +
-    "invent a different setting or contradict it. You output ONLY a single JSON object, no prose, no " +
-    "code fences." + NAME_RULE;
+    "You are a CYOA designer for interactive roleplay. You build a POINT-BUY setup sheet for an " +
+    "ALREADY-DEFINED scenario: the player picks an origin, a difficulty (which sets their point " +
+    "budget), then spends points on powers and perks, and may take complications (drawbacks that " +
+    "grant extra points and drive the plot). The format is a GENERIC point-buy CYOA — do NOT assume " +
+    "any specific franchise (e.g. Worm/superheroes); theme every option to THIS world. Stay faithful " +
+    "to the given world — every option must fit its genre, rules and tone. You output ONLY a single " +
+    "JSON object, no prose, no code fences." + NAME_RULE;
   const parts = [`SCENARIO TITLE: ${scenario.title}`];
   if (scenario.genre) parts.push(`GENRE: ${scenario.genre}`);
   if (scenario.tone) parts.push(`TONE: ${scenario.tone}`);
@@ -1284,50 +1288,52 @@ export function buildScenarioCyoaMessages(scenario, userPrompt, opts = {}) {
   }
   const w = scenario.world || null;
   if (w && w.factions && w.factions.length) {
-    parts.push(`FACTIONS (use their stakes and conflicts):\n` + w.factions.map((f) => `- ${f.name} (${f.kind}): ${f.goal}`).join("\n"));
+    parts.push(`FACTIONS (complications should pull on their conflicts):\n` + w.factions.map((f) => `- ${f.name} (${f.kind}): ${f.goal}`).join("\n"));
   }
   if (w && w.timeline && w.timeline.length) {
-    parts.push(`WORLD TIMELINE (history the adventure can draw on):\n` +
+    parts.push(`WORLD TIMELINE (history the setup can draw on):\n` +
       w.timeline.map((t) => `- ${t.when}: ${t.event}`).join("\n"));
   }
   if (idea) parts.push(`The user's original idea: ${idea}`);
   if (opts.personaName) {
-    parts.push(`The user plays ${opts.personaName}. Never write dialogue, thoughts or actions for ${opts.personaName}; the choices are options, never decisions already made.`);
+    parts.push(`The player character is ${opts.personaName}. The powers/perks belong to them; never write their dialogue, thoughts or actions for them.`);
   }
   const schema =
     `\nReturn ONLY a JSON object with exactly these fields:\n` +
     `{\n` +
-    `  "premise": "1-2 sentences: the adventure's goal and stakes for the user — what they are trying to do and what it costs to fail",\n` +
-    `  "acts": [\n` +
-    `    {\n` +
-    `      "title": "a short name for this decision point",\n` +
-    `      "situation": "2-4 sentences: what happens, where, and which named characters are involved; written so it works whichever choice led here",\n` +
-    `      "choices": [\n` +
-    `        {"label": "a short, concrete action the user could take (present tense, what the player does)", "outcome": "1-2 sentences: the concrete consequence that follows — what changes, who reacts, what it costs or reveals"}\n` +
-    `      ]\n` +
-    `    }\n` +
+    `  "premise": "2-4 sentences: the setup — how the player comes into this world, what is at stake, and the one rule they must remember (e.g. conflict is inevitable)",\n` +
+    `  "origins": [\n` +
+    `    {"name": "a short origin name", "description": "3-6 sentences: how the player enters the world as this origin — what they are, what they keep/control, what is restricted or different for them", "victory": "1-2 sentences: this origin's win condition — what lets them 'win' or go home"}\n` +
     `  ],\n` +
-    `  "endings": [\n` +
-    `    {"name": "a short ending name", "condition": "which choices or alignments lead here", "description": "2-3 sentences: how the adventure resolves"}\n` +
+    `  "difficulties": [\n` +
+    `    {"name": "a short tier name", "points": 6, "description": "1-2 sentences: how dangerous the world is at this tier and any modifier (e.g. powers start stronger/weaker)"}\n` +
+    `  ],\n` +
+    `  "powers": [\n` +
+    `    {"name": "a short power name", "cost": 2, "description": "3-6 sentences: a significant ability that fits this world's magic/technology — what it does, its scale, its limits, how it can grow"}\n` +
+    `  ],\n` +
+    `  "perks": [\n` +
+    `    {"name": "a short perk name", "cost": 1, "description": "2-4 sentences: a minor advantage, resource, skill or protection", "origin": "an origin name this perk is restricted to, or \\"\\" for any origin"}\n` +
+    `  ],\n` +
+    `  "complications": [\n` +
+    `    {"name": "a short complication name", "points": 2, "description": "2-4 sentences: a drawback or threat that GRANTS points — a concrete plot hook with timing (who comes for the player, what goes wrong, what is owed)", "origin": "an origin name this is restricted to, or \\"\\" for any", "max": 1}\n` +
     `  ]\n` +
     `}\n` +
     `Rules:\n` +
-    `- 3-5 acts, in story order. Each act is ONE decision point with 2-3 choices.\n` +
-    `- No fake choices: every outcome must change something real (an alliance, a secret, a location, the stakes). The choices at one decision point must differ in direction and risk, not be flavors of the same move.\n` +
-    `- Diamond structure: branches diverge inside an act but reconverge at the NEXT act's situation, so every path stays coherent. Each situation must accommodate all branches that can reach it.\n` +
-    `- Ground the adventure in the world, its factions and the named cast — give cast members real roles in the decision points, and let faction conflicts drive at least one choice.\n` +
-    `- 2-4 endings keyed to the pattern of choices (not all happy, not all grim — fit the tone). The final act resolves into one of them.\n` +
-    `- The opening scene is the entry point: the first act must follow naturally from it.\n` +
-    `- Everything specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.`;
+    `- 2-4 origins, mutually exclusive, genuinely different ways into the world (e.g. dropped-in outsider, reborn native, transformed being, established local). Each restricts or enables different options.\n` +
+    `- 3-5 difficulty tiers with DIFFERENT point budgets from 0 to 12 (e.g. 12 / 9 / 6 / 3 / 0). The 0-point tier (if present) must say the player MUST take complications to earn any points, and powers start weaker.\n` +
+    `- 6-10 powers, cost 2 each, buyable multiple times only if the description says so. Distinct domains — no two powers that do the same thing. Fit the world's rules; scale them to the genre.\n` +
+    `- 8-12 perks, cost 1 each, bought once unless stated. At least 2 perks restricted to a specific origin.\n` +
+    `- 6-10 complications granting 1-4 points each. At least 2 restricted to a specific origin; 1-2 repeatable ("max": 2-3, e.g. one per faction/enemy). Every complication is a concrete story hook with a stated schedule, not a vague penalty.\n` +
+    `- Everything grounded in the world, its factions and cast; name real threats from the setting. No clichés, no purple prose, no meta-commentary about roleplay, no stock fantasy names.`;
   return [
     { role: "system", content: system },
     { role: "user", content: parts.join("\n\n") + schema },
   ];
 }
 
-// Parse the CYOA pass. Requires at least one decision point with a usable
-// choice; a truncated reply is salvaged into its complete act/ending objects
-// (partial: true).
+// Parse the point-buy sheet. Requires at least one origin, one difficulty and
+// one power; a truncated reply is salvaged into its complete objects
+// (partial: true). Costs/points are clamped to sane integers.
 export function parseScenarioCyoa(text) {
   let s = String(text || "").trim();
   s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
@@ -1335,37 +1341,88 @@ export function parseScenarioCyoa(text) {
   if (start < 0) throw new Error("No JSON object in the reply.");
   const end = s.lastIndexOf("}");
   let obj;
+  let salvaged = false;
   const cand = end > start ? s.slice(start, end + 1) : s.slice(start);
   try { obj = JSON.parse(cand); }
   catch {
     try { obj = JSON.parse(sanitizeJson(cand)); }
     catch {
+      salvaged = true;
       obj = {
         premise: "",
-        acts: salvageObjectArray(s, "acts"),
-        endings: salvageObjectArray(s, "endings"),
+        origins: salvageObjectArray(s, "origins"),
+        difficulties: salvageObjectArray(s, "difficulties"),
+        powers: salvageObjectArray(s, "powers"),
+        perks: salvageObjectArray(s, "perks"),
+        complications: salvageObjectArray(s, "complications"),
         partial: true,
       };
-      if (!obj.acts.length && !obj.endings.length) throw new Error("The reply was not valid JSON.");
+      if (!obj.origins.length && !obj.difficulties.length && !obj.powers.length &&
+          !obj.perks.length && !obj.complications.length) {
+        throw new Error("The reply was not valid JSON.");
+      }
     }
   }
   const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
-  const premise = str(obj.premise, 1000);
-  const acts = (Array.isArray(obj.acts) ? obj.acts : []).slice(0, 8).map((a) => ({
-    title: str(a && a.title, 120),
-    situation: str(a && a.situation, 2000),
-    choices: (Array.isArray(a && a.choices) ? a.choices : []).slice(0, 4).map((c) => ({
-      label: str(c && c.label, 300),
-      outcome: str(c && c.outcome, 1000),
-    })).filter((c) => c.label),
-  })).filter((a) => a.situation && a.choices.length);
-  const endings = (Array.isArray(obj.endings) ? obj.endings : []).slice(0, 6).map((e) => ({
-    name: str(e && e.name, 120),
-    condition: str(e && e.condition, 500),
-    description: str(e && e.description, 1500),
-  })).filter((e) => e.description);
-  if (!acts.length) throw new Error("The generated adventure has no usable decision points.");
-  return { premise, acts, endings, partial: !!obj.partial };
+  const int = (v, lo, hi, dflt) => {
+    const n = typeof v === "number" && isFinite(v) ? Math.round(v) : dflt;
+    return Math.max(lo, Math.min(hi, n));
+  };
+  const premise = str(obj.premise, 2000);
+  const origins = (Array.isArray(obj.origins) ? obj.origins : []).slice(0, 6).map((o) => ({
+    name: str(o && o.name, 100),
+    description: str(o && o.description, 3000),
+    victory: str(o && o.victory, 800),
+  })).filter((o) => o.name && o.description);
+  const difficulties = (Array.isArray(obj.difficulties) ? obj.difficulties : []).slice(0, 8).map((d) => ({
+    name: str(d && d.name, 100),
+    points: int(d && d.points, 0, 20, 6),
+    description: str(d && d.description, 1000),
+  })).filter((d) => d.name);
+  const powers = (Array.isArray(obj.powers) ? obj.powers : []).slice(0, 16).map((p) => ({
+    name: str(p && p.name, 100),
+    cost: int(p && p.cost, 1, 4, 2),
+    description: str(p && p.description, 3000),
+  })).filter((p) => p.name && p.description);
+  const perks = (Array.isArray(obj.perks) ? obj.perks : []).slice(0, 20).map((p) => ({
+    name: str(p && p.name, 100),
+    cost: int(p && p.cost, 1, 3, 1),
+    description: str(p && p.description, 2000),
+    origin: str(p && p.origin, 100),
+  })).filter((p) => p.name && p.description);
+  const complications = (Array.isArray(obj.complications) ? obj.complications : []).slice(0, 16).map((c) => ({
+    name: str(c && c.name, 100),
+    points: int(c && c.points, 1, 6, 2),
+    description: str(c && c.description, 2000),
+    origin: str(c && c.origin, 100),
+    max: int(c && c.max, 1, 3, 1),
+  })).filter((c) => c.name && c.description);
+  if (!origins.length) throw new Error("The generated CYOA has no origins.");
+  // A truncated reply may lose the later arrays; keep what salvaged (partial).
+  if (!salvaged) {
+    if (!difficulties.length) throw new Error("The generated CYOA has no difficulty tiers.");
+    if (!powers.length) throw new Error("The generated CYOA has no powers.");
+  }
+  return { premise, origins, difficulties, powers, perks, complications, partial: !!obj.partial };
+}
+
+// Point math for a pick set. picks: { origin, difficulty, powers:[names],
+// perks:[names], complications:[{name, times}] }. Matching is case-insensitive;
+// unknown names contribute nothing. Budget = difficulty points + complication
+// grants; spent = power + perk costs. Pure — the UI enforces gates/caps.
+export function cyoaTotals(sheet, picks) {
+  const pk = picks || {};
+  const find = (arr, name) => (arr || []).find((x) => x.name.toLowerCase() === String(name || "").toLowerCase());
+  const diff = find(sheet.difficulties, pk.difficulty);
+  let budget = diff ? diff.points : 0;
+  for (const c of pk.complications || []) {
+    const def = find(sheet.complications, c.name);
+    if (def) budget += def.points * Math.max(1, Math.min(def.max || 1, c.times || 1));
+  }
+  let spent = 0;
+  for (const name of pk.powers || []) { const p = find(sheet.powers, name); if (p) spent += p.cost; }
+  for (const name of pk.perks || []) { const p = find(sheet.perks, name); if (p) spent += p.cost; }
+  return { budget, spent, left: budget - spent };
 }
 
 // ---------------------------------------------------------------- RPG mode

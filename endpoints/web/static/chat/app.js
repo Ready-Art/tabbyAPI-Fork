@@ -2842,15 +2842,12 @@ async function generateChoices(chat) {
     "- Make the four DISTINCT in flavor and direction: e.g. one bold/confrontational, one sly/deceptive, one intimate/emotional, one reckless/curious. Not four versions of the same move.\n" +
     "- No generic filler ('look around', 'ask a question', 'continue', 'investigate'), no clichés, no numbering.\n" +
     "Respond ONLY with JSON: {\"choices\":[\"...\",\"...\",\"...\",\"...\"]}.";
-  // CYOA grounding: when the story sits at a planned decision point, the
-  // offered choices should BE its branches (adapted to the scene), not fresh
-  // inventions that steer away from the adventure.
-  const cyoa = chat.cyoa && chat.cyoa.acts && chat.cyoa.acts.length ? chat.cyoa : null;
+  // CYOA grounding: choices can leverage the player's purchased powers or
+  // play into the active complications of their point-buy build.
+  const cyoa = chat.cyoa && chat.cyoa.picks && chat.cyoa.picks.origin ? chat.cyoa : null;
   const cyoaBlock = cyoa
-    ? `Planned adventure (CYOA):\n` +
-      (cyoa.premise ? `Premise: ${cyoa.premise}\n` : "") +
-      cyoa.acts.map((a, i) => `${i + 1}. ${a.title || "Decision point"} — choices: ${(a.choices || []).map((c) => c.label).join(" / ")}`).join("\n") + "\n" +
-      `If the story is at one of these decision points, base the four choices on its planned branches (adapted to the current scene, plus one improvised wildcard). Otherwise write free choices that steer toward the next decision point.\n`
+    ? `Player's CYOA build — origin: ${cyoa.picks.origin}; powers: ${(cyoa.picks.powers || []).join(", ") || "none"}; active complications: ${(cyoa.picks.complications || []).map((c) => c.name).join(", ") || "none"}.\n` +
+      `Choices can leverage the player's purchased powers or play into the active complications.\n`
     : "";
   const user = `Story so far:\n${transcript}\n\n` +
     (universe ? `Universe: ${universe}\n` : "") + (scene ? `Scene: ${scene}\n` : "") +
@@ -4161,13 +4158,18 @@ function panelWorldDetails() {
 
 function panelCyoa() {
   const c = S.chat.cyoa;
-  const summary = c && c.acts && c.acts.length
-    ? `<p class="dim small">🔀 ${c.acts.length} decision point${c.acts.length === 1 ? "" : "s"} · ${c.endings.length} ending${c.endings.length === 1 ? "" : "s"}${c.premise ? " — " + h(c.premise.replace(/\s+/g, " ").slice(0, 140)) : ""}</p>`
-    : `<p class="dim small">No adventure structure — freeform roleplay. The Scenario Builder can plot one, or add it here.</p>`;
-  return `<h4>Adventure (CYOA)</h4>
+  const has = c && c.sheet && c.picks && c.picks.origin;
+  let summary;
+  if (has) {
+    const t = CG.cyoaTotals(c.sheet, c.picks);
+    summary = `<p class="dim small">🎲 ${h(c.picks.origin)} · ${h(c.picks.difficulty || "no difficulty")} · ${(c.picks.powers || []).length} powers · ${(c.picks.perks || []).length} perks · ${(c.picks.complications || []).length} complications · ${t.left} pts left</p>`;
+  } else {
+    summary = `<p class="dim small">No CYOA build — freeform roleplay. The Scenario Builder can generate a point-buy sheet.</p>`;
+  }
+  return `<h4>CYOA build</h4>
     ${summary}
-    <button class="secondary small" id="cyoa-edit">🔀 Edit adventure</button>
-    <p class="dim small">Optional choose-your-own-adventure skeleton: the narrator steers the story through the decision points and honors the consequences of your choices. Editing it changes the stable prefix — the next generation re-prefills it once.</p>`;
+    <button class="secondary small" id="cyoa-edit">🎲 Edit build</button>
+    <p class="dim small">Point-buy setup: origin + difficulty set your point budget; powers and perks spend it; complications grant more. Your build is injected into every prompt. Re-picking changes the stable prefix — the next generation re-prefills it once.</p>`;
 }
 
 function panelScene() {
@@ -5789,7 +5791,8 @@ function scenarioDialog() {
       <textarea id="sb-notes" rows="2" placeholder="Extra world requirements — era, tech level, magic rules, things to include or avoid…"></textarea>
       <label class="check"><input type="checkbox" id="sb-timeline" checked> Generate a world timeline (history leading to the opening)</label>
       <label class="check"><input type="checkbox" id="sb-factions" checked> Generate factions &amp; powers</label>
-      <label class="check"><input type="checkbox" id="sb-cyoa"> Build a choose-your-own-adventure structure (branching decision points + endings)</label>
+      <label class="check"><input type="checkbox" id="sb-cyoa"> Build a point-buy CYOA (origins, powers, perks, complications — spend a point budget)</label>
+      <label class="check"><input type="checkbox" id="sb-rpg"> Enable RPG mode (track stats, quests, inventory &amp; NPCs)</label>
       <label class="check"><input type="checkbox" id="sb-book" checked> Generate a detailed lorebook for this world</label>
       <label class="check"><input type="checkbox" id="sb-chars" checked> Generate characters</label>
       <label>Number of characters</label>
@@ -5798,11 +5801,12 @@ function scenarioDialog() {
       </select>
       <label>Persona (you)</label><select id="sb-pers"><option value="">— none —</option>${persOpts}</select>
       <label class="check"><input type="checkbox" id="sb-narr" checked> Narrator mode</label>
-      <p class="dim small">Builds a ready-to-play chat from your idea: a world with its history and factions, an opening scene, and (optionally) a detailed lorebook and a cast of characters — all grounded in the same scenario. The timeline and factions are injected into every prompt and editable later in Scene → World details. The optional CYOA structure gives the narrator branching decision points to steer the story through (Scene → Adventure). Uses the active chat endpoint (local server or BeaverNet). Several generations run in sequence; this can take a little while.</p>
+      <p class="dim small">Builds a ready-to-play chat from your idea: a world with its history and factions, an opening scene, and (optionally) a detailed lorebook and a cast of characters — all grounded in the same scenario. The timeline and factions are injected into every prompt and editable later in Scene → World details. The optional point-buy CYOA generates a setup sheet (origins, difficulty budgets, powers, perks, complications) for you to pick your build from before creating the chat (editable later in Scene → CYOA). Uses the active chat endpoint (local server or BeaverNet). Several generations run in sequence; this can take a little while.</p>
       <div id="sb-status" class="dim small"></div>
       <div id="sb-result" hidden>
         <div class="cg-preview"><strong id="sb-title"></strong><p id="sb-desc" class="dim small"></p></div>
       </div>
+      <div id="sb-cyoa-picker" hidden></div>
      </div>
      <div class="modal-actions">
        <button class="secondary" data-close>Cancel</button>
@@ -5813,7 +5817,8 @@ function scenarioDialog() {
      </div>`,
     { wide: true }
   );
-  let last = null; // { scenario, book, chars }
+  let last = null; // { scenario, book, chars, cyoaSheet }
+  let cyoaPicks = null; // live pick set for the generated CYOA sheet
   const status = root.querySelector("#sb-status");
   const go = root.querySelector("#sb-go");
   const again = root.querySelector("#sb-again");
@@ -5870,13 +5875,13 @@ function scenarioDialog() {
         worldPartial = world.partial;
       }
 
-      let cyoa = null;
+      let cyoaSheet = null;
       if (wantCyoa) {
-        step++; setStatus("plotting the adventure's branches…");
+        step++; setStatus("designing the point-buy CYOA sheet…");
         const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }));
         finish = cy.finish;
-        cyoa = CG.parseScenarioCyoa(cy.text);
-        cyoaPartial = cyoa.partial;
+        cyoaSheet = CG.parseScenarioCyoa(cy.text);
+        cyoaPartial = cyoaSheet.partial;
       }
 
       let book = null;
@@ -5913,20 +5918,34 @@ function scenarioDialog() {
         cgPushAvoid(CG.fingerprint(parsed));
       }
 
-      last = { scenario, book, chars, personaId, narrationMode, cyoa };
+      last = { scenario, book, chars, personaId, narrationMode, cyoaSheet };
       root.querySelector("#sb-title").textContent = scenario.title;
       const bits = [scenario.universe.replace(/\s+/g, " ").slice(0, 200)];
       const meta = [scenario.genre, scenario.tone].filter(Boolean).join(" · ");
       if (meta) bits.unshift(meta);
       if (scenario.world.timeline.length) bits.push(`🕰 ${scenario.world.timeline.length} timeline events`);
       if (scenario.world.factions.length) bits.push(`⚔ ${scenario.world.factions.map((f) => f.name).join(", ").slice(0, 160)}`);
-      if (cyoa) bits.push(`🔀 ${cyoa.acts.length} decision points · ${cyoa.endings.length} endings`);
+      if (cyoaSheet) bits.push(`🎲 CYOA: ${cyoaSheet.origins.length} origins · ${cyoaSheet.powers.length} powers · ${cyoaSheet.perks.length} perks · ${cyoaSheet.complications.length} complications`);
       if (book) bits.push(`📖 ${book.name}: ${book.entries.length} entries (${book.entries.filter((e) => e.constant).length} constant)`);
       if (chars.length) bits.push(`🎭 ${chars.map((c) => c.name).join(", ")}`);
       root.querySelector("#sb-desc").textContent = bits.join(" · ");
       root.querySelector("#sb-result").hidden = false;
+      const pickerBox = root.querySelector("#sb-cyoa-picker");
+      if (cyoaSheet) {
+        cyoaPicks = {
+          origin: "", difficulty: (cyoaSheet.difficulties[0] || {}).name || "",
+          powers: [], perks: [], complications: [],
+        };
+        pickerBox.hidden = false;
+        cyoaPicker(pickerBox, cyoaSheet, cyoaPicks);
+      } else {
+        pickerBox.hidden = true;
+        pickerBox.innerHTML = "";
+        cyoaPicks = null;
+      }
       const notes = [];
       if (scenario.partial || worldPartial || cyoaPartial || (book && book.partial)) notes.push("A reply hit the token limit — recovered what was complete; review before creating.");
+      if (cyoaSheet) notes.push("Pick your CYOA build below (origin + difficulty required, stay within budget).");
       status.textContent = notes.join(" ");
       again.hidden = false; use.hidden = false;
     } catch (e) {
@@ -5943,7 +5962,12 @@ function scenarioDialog() {
   again.addEventListener("click", run);
   use.addEventListener("click", async () => {
     if (!last) return;
-    const { scenario, book, chars, personaId, narrationMode, cyoa } = last;
+    const { scenario, book, chars, personaId, narrationMode, cyoaSheet } = last;
+    if (cyoaSheet) {
+      if (!cyoaPicks || !cyoaPicks.origin) { toast("Pick an origin for your CYOA build first.", "warn"); return; }
+      const t = CG.cyoaTotals(cyoaSheet, cyoaPicks);
+      if (t.left < 0) { toast(`CYOA build is over budget (${t.spent} spent / ${t.budget} points).`, "warn"); return; }
+    }
     use.disabled = true;
     try {
       for (const c of chars) {
@@ -5968,10 +5992,18 @@ function scenarioDialog() {
         bookIds: book ? [book.id] : [],
         universe: scenario.universe,
         world: (w && (w.genre || w.tone || w.timeline.length || w.factions.length)) ? w : null,
-        cyoa: cyoa || null,
+        cyoa: cyoaSheet ? { sheet: cyoaSheet, picks: cyoaPicks } : null,
+        rpg: root.querySelector("#sb-rpg").checked ? CG.defaultRpg(store.uid) : null,
         narrationMode,
         settings: { maxTokens: maxTokensDefault() },
       });
+      // RPG + CYOA: the chosen origin's victory condition starts as a quest.
+      if (chat.rpg && cyoaSheet && cyoaPicks && cyoaPicks.origin) {
+        const o = cyoaSheet.origins.find((x) => x.name === cyoaPicks.origin);
+        if (o && o.victory) {
+          chat.rpg.quests.push({ id: store.uid(), title: "Victory: " + o.name, status: "active", notes: [o.victory], createdAt: Date.now() });
+        }
+      }
       const pers = S.personas.find((p) => p.id === personaId) || null;
       const primary = chars[0] || null;
       const openingText = (primary && primary.firstMessage && primary.firstMessage.trim())
@@ -6073,111 +6105,124 @@ function worldEditor(chat) {
   });
 }
 
-// CYOA adventure editor (Scene tab): premise, decision points with branching
-// choices + consequences, and endings. Same structured-list pattern as the
-// world/lorebook editors.
-function cyoaEditor(chat) {
-  const c = chat.cyoa || { premise: "", acts: [], endings: [] };
-  const { root, close } = modal(
-    `<h3>Adventure structure (CYOA)</h3>
-     <div class="modal-body">
-      <label>Premise (goal + stakes)</label>
-      <textarea id="ce-premise" rows="2" placeholder="What the user is trying to do, and what it costs to fail…">${h(c.premise || "")}</textarea>
-      <h4>Decision points (in story order)</h4>
-      <div id="ce-acts"></div>
-      <button class="secondary small" id="ce-act-add">+ Add decision point</button>
-      <h4>Endings</h4>
-      <div id="ce-endings"></div>
-      <button class="secondary small" id="ce-end-add">+ Add ending</button>
-      <p class="dim small">The narrator steers the story toward the next decision point, presents its choices naturally in-scene, and honors the consequence of the path taken (improvised actions map to the closest branch). Branches should reconverge at the next decision point so every path stays coherent. Saving changes the stable prefix — the next generation re-prefills it once.</p>
-     </div>
-     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="ce-save">Save</button></div>`,
-    { wide: true }
-  );
-  const acts = JSON.parse(JSON.stringify(c.acts || []));
-  const endings = JSON.parse(JSON.stringify(c.endings || []));
-  const renderActs = () => {
-    const box = root.querySelector("#ce-acts");
-    box.innerHTML = acts.map((a, i) => `
-      <details class="entry" ${a._open ? "open" : ""}>
-        <summary>${i + 1}. ${h(a.title || "decision point")}</summary>
-        <label>Title</label><input data-a="${i}" data-f="title" value="${h(a.title || "")}">
-        <label>Situation (works whichever choice led here)</label><textarea data-a="${i}" data-f="situation" rows="3">${h(a.situation || "")}</textarea>
-        <label>Choices</label>
-        ${(a.choices || []).map((ch, j) => `
-          <div class="grid2 ce-choice">
-            <input data-a="${i}" data-c="${j}" data-f="label" value="${h(ch.label || "")}" placeholder="Action the user could take">
-            <div class="ce-avatar-btns">
-              <input data-a="${i}" data-c="${j}" data-f="outcome" value="${h(ch.outcome || "")}" placeholder="Concrete consequence" style="flex:1;min-width:0">
-              <button class="icon-btn ce-ch-del" data-a="${i}" data-c="${j}" title="Delete choice">✕</button>
-            </div>
-          </div>`).join("")}
-        <button class="secondary small ce-ch-add" data-a="${i}">+ Add choice</button>
-        <button class="secondary small ce-act-del" data-a="${i}">Delete decision point</button>
-      </details>`).join("");
-    box.querySelectorAll("[data-a][data-f]").forEach((inp) => {
-      const i = parseInt(inp.dataset.a, 10);
-      inp.addEventListener("input", () => {
-        if (inp.dataset.c !== undefined) acts[i].choices[parseInt(inp.dataset.c, 10)][inp.dataset.f] = inp.value;
-        else acts[i][inp.dataset.f] = inp.value;
+// Point-buy CYOA picker — shared by the Build scenario dialog and the Scene
+// editor. Mutates `picks` in place; re-renders on every change. Origin gates
+// perk/complication availability (gated picks are pruned on origin switch);
+// complication repeat counts clamp to their max; the meter shows the live
+// budget. Over-budget is allowed in the UI but blocks Create/Save.
+function cyoaPicker(container, sheet, picks, onChange) {
+  const find = (arr, name) => (arr || []).find((x) => x.name.toLowerCase() === String(name || "").toLowerCase());
+  const render = () => {
+    const t = CG.cyoaTotals(sheet, picks);
+    const origin = picks.origin || "";
+    const gateOk = (o) => !o || o.toLowerCase() === origin.toLowerCase();
+    const rows = (arr, kind) => (arr || []).map((x) => {
+      const gated = x.origin && !gateOk(x.origin);
+      const comp = kind === "complications" ? (picks.complications || []).find((c) => c.name.toLowerCase() === x.name.toLowerCase()) : null;
+      const checked = kind === "complications" ? !!comp : (picks[kind] || []).some((n) => n.toLowerCase() === x.name.toLowerCase());
+      const badge = kind === "complications" ? `+${x.points}` : `−${x.cost}`;
+      return `<details class="entry cyoa-opt${gated ? " gated" : ""}">
+        <summary>
+          <label class="check cyoa-check"><input type="checkbox" data-kind="${kind}" data-name="${h(x.name)}" ${checked ? "checked" : ""} ${gated ? "disabled" : ""}> ${h(x.name)}</label>
+          <span class="cyoa-cost">${badge}</span>
+          ${x.origin ? `<span class="dim small">(${h(x.origin)} only)</span>` : ""}
+          ${kind === "complications" && x.max > 1 && comp ? `<input type="number" class="cyoa-times" data-name="${h(x.name)}" min="1" max="${x.max}" value="${comp.times || 1}" title="Times taken (max ${x.max})">` : ""}
+        </summary>
+        <p class="dim small">${h(x.description)}</p>
+      </details>`;
+    }).join("");
+    const originDef = find(sheet.origins, origin);
+    container.innerHTML = `
+      ${sheet.premise ? `<p class="dim small">${h(sheet.premise)}</p>` : ""}
+      <label>Origin (pick one)</label>
+      <div class="cyoa-origins">${(sheet.origins || []).map((o) => `<button type="button" class="cyoa-origin${origin === o.name ? " active" : ""}" data-origin="${h(o.name)}">${h(o.name)}</button>`).join("")}</div>
+      ${originDef ? `<p class="dim small">${h(originDef.description)}${originDef.victory ? ` <strong>Victory:</strong> ${h(originDef.victory)}` : ""}</p>` : ""}
+      <div class="grid2">
+        <div><label>Difficulty</label><select data-diff><option value="">— pick —</option>${(sheet.difficulties || []).map((d) => `<option value="${h(d.name)}" ${picks.difficulty === d.name ? "selected" : ""}>${h(d.name)} — ${d.points} pts</option>`).join("")}</select></div>
+        <div><label>Points</label><div class="cyoa-meter${t.left < 0 ? " over" : ""}">${t.spent} spent / ${t.budget} budget — <strong>${t.left} left</strong></div></div>
+      </div>
+      <label>Powers (spend points)</label>${rows(sheet.powers, "powers") || '<p class="dim small">None.</p>'}
+      <label>Perks (spend points)</label>${rows(sheet.perks, "perks") || '<p class="dim small">None.</p>'}
+      <label>Complications (grant points — plot hooks)</label>${rows(sheet.complications, "complications") || '<p class="dim small">None.</p>'}
+    `;
+    container.querySelectorAll("[data-origin]").forEach((btn) => btn.addEventListener("click", () => {
+      picks.origin = btn.dataset.origin;
+      // Prune picks gated to a different origin.
+      picks.perks = (picks.perks || []).filter((n) => { const p = find(sheet.perks, n); return !p || gateOk(p.origin); });
+      picks.complications = (picks.complications || []).filter((c) => { const d = find(sheet.complications, c.name); return !d || gateOk(d.origin); });
+      render();
+    }));
+    const diffSel = container.querySelector("[data-diff]");
+    if (diffSel) diffSel.addEventListener("change", () => { picks.difficulty = diffSel.value; render(); });
+    container.querySelectorAll("input[type=checkbox][data-kind]").forEach((cb) => {
+      cb.closest("label").addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", () => {
+        const kind = cb.dataset.kind, name = cb.dataset.name;
+        if (kind === "complications") {
+          const i = (picks.complications || []).findIndex((c) => c.name.toLowerCase() === name.toLowerCase());
+          if (cb.checked && i < 0) (picks.complications ||= []).push({ name, times: 1 });
+          else if (!cb.checked && i >= 0) picks.complications.splice(i, 1);
+        } else {
+          const arr = (picks[kind] ||= []);
+          const i = arr.findIndex((n) => n.toLowerCase() === name.toLowerCase());
+          if (cb.checked && i < 0) arr.push(name);
+          else if (!cb.checked && i >= 0) arr.splice(i, 1);
+        }
+        render();
       });
     });
-    box.querySelectorAll(".ce-ch-add").forEach((btn) => btn.addEventListener("click", () => {
-      acts[parseInt(btn.dataset.a, 10)].choices.push({ label: "", outcome: "" });
-      renderActs();
-    }));
-    box.querySelectorAll(".ce-ch-del").forEach((btn) => btn.addEventListener("click", () => {
-      acts[parseInt(btn.dataset.a, 10)].choices.splice(parseInt(btn.dataset.c, 10), 1);
-      renderActs();
-    }));
-    box.querySelectorAll(".ce-act-del").forEach((btn) => btn.addEventListener("click", () => {
-      acts.splice(parseInt(btn.dataset.a, 10), 1);
-      renderActs();
-    }));
-  };
-  const renderEndings = () => {
-    const box = root.querySelector("#ce-endings");
-    box.innerHTML = endings.map((e, i) => `
-      <details class="entry" ${e._open ? "open" : ""}>
-        <summary>${h(e.name || "ending " + (i + 1))}</summary>
-        <label>Name</label><input data-e="${i}" data-f="name" value="${h(e.name || "")}">
-        <label>Condition (which choices lead here)</label><input data-e="${i}" data-f="condition" value="${h(e.condition || "")}">
-        <label>Description</label><textarea data-e="${i}" data-f="description" rows="2">${h(e.description || "")}</textarea>
-        <button class="secondary small ce-end-del" data-e="${i}">Delete ending</button>
-      </details>`).join("");
-    box.querySelectorAll("[data-e][data-f]").forEach((inp) => {
-      const i = parseInt(inp.dataset.e, 10);
-      inp.addEventListener("input", () => { endings[i][inp.dataset.f] = inp.value; });
+    container.querySelectorAll(".cyoa-times").forEach((inp) => {
+      inp.addEventListener("click", (e) => e.stopPropagation());
+      inp.addEventListener("change", () => {
+        const c = (picks.complications || []).find((x) => x.name.toLowerCase() === inp.dataset.name.toLowerCase());
+        const def = find(sheet.complications, inp.dataset.name);
+        if (c && def) c.times = Math.max(1, Math.min(def.max || 1, parseInt(inp.value, 10) || 1));
+        render();
+      });
     });
-    box.querySelectorAll(".ce-end-del").forEach((btn) => btn.addEventListener("click", () => {
-      endings.splice(parseInt(btn.dataset.e, 10), 1);
-      renderEndings();
-    }));
+    if (onChange) onChange(t);
   };
-  renderActs();
-  renderEndings();
-  root.querySelector("#ce-act-add").addEventListener("click", () => {
-    acts.push({ title: "", situation: "", choices: [{ label: "", outcome: "" }, { label: "", outcome: "" }], _open: true });
-    renderActs();
-  });
-  root.querySelector("#ce-end-add").addEventListener("click", () => {
-    endings.push({ name: "", condition: "", description: "", _open: true });
-    renderEndings();
-  });
-  root.querySelector("#ce-save").addEventListener("click", async () => {
-    const premise = root.querySelector("#ce-premise").value.trim();
-    const as = acts.map((a) => ({
-      title: (a.title || "").trim(),
-      situation: (a.situation || "").trim(),
-      choices: (a.choices || []).map((ch) => ({ label: (ch.label || "").trim(), outcome: (ch.outcome || "").trim() })).filter((ch) => ch.label),
-    })).filter((a) => a.situation && a.choices.length);
-    const es = endings.map((e) => ({ name: (e.name || "").trim(), condition: (e.condition || "").trim(), description: (e.description || "").trim() })).filter((e) => e.description);
-    chat.cyoa = as.length ? { premise, acts: as, endings: es } : null;
+  render();
+}
+
+// CYOA build editor (Scene tab): re-pick the build on the saved sheet.
+function cyoaEditor(chat) {
+  const c = chat.cyoa;
+  if (!c || !c.sheet) { toast("No CYOA sheet on this chat — build one with the Scenario Builder (🎬 Build scenario).", "warn", 6000); return; }
+  const picks = JSON.parse(JSON.stringify(c.picks || { origin: "", difficulty: "", powers: [], perks: [], complications: [] }));
+  const { root, close } = modal(
+    `<h3>CYOA build</h3>
+     <div class="modal-body">
+      <div id="cyoa-pick"></div>
+      <p class="dim small">Your build is injected into every prompt: the narrator honors your powers/perks and runs the complications as real threats. Re-picking changes the stable prefix — the next generation re-prefills it once.</p>
+     </div>
+     <div class="modal-actions">
+       <button class="secondary" id="cyoa-remove">Remove CYOA</button>
+       <span class="spacer"></span>
+       <button class="secondary" data-close>Cancel</button>
+       <button class="primary" id="cyoa-save">Save build</button>
+     </div>`,
+    { wide: true }
+  );
+  cyoaPicker(root.querySelector("#cyoa-pick"), c.sheet, picks);
+  root.querySelector("#cyoa-save").addEventListener("click", async () => {
+    if (!picks.origin) { toast("Pick an origin first.", "warn"); return; }
+    const t = CG.cyoaTotals(c.sheet, picks);
+    if (t.left < 0) { toast(`Over budget (${t.spent} spent / ${t.budget} points).`, "warn"); return; }
+    c.picks = picks;
     await saveChat();
     close();
     renderPanel();
     updateCtxMeter();
-    toast(chat.cyoa ? "Adventure structure saved." : "Adventure structure removed — freeform roleplay.", "ok");
+    toast("CYOA build saved.", "ok");
+  });
+  root.querySelector("#cyoa-remove").addEventListener("click", async () => {
+    chat.cyoa = null;
+    await saveChat();
+    close();
+    renderPanel();
+    updateCtxMeter();
+    toast("CYOA removed — freeform roleplay.", "ok");
   });
 }
 

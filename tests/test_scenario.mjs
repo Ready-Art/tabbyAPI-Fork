@@ -388,23 +388,33 @@ const WORLD = {
   ok(P.buildSystem(empty, [], pers, []) === bareSys, "system: empty world → legacy prompt");
 }
 
-// ---------------------------------------------------------------- CYOA prompt
+// ---------------------------------------------------------------- point-buy CYOA prompt
 
-const CYOA = {
-  premise: "Steal the debt ledger before the audit reaches the user's table.",
-  acts: [
-    { title: "The Green Table", situation: "Vessa deals the user in while Mol watches from the rail.", choices: [
-      { label: "Bet a memory to buy Vessa's trust", outcome: "Vessa slips the user a key; the House logs the debt." },
-      { label: "Accuse Mol of cheating", outcome: "Mol laughs it off but marks the user; security tightens." },
-    ] },
-    { title: "Below Deck", situation: "The ledger room floods at high tide; the Tidewardens dive it for salvage.", choices: [
-      { label: "Dive with the Tidewardens", outcome: "They share the ledger's location — for a cut." },
-      { label: "Bribe the dock guild", outcome: "The guild drains the room, but the House notices the favor." },
-    ] },
+const SHEET = {
+  premise: "You come into the drowned casino with a debt you did not incur. Conflict is inevitable.",
+  origins: [
+    { name: "Outsider", description: "Dropped onto the gangway with a hundred bucks and no history.", victory: "Survive ten years and go home." },
+    { name: "Reborn", description: "Born on the water; memories return at an age you choose.", victory: "Die an old death and wake home." },
   ],
-  endings: [
-    { name: "Clean Hands", condition: "Trusted Vessa and paid the guild", description: "The ledger burns; the user walks free with a new name." },
-    { name: "House Property", condition: "Betrayed either faction", description: "The audit finds the user; the debt is collected in memories." },
+  difficulties: [
+    { name: "World Breaker", points: 12, description: "Powers start twice as strong." },
+    { name: "Standard", points: 6, description: "Danger follows your actions." },
+    { name: "Skitter", points: 0, description: "No points; take complications to earn any. Powers start halved." },
+  ],
+  powers: [
+    { name: "Memory Deal", cost: 2, description: "Trade memories like chips; what you win you keep." },
+    { name: "Tide Sense", cost: 2, description: "Feel the water's movement through the hull." },
+    { name: "House Credit", cost: 2, description: "The casino extends you impossible credit." },
+  ],
+  perks: [
+    { name: "Blank", cost: 1, description: "Thinkers cannot read you.", origin: "" },
+    { name: "Old Hands", cost: 1, description: "You know the crew's tells.", origin: "Reborn" },
+    { name: "Fresh Face", cost: 1, description: "Nobody has a file on you.", origin: "Outsider" },
+  ],
+  complications: [
+    { name: "Marked", points: 1, description: "A faction takes your arrival personally.", origin: "", max: 3 },
+    { name: "The Audit", points: 2, description: "Mol audits your table within a week.", origin: "", max: 1 },
+    { name: "Alien Flesh", points: 2, description: "Your body is not human; the House wants it.", origin: "Outsider", max: 1 },
   ],
 };
 
@@ -413,90 +423,139 @@ const CYOA = {
   s.world = { genre: s.genre, tone: s.tone, timeline: WORLD.timeline, factions: WORLD.factions };
   const msgs = CG.buildScenarioCyoaMessages(s, "a heist on a floating casino", { personaName: "Rin" });
   ok(msgs.length === 2 && msgs[0].role === "system" && msgs[1].role === "user", "cyoa: system + user");
+  ok(msgs[0].content.includes("POINT-BUY setup sheet"), "cyoa: point-buy system");
   ok(msgs[0].content.includes("ALREADY-DEFINED scenario"), "cyoa: grounded system");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "cyoa: JSON only");
+  ok(msgs[0].content.includes("GENERIC point-buy CYOA") && msgs[0].content.includes("do NOT assume"), "cyoa: generic, not Worm-specific");
   ok(msgs[1].content.includes("The Drowned Casino"), "cyoa: title injected");
   ok(msgs[1].content.includes(s.universe), "cyoa: universe injected");
   ok(msgs[1].content.includes("Vessa — croupier"), "cyoa: cast injected");
   ok(msgs[1].content.includes("The House (criminal syndicate)"), "cyoa: factions injected");
   ok(msgs[1].content.includes("The sea rose and drowned the coast."), "cyoa: timeline injected");
-  ok(msgs[1].content.includes("The user plays Rin"), "cyoa: persona injected");
-  ok(msgs[1].content.includes("never decisions already made"), "cyoa: choices are options, not outcomes");
-  ok(msgs[1].content.includes('"premise"') && msgs[1].content.includes('"acts"') && msgs[1].content.includes('"endings"'), "cyoa: schema fields");
-  ok(msgs[1].content.includes("3-5 acts, in story order"), "cyoa: act count guidance");
-  ok(msgs[1].content.includes("No fake choices"), "cyoa: real-consequence rule");
-  ok(msgs[1].content.includes("Diamond structure"), "cyoa: reconvergence rule");
-  ok(msgs[1].content.includes("2-4 endings"), "cyoa: ending guidance");
-  ok(msgs[1].content.includes("first act must follow naturally"), "cyoa: entry point rule");
+  ok(msgs[1].content.includes("The player character is Rin"), "cyoa: persona injected");
+  for (const f of ["premise", "origins", "difficulties", "powers", "perks", "complications"]) {
+    ok(msgs[1].content.includes(`"${f}"`), `cyoa: schema has ${f}`);
+  }
+  ok(msgs[1].content.includes("2-4 origins, mutually exclusive"), "cyoa: origin guidance");
+  ok(msgs[1].content.includes("DIFFERENT point budgets from 0 to 12"), "cyoa: difficulty budgets");
+  ok(msgs[1].content.includes("MUST take complications to earn any points"), "cyoa: zero-point tier rule");
+  ok(msgs[1].content.includes("6-10 powers, cost 2 each"), "cyoa: power costs");
+  ok(msgs[1].content.includes("8-12 perks, cost 1 each"), "cyoa: perk costs");
+  ok(msgs[1].content.includes("At least 2 perks restricted to a specific origin"), "cyoa: origin-gated perks");
+  ok(msgs[1].content.includes("6-10 complications granting 1-4 points"), "cyoa: complication grants");
+  ok(msgs[1].content.includes("1-2 repeatable"), "cyoa: repeatable complications");
+  ok(msgs[1].content.includes("concrete story hook with a stated schedule"), "cyoa: complications are plot hooks");
+  ok(msgs[1].content.includes('"victory"'), "cyoa: per-origin victory");
   const bare = CG.parseScenario(JSON.stringify(SCENARIO), 2);
   const noWorld = CG.buildScenarioCyoaMessages(bare, "", {});
   ok(!noWorld[1].content.includes("FACTIONS") && !noWorld[1].content.includes("WORLD TIMELINE"), "cyoa: no world → no injection");
-  ok(!noWorld[1].content.includes("The user plays"), "cyoa: no persona → no persona block");
+  ok(!noWorld[1].content.includes("The player character is"), "cyoa: no persona → no persona block");
 }
 
-// ---------------------------------------------------------------- CYOA parse
+// ---------------------------------------------------------------- point-buy CYOA parse
 
 {
-  const c = CG.parseScenarioCyoa(JSON.stringify(CYOA));
-  ok(c.acts.length === 2 && c.endings.length === 2, "cyoa: counts parsed");
-  ok(c.premise.includes("debt ledger"), "cyoa: premise parsed");
-  ok(c.acts[0].choices.length === 2 && c.acts[0].choices[0].outcome.includes("key"), "cyoa: choices parsed");
-  ok(c.endings[0].condition.includes("Vessa"), "cyoa: ending condition parsed");
+  const c = CG.parseScenarioCyoa(JSON.stringify(SHEET));
+  ok(c.origins.length === 2 && c.difficulties.length === 3, "cyoa: origins/difficulties parsed");
+  ok(c.powers.length === 3 && c.perks.length === 3 && c.complications.length === 3, "cyoa: powers/perks/complications parsed");
+  ok(c.premise.includes("debt"), "cyoa: premise parsed");
+  ok(c.origins[0].victory.includes("ten years"), "cyoa: victory parsed");
+  ok(c.perks[1].origin === "Reborn", "cyoa: perk origin gate parsed");
+  ok(c.complications[0].max === 3, "cyoa: repeat max parsed");
   ok(!c.partial, "cyoa: complete reply not partial");
-  const fenced = "```json\n" + JSON.stringify(CYOA) + "\n```";
-  ok(CG.parseScenarioCyoa(fenced).acts.length === 2, "cyoa: code fences tolerated");
-  const capped = CG.parseScenarioCyoa(JSON.stringify({
-    premise: "x",
-    acts: Array.from({ length: 12 }, (_, i) => ({ title: "A" + i, situation: "s", choices: Array.from({ length: 6 }, (_, j) => ({ label: "c" + j, outcome: "o" })) })),
-    endings: Array.from({ length: 9 }, (_, i) => ({ name: "E" + i, condition: "c", description: "d" })),
+  const fenced = "```json\n" + JSON.stringify(SHEET) + "\n```";
+  ok(CG.parseScenarioCyoa(fenced).powers.length === 3, "cyoa: code fences tolerated");
+  // Clamps: costs 1-4, perk costs 1-3, grants 1-6, max 1-3, budgets 0-20.
+  const clamped = CG.parseScenarioCyoa(JSON.stringify({
+    ...SHEET,
+    difficulties: [{ name: "X", points: 99, description: "d" }, { name: "Y", points: -5, description: "d" }],
+    powers: [{ name: "P", cost: 9, description: "d" }],
+    perks: [{ name: "K", cost: 9, description: "d", origin: "" }],
+    complications: [{ name: "C", points: 99, description: "d", origin: "", max: 9 }],
   }));
-  ok(capped.acts.length === 8 && capped.acts[0].choices.length === 4 && capped.endings.length === 6, "cyoa: caps");
-  const filtered = CG.parseScenarioCyoa(JSON.stringify({
-    premise: "", acts: [
-      { title: "No choices", situation: "s", choices: [] },
-      { title: "No situation", situation: "", choices: [{ label: "x", outcome: "" }] },
-      { title: "Good", situation: "s", choices: [{ label: "", outcome: "" }, { label: "real", outcome: "" }] },
-    ], endings: [{ name: "", condition: "", description: "" }],
-  }));
-  ok(filtered.acts.length === 1 && filtered.acts[0].title === "Good" && filtered.endings.length === 0, "cyoa: unusable acts/endings filtered");
+  ok(clamped.difficulties[0].points === 20 && clamped.difficulties[1].points === 0, "cyoa: budget clamps");
+  ok(clamped.powers[0].cost === 4 && clamped.perks[0].cost === 3, "cyoa: cost clamps");
+  ok(clamped.complications[0].points === 6 && clamped.complications[0].max === 3, "cyoa: grant/max clamps");
+  let threwF = false;
+  try {
+    CG.parseScenarioCyoa(JSON.stringify({
+      ...SHEET,
+      origins: [{ name: "", description: "d", victory: "" }, { name: "NoDesc", description: "", victory: "" }],
+      powers: [{ name: "NoDesc", cost: 2, description: "" }],
+    }));
+  } catch { threwF = true; }
+  ok(threwF, "cyoa: unusable origins/powers filtered → throws");
   let threw = false;
-  try { CG.parseScenarioCyoa(JSON.stringify({ premise: "x", acts: [], endings: [] })); } catch { threw = true; }
-  ok(threw, "cyoa: no acts → throws");
+  try { CG.parseScenarioCyoa(JSON.stringify({ ...SHEET, origins: [] })); } catch { threw = true; }
+  ok(threw, "cyoa: no origins → throws");
+  threw = false;
+  try { CG.parseScenarioCyoa(JSON.stringify({ ...SHEET, difficulties: [] })); } catch { threw = true; }
+  ok(threw, "cyoa: no difficulties → throws");
+  threw = false;
+  try { CG.parseScenarioCyoa(JSON.stringify({ ...SHEET, powers: [] })); } catch { threw = true; }
+  ok(threw, "cyoa: no powers → throws");
   threw = false;
   try { CG.parseScenarioCyoa("no json"); } catch { threw = true; }
   ok(threw, "cyoa: no JSON → throws");
 }
 
-// Truncation salvage: cut inside the SECOND act so the first is complete.
+// Truncation salvage: cut inside the SECOND origin so the first is complete.
 {
-  const full = JSON.stringify(CYOA);
-  const cut = full.slice(0, full.indexOf('"Below Deck"') + 5);
+  const full = JSON.stringify(SHEET);
+  const cut = full.slice(0, full.indexOf('"Reborn"') + 3);
   const c = CG.parseScenarioCyoa(cut);
   ok(c.partial === true, "cyoa: truncated reply flagged partial");
-  ok(c.acts.length === 1 && c.acts[0].title === "The Green Table", "cyoa: salvage recovers complete acts only");
-  ok(c.acts[0].choices.length === 2, "cyoa: salvaged act keeps its nested choices");
+  ok(c.origins.length === 1 && c.origins[0].name === "Outsider", "cyoa: salvage recovers complete origins only");
+  ok(c.difficulties.length === 0 && c.powers.length === 0, "cyoa: later arrays lost to truncation");
+}
+
+// ---------------------------------------------------------------- point math (cyoaTotals)
+
+{
+  const sheet = CG.parseScenarioCyoa(JSON.stringify(SHEET));
+  const picks = { origin: "Outsider", difficulty: "Standard", powers: ["Memory Deal", "Tide Sense"], perks: ["Blank"], complications: [{ name: "Marked", times: 2 }, { name: "The Audit", times: 1 }] };
+  const t = CG.cyoaTotals(sheet, picks);
+  ok(t.budget === 6 + 1 * 2 + 2, "totals: budget = difficulty + grants×times");
+  ok(t.spent === 2 + 2 + 1, "totals: spent = power + perk costs");
+  ok(t.left === t.budget - t.spent, "totals: left");
+  // Case-insensitive matching; unknown names contribute nothing.
+  const t2 = CG.cyoaTotals(sheet, { ...picks, difficulty: "standard", powers: ["memory deal", "Nonexistent"], perks: ["BLANK"] });
+  ok(t2.budget === t.budget && t2.spent === 3, "totals: case-insensitive, unknown ignored");
+  // Times clamp to max; zero-point tier.
+  const t3 = CG.cyoaTotals(sheet, { origin: "Outsider", difficulty: "Skitter", powers: [], perks: [], complications: [{ name: "Marked", times: 9 }] });
+  ok(t3.budget === 3, "totals: times clamp to max (3)");
+  const t4 = CG.cyoaTotals(sheet, { origin: "Outsider", difficulty: "Skitter", powers: ["Memory Deal"], perks: [], complications: [] });
+  ok(t4.left === -2, "totals: over-budget goes negative");
+  const t5 = CG.cyoaTotals(sheet, {});
+  ok(t5.budget === 0 && t5.spent === 0, "totals: empty picks → zero");
 }
 
 // ---------------------------------------------------------------- CYOA system-prompt injection
 
 {
+  const sheet = CG.parseScenarioCyoa(JSON.stringify(SHEET));
+  const picks = { origin: "Outsider", difficulty: "Standard", powers: ["Memory Deal"], perks: ["Blank", "Fresh Face"], complications: [{ name: "Marked", times: 2 }] };
   const chat = {
-    universe: "A floating casino.", cyoa: CYOA,
+    universe: "A floating casino.", cyoa: { sheet, picks },
     narrationMode: false, settings: { emotions: false }, messages: [], activated: [], emotions: {},
   };
   const sys = P.buildSystem(chat, [], null, []);
-  ok(sys.includes("## Adventure structure (choose your own adventure)"), "system: adventure block");
-  ok(sys.includes("Premise: Steal the debt ledger"), "system: premise line");
-  ok(sys.includes("1. The Green Table — Vessa deals"), "system: numbered acts");
-  ok(sys.includes("   - Bet a memory to buy Vessa's trust → Vessa slips the user a key"), "system: choice → outcome lines");
-  ok(sys.includes("Endings:") && sys.includes("- Clean Hands (Trusted Vessa and paid the guild)"), "system: endings");
-  ok(sys.includes("never as a numbered meta menu"), "system: natural-presentation rule");
-  ok(sys.includes("map improvised actions to the closest branch"), "system: improv rule");
-  ok(sys.includes("Never choose for the user"), "system: user-agency rule");
+  ok(sys.includes("## CYOA build (the player's chosen setup)"), "system: cyoa build block");
+  ok(sys.includes("Conflict is inevitable"), "system: premise injected");
+  ok(sys.includes("Origin — Outsider: Dropped onto the gangway"), "system: origin line");
+  ok(sys.includes("Difficulty — Standard"), "system: difficulty line");
+  ok(sys.includes("- Memory Deal: Trade memories like chips"), "system: purchased power");
+  ok(!sys.includes("Tide Sense"), "system: unpurchased power excluded");
+  ok(sys.includes("- Blank: Thinkers cannot read you") && sys.includes("- Fresh Face"), "system: purchased perks");
+  ok(!sys.includes("Old Hands"), "system: unpurchased perk excluded");
+  ok(sys.includes("- Marked ×2: A faction takes your arrival personally"), "system: complication with repeat count");
+  ok(sys.includes("Victory condition: Survive ten years and go home"), "system: origin victory");
+  ok(sys.includes("never nerf or ignore them"), "system: powers honored");
+  ok(sys.includes("MUST drive the story on their stated schedule"), "system: complications are real threats");
   const bare = { ...chat, cyoa: null };
-  ok(!P.buildSystem(bare, [], null, []).includes("Adventure structure"), "system: no cyoa → no block");
-  const empty = { ...chat, cyoa: { premise: "", acts: [], endings: [] } };
-  ok(!P.buildSystem(empty, [], null, []).includes("Adventure structure"), "system: empty cyoa → no block");
+  ok(!P.buildSystem(bare, [], null, []).includes("CYOA build"), "system: no cyoa → no block");
+  const noOrigin = { ...chat, cyoa: { sheet, picks: { ...picks, origin: "" } } };
+  ok(!P.buildSystem(noOrigin, [], null, []).includes("CYOA build"), "system: no origin picked → no block");
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

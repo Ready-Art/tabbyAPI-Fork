@@ -687,3 +687,23 @@ ul.plain li { padding: 2px 0; }
 .rpg-chip { font-size: 12.5px; padding: 3px 9px; border-radius: 10px; background: var(--bg3, #1d212b); border: 1px solid var(--border, #2a2f3a); }
 .rpg-log { max-height: 180px; overflow-y: auto; font-size: 12px; line-height: 1.5; opacity: .85; }
 .rpg-log div { padding: 2px 0; border-bottom: 1px dashed var(--border, #2a2f3a); }
+
+/* ---------- Point-buy CYOA picker ---------- */
+.cyoa-origins { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.cyoa-origin {
+  padding: 6px 12px; border-radius: 9px; cursor: pointer; font-size: 13px;
+  background: var(--bg2); border: 1px solid var(--border, #2a2f3a); color: var(--fg, #e6e6e6);
+}
+.cyoa-origin:hover { border-color: var(--accent); }
+.cyoa-origin.active { background: var(--accent); color: var(--accent-fg, #14161a); border-color: var(--accent); font-weight: 600; }
+.cyoa-cost {
+  flex: 0 0 auto; margin-left: 8px; font-size: 11.5px; font-weight: 700;
+  padding: 1px 7px; border-radius: 8px; border: 1px solid var(--border, #2a2f3a);
+  font-variant-numeric: tabular-nums;
+}
+.cyoa-meter { font-size: 13.5px; padding: 7px 10px; border-radius: 8px; background: var(--bg3, #1d212b); border: 1px solid var(--border, #2a2f3a); }
+.cyoa-meter.over { border-color: var(--bad); color: var(--bad); }
+.cyoa-opt.gated { opacity: .5; }
+.cyoa-opt summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cyoa-opt summary .cyoa-check { margin: 0; }
+.cyoa-times { width: 56px; margin-left: 6px; }
