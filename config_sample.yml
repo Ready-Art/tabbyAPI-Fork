@@ -923,6 +923,13 @@ sampling:
   #   - "\\bnot\\s+(?:just|only|merely)?\\s*(?:(?!but\\b|[.?!]).){1,50}?[,;:—–-]?\\s*but\\s+(?:also\\s+)?"
   ban_regex: []
 
+  # Optional path to a YAML/JSON file of ban_regex patterns (e.g. an operator
+  # antislop list). Merged into ban_regex at config parse, exact duplicates
+  # removed (existing ban_regex order kept). Bare list, or a mapping with a
+  # 'ban_regex'/'patterns' list. Missing/unreadable file -> warning, skipped.
+  # ban_regex_file: /path/to/regex.yml
+  ban_regex_file:
+
 # Options for development and experimentation
 memory:
   # Max size of recurrent cache in system memory, in MB (default: 4096)

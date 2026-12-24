@@ -5,6 +5,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     field_validator,
+    model_validator,
 )
 from typing import List, Literal, Optional, Union
 
@@ -1210,6 +1211,54 @@ class SamplingConfig(BaseConfigModel):
             '[,;:—–-]?\\\\s*but\\\\s+(?:also\\\\s+)?"'
         ),
     )
+    ban_regex_file: Optional[str] = Field(
+        None,
+        description=(
+            "Optional path to a YAML/JSON file holding a list of ban_regex patterns\n"
+            "(e.g. an operator antislop regex list). Loaded at config parse and merged\n"
+            "into ban_regex (exact duplicates removed, existing ban_regex order kept).\n"
+            "The file may be a bare list of pattern strings or a mapping with a\n"
+            "'ban_regex' / 'patterns' list. Missing/unreadable file -> warning, skipped.\n"
+            "Per-request ban_regex and sampler override presets still take precedence."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _merge_ban_regex_file(self):
+        path = self.ban_regex_file
+        if not path:
+            return self
+        import json
+        import os
+        if not os.path.isfile(path):
+            print(f"[config] ban_regex_file not found: {path}; skipping", flush=True)
+            return self
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+            try:
+                import yaml
+                data = yaml.safe_load(text)
+            except Exception:
+                data = json.loads(text)
+            if isinstance(data, dict):
+                data = data.get("ban_regex") or data.get("patterns") or []
+            if not isinstance(data, list):
+                raise ValueError("expected a list of pattern strings")
+            pats = [p for p in data if isinstance(p, str) and p]
+        except Exception as ex:
+            print(f"[config] ban_regex_file {path} unreadable ({ex}); skipping", flush=True)
+            return self
+        merged = list(self.ban_regex or [])
+        added = 0
+        for p in pats:
+            if p not in merged:
+                merged.append(p)
+                added += 1
+        self.ban_regex = merged
+        print(f"[config] ban_regex_file {path}: +{added} patterns "
+              f"({len(merged)} total, duplicates skipped)", flush=True)
+        return self
 
 
 class LoraInstanceModel(BaseConfigModel):
