@@ -2050,7 +2050,7 @@ async function runLore(chat, chars, pers, pendingText) {
   let loreTokens = chat.messages
     .filter((m) => m.kind === "lore")
     .reduce((s, m) => s + P.estimateTokens(m.content, chat.calib), 0);
-  const budget = chat.settings.loreBudget || 1500;
+  const budget = chat.settings.loreBudget || 25000;
   for (const a of acts) {
     const msg = P.loreMessage(a, pers, chars);
     const cost = P.estimateTokens(msg.content, chat.calib);
@@ -4118,11 +4118,11 @@ function panelRpg() {
       const pct = s.max > 0 ? Math.max(0, Math.min(100, Math.round((s.cur / s.max) * 100))) : 0;
       const cls = pct <= 15 ? "crit" : pct <= 40 ? "low" : "";
       return `<div class="rpg-stat">
-        <div class="rpg-stat-head"><span>${h(s.name)}</span><span class="rpg-val">${s.cur} / ${s.max}</span></div>
+        <div class="rpg-stat-head"><span title="${h(s.meaning || "")}">${h(s.name)}</span><span class="rpg-val">${s.cur} / ${s.max}</span></div>
         <div class="rpg-bar ${cls}"><div style="width:${pct}%"></div></div>
       </div>`;
     }
-    return `<div class="rpg-stat"><div class="rpg-stat-head"><span>${h(s.name)}</span><span class="rpg-val">${s.cur}</span></div></div>`;
+    return `<div class="rpg-stat"><div class="rpg-stat-head"><span title="${h(s.meaning || "")}">${h(s.name)}</span><span class="rpg-val">${s.cur}</span></div></div>`;
   }).join("") || `<p class="dim small">No stats — add some in the sheet editor.</p>`;
   html += `<h4>Quests</h4>`;
   html += (r.quests || []).map((q) => {
@@ -4432,7 +4432,7 @@ function panelLore() {
     <h4>Activation</h4>
     <div class="grid2">
       <div><label>Scan depth (messages)</label><input type="number" data-set="loreScanDepth" data-num="1" min="1" max="20" value="${s.loreScanDepth || 4}"></div>
-      <div><label>Lore token budget</label><input type="number" data-set="loreBudget" data-num="1" min="100" max="20000" value="${s.loreBudget || 1500}"></div>
+      <div><label>Lore token budget</label><input type="number" data-set="loreBudget" data-num="1" min="100" max="100000" value="${s.loreBudget || 25000}"></div>
     </div>
     <label class="check"><input type="checkbox" data-set="loreSemantic" ${s.loreSemantic ? "checked" : ""} ${embedAvailable() ? "" : "disabled"}> Semantic activation (embeddings)${embedAvailable() ? "" : " — unavailable"}</label>
     <label class="check"><input type="checkbox" data-set="loreRerank" ${s.loreRerank ? "checked" : ""} ${rerankAvailable() ? "" : "disabled"}> Refine with reranker${rerankAvailable() ? "" : " — unavailable"}</label>
@@ -6336,6 +6336,7 @@ function rpgEditor(chat) {
           <input type="number" data-i="${i}" data-f="max" value="${s.max || 0}" title="Max (pools)" style="flex:1;min-width:0" ${s.kind !== "pool" ? "disabled" : ""}>
           <button class="icon-btn re-stat-del" data-i="${i}" title="Delete stat">✕</button>
         </div>
+        <textarea data-i="${i}" data-f="meaning" rows="2" placeholder="What this stat governs and how each level plays — bands, costs, thresholds (injected into every prompt)…" style="grid-column:1/-1">${h(s.meaning || "")}</textarea>
       </div>`, "re-stat-del");
     bind("#re-quests", quests, (q, i) => `
       <details class="entry" ${q._open ? "open" : ""}>
@@ -6386,7 +6387,7 @@ function rpgEditor(chat) {
     renderAll();
   });
   root.querySelector("#re-save").addEventListener("click", async () => {
-    r.stats = stats.map((s) => ({ ...s, name: (s.name || "").trim(), cur: Math.round(s.cur || 0), max: Math.round(s.max || 0) })).filter((s) => s.name);
+    r.stats = stats.map((s) => ({ ...s, name: (s.name || "").trim(), meaning: (s.meaning || "").trim(), cur: Math.round(s.cur || 0), max: Math.round(s.max || 0) })).filter((s) => s.name);
     r.quests = quests.map(({ _open, ...q }) => ({ ...q, title: (q.title || "").trim() })).filter((q) => q.title);
     r.inventory = inv.map((it) => ({ ...it, name: (it.name || "").trim(), qty: Math.round(it.qty || 0) })).filter((it) => it.name && it.qty > 0);
     r.npcs = npcs.map((n) => ({ ...n, name: (n.name || "").trim() })).filter((n) => n.name);

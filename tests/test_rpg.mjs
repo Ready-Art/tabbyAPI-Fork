@@ -25,6 +25,9 @@ const uid = () => "id" + (++n);
   const gold = r.stats.find((s) => s.name === "Gold");
   ok(gold.kind === "counter" && gold.cur === 0, "default: Gold counter");
   ok(r.stats.find((s) => s.name === "XP").kind === "counter", "default: XP counter");
+  ok(r.stats.every((s) => s.meaning && s.meaning.length > 20), "default: every stat has level semantics");
+  ok(hp.meaning.includes("0: downed and dying"), "default: Health bands incl. 0");
+  ok(mana.meaning.includes("0: no casting"), "default: Mana zero rule");
   ok(r.quests.length === 0 && r.inventory.length === 0 && r.npcs.length === 0 && r.log.length === 0, "default: empty lists");
   ok(new Set(r.stats.map((s) => s.id)).size === 4, "default: unique ids");
 }
@@ -44,6 +47,7 @@ const uid = () => "id" + (++n);
   ok(msgs[0].content.includes("ONLY changes justified"), "prompt: justified-changes-only system");
   ok(msgs[0].content.includes("ONLY a single JSON object"), "prompt: JSON only");
   ok(msgs[1].content.includes("Health (pool): 100/100"), "prompt: current stats injected");
+  ok(msgs[1].content.includes("Physical condition") && msgs[1].content.includes("0: no casting"), "prompt: stat meanings injected");
   ok(msgs[1].content.includes("[active] Find the ledger"), "prompt: quests injected");
   ok(msgs[1].content.includes("Brass chip ×2"), "prompt: inventory injected");
   ok(msgs[1].content.includes("Vessa (wary)"), "prompt: NPCs injected");
@@ -180,6 +184,8 @@ const UPD = {
   const chat = { universe: "U.", rpg: r, narrationMode: false, settings: { emotions: false }, messages: [], activated: [], emotions: {} };
   const note = P.rpgStateNote(chat);
   ok(note.includes("Health 84/100"), "note: pool current/max");
+  ok(note.includes("Health 84/100 — Physical condition"), "note: stat meaning rides with the value");
+  ok(note.includes("0: downed and dying"), "note: level bands injected");
   ok(note.includes("Gold 0"), "note: counter value");
   ok(note.includes("Active quests: Find the ledger"), "note: active quests only");
   ok(!note.includes("Old debt"), "note: done quests excluded");

@@ -478,7 +478,7 @@ export function defaultChatSettings() {
     loreSemantic: false,
     loreRerank: false,
     loreThreshold: 0.6,
-    loreBudget: 1500,
+    loreBudget: 25000,
     kbSemantic: true,     // knowledge base: semantic retrieval for non-fullContext docs
     kbRerank: false,
     kbThreshold: 0.5,

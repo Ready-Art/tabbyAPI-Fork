@@ -90,9 +90,9 @@ export function effectiveTopSystem(chat, globalTop) {
 export function rpgStateNote(chat) {
   const r = chat && chat.rpg;
   if (!r || !r.enabled) return "";
-  const lines = ["[RPG state — tracked by the game engine. Narrate consistently with it; never print it as a meta menu unless the player asks for their sheet.]"];
+  const lines = ["[RPG state — tracked by the game engine. Narrate by each stat's meaning at its CURRENT level (wounds, strain, prices, milestones); never print it as a meta menu unless the player asks for their sheet.]"];
   if (r.stats && r.stats.length) {
-    lines.push(r.stats.map((s) => `${s.name} ${s.cur}${s.kind === "pool" ? "/" + s.max : ""}`).join(" · "));
+    lines.push(r.stats.map((s) => `${s.name} ${s.cur}${s.kind === "pool" ? "/" + s.max : ""}${s.meaning ? " — " + s.meaning : ""}`).join("\n"));
   }
   const active = (r.quests || []).filter((q) => q.status === "active");
   if (active.length) lines.push("Active quests: " + active.map((q) => q.title).join("; "));

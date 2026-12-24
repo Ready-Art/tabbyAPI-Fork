@@ -1450,10 +1450,14 @@ export function defaultRpg(uid) {
   return {
     enabled: true,
     stats: [
-      { id: uid(), name: "Health", kind: "pool", cur: 100, max: 100 },
-      { id: uid(), name: "Mana", kind: "pool", cur: 50, max: 50 },
-      { id: uid(), name: "Gold", kind: "counter", cur: 0, max: 0 },
-      { id: uid(), name: "XP", kind: "counter", cur: 0, max: 0 },
+      { id: uid(), name: "Health", kind: "pool", cur: 100, max: 100,
+        meaning: "Physical condition. Above 75%: unhindered. 40-75%: wounded — pain, slowed, bleeding. 15-40%: badly wounded — desperate, fading stamina. Below 15%: critical — collapse risk, every exertion dangerous. 0: downed and dying; narrate incapacitation, death only if the story earns it." },
+      { id: uid(), name: "Mana", kind: "pool", cur: 50, max: 50,
+        meaning: "Magical energy. Spells cost mana (minor ~5, standard 10-20, major 30+). Below 20%: casting visibly strains. 0: no casting until it recovers." },
+      { id: uid(), name: "Gold", kind: "counter", cur: 0, max: 0,
+        meaning: "Money. Purchases must be affordable at world-appropriate prices; 0 means broke (debt is possible). Spending and income move it." },
+      { id: uid(), name: "XP", kind: "counter", cur: 0, max: 0,
+        meaning: "Experience gained by overcoming challenges. Every 100 XP is a growth milestone — narrate a new capability, reputation or rank." },
     ],
     quests: [], inventory: [], npcs: [], log: [],
   };
@@ -1472,9 +1476,9 @@ export function buildRpgUpdateMessages(ctx) {
   if (ctx.universe) parts.push(`WORLD: ${ctx.universe}`);
   if (ctx.personaName) parts.push(`The player character is ${ctx.personaName}.`);
   parts.push(
-    `CURRENT STATS:\n` +
+    `CURRENT STATS (each stat's meaning defines how its levels play and what changes it):\n` +
     ((ctx.stats && ctx.stats.length)
-      ? ctx.stats.map((s) => `- ${s.name} (${s.kind}): ${s.cur}${s.kind === "pool" ? "/" + s.max : ""}`).join("\n")
+      ? ctx.stats.map((s) => `- ${s.name} (${s.kind}): ${s.cur}${s.kind === "pool" ? "/" + s.max : ""}${s.meaning ? " — " + s.meaning : ""}`).join("\n")
       : "(none)")
   );
   parts.push(
