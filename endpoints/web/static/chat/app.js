@@ -5926,6 +5926,7 @@ async function scenarioDialog() {
   const apiCfg = {
     kind: savedApi.kind || "active",
     bnetModel: savedApi.bnetModel || (S.bnet && (S.bnet.custom || S.bnet.model)) || "beaverlite",
+    bnetCustom: savedApi.bnetCustom || (S.bnet && S.bnet.custom) || "",
     bnetKey: savedApi.bnetKey || (S.bnet && S.bnet.key) || "",
     customUrl: savedApi.customUrl || (S.custom && S.custom.url) || "",
     customKey: savedApi.customKey || (S.custom && S.custom.key) || "",
@@ -5948,10 +5949,12 @@ async function scenarioDialog() {
         <option value="custom">Custom API</option>
       </select>
       <div id="sb-api-bnet" hidden>
-        <div class="grid2">
-          <div><label>BeaverNet model</label><input id="sb-api-bnet-model" value="${h(apiCfg.bnetModel)}"></div>
-          <div><label>BeaverNet key</label><input type="password" id="sb-api-bnet-key" value="${h(apiCfg.bnetKey)}"></div>
-        </div>
+        <label>BeaverNet key</label><input type="password" id="sb-api-bnet-key" value="${h(apiCfg.bnetKey)}" placeholder="bn-…">
+        <label>Model / provider</label>
+        <select id="sb-api-bnet-model"></select>
+        <div class="row"><button class="secondary small" id="sb-api-bnet-refresh">Refresh models</button><span class="dim small" id="sb-api-bnet-status"></span></div>
+        <label>Custom model or pool (optional)</label>
+        <input id="sb-api-bnet-custom" value="${h(apiCfg.bnetCustom)}" placeholder="provider/model or @pool — overrides the dropdown">
       </div>
       <div id="sb-api-custom" hidden>
         <label>Base URL</label><input id="sb-api-custom-url" value="${h(apiCfg.customUrl)}" placeholder="https://…/v1">
@@ -6056,13 +6059,64 @@ async function scenarioDialog() {
   apiSel.value = apiCfg.kind;
   syncApiUi();
   const saveApiCfg = () => { store.setPref(S.ns, "sbApi", apiCfg).catch(() => {}); };
-  apiSel.addEventListener("change", () => { apiCfg.kind = apiSel.value; syncApiUi(); saveApiCfg(); });
+  apiSel.addEventListener("change", () => {
+    apiCfg.kind = apiSel.value; syncApiUi(); saveApiCfg();
+    if (apiCfg.kind === "bnet" && !sbModels.length) loadSbBnetModels();
+  });
   const apiBind = (id, key, isCheck) => {
     const el = root.querySelector(id);
     el.addEventListener(isCheck ? "change" : "input", () => { apiCfg[key] = isCheck ? el.checked : el.value; saveApiCfg(); });
   };
-  apiBind("#sb-api-bnet-model", "bnetModel");
-  apiBind("#sb-api-bnet-key", "bnetKey");
+  // BeaverNet model dropdown auto-populates like the Provider tab (fetched
+  // with the BUILDER key, pools first, aliases hidden, limits shown).
+  let sbModels = apiCfg.bnetKey === ((S.bnet && S.bnet.key) || "") ? (S.bnetModels || []) : [];
+  let sbModelsStatus = "";
+  const bnetModelSel = root.querySelector("#sb-api-bnet-model");
+  const bnetStatusEl = root.querySelector("#sb-api-bnet-status");
+  const renderBnetOptions = () => {
+    const seen = new Set();
+    const opts = [];
+    for (const m of sbModels || []) {
+      if (!m || !m.id || seen.has(m.id) || m.is_alias) continue;
+      seen.add(m.id); opts.push(m);
+    }
+    opts.sort((a, z) =>
+      (a.is_pool ? 0 : 1) - (z.is_pool ? 0 : 1) ||
+      (a.unstable ? 1 : 0) - (z.unstable ? 1 : 0) ||
+      String(a.id).localeCompare(String(z.id))
+    );
+    const cur = apiCfg.bnetModel || "beaverlite";
+    let html = `<option value="beaverlite" ${cur === "beaverlite" ? "selected" : ""}>Automatic (beaverlite)</option>`;
+    html += opts.map((m) => {
+      const lim = m.limits || {};
+      const info = [lim.context_length ? `ctx ${lim.context_length}` : "", lim.max_tokens ? `max ${lim.max_tokens}` : "", m.unstable ? "unstable" : ""].filter(Boolean).join(" · ");
+      return `<option value="${h(m.id)}" ${cur === m.id ? "selected" : ""}>${h(m.id)}${m.is_pool ? " (my pool)" : ""}${info ? " — " + h(info) : ""}</option>`;
+    }).join("");
+    if (cur !== "beaverlite" && !seen.has(cur)) html += `<option value="${h(cur)}" selected>${h(cur)}</option>`;
+    bnetModelSel.innerHTML = html;
+    bnetStatusEl.textContent = sbModelsStatus;
+  };
+  const loadSbBnetModels = async () => {
+    sbModelsStatus = "Loading models…";
+    renderBnetOptions();
+    try {
+      sbModels = await api.bnetModels(apiCfg.bnetKey);
+      sbModelsStatus = `${sbModels.length} models loaded`;
+    } catch (e) {
+      sbModelsStatus = "Model list failed: " + api.featureNotice(e);
+    }
+    renderBnetOptions();
+  };
+  renderBnetOptions();
+  bnetModelSel.addEventListener("change", () => { apiCfg.bnetModel = bnetModelSel.value; saveApiCfg(); });
+  root.querySelector("#sb-api-bnet-refresh").addEventListener("click", loadSbBnetModels);
+  root.querySelector("#sb-api-bnet-key").addEventListener("change", () => {
+    apiCfg.bnetKey = root.querySelector("#sb-api-bnet-key").value;
+    saveApiCfg();
+    loadSbBnetModels();
+  });
+  apiBind("#sb-api-bnet-custom", "bnetCustom");
+  if (apiCfg.kind === "bnet") loadSbBnetModels();
   apiBind("#sb-api-custom-url", "customUrl");
   apiBind("#sb-api-custom-key", "customKey");
   apiBind("#sb-api-custom-model", "customModel");
@@ -6073,7 +6127,7 @@ async function scenarioDialog() {
 
   async function run() {
     const sbTarget = apiCfg.kind === "active" ? null
-      : apiCfg.kind === "bnet" ? { kind: "bnet", model: apiCfg.bnetModel, key: apiCfg.bnetKey }
+      : apiCfg.kind === "bnet" ? { kind: "bnet", model: (apiCfg.bnetCustom || "").trim() || apiCfg.bnetModel || "beaverlite", key: apiCfg.bnetKey }
       : apiCfg.kind === "custom" ? { kind: "custom", url: apiCfg.customUrl, key: apiCfg.customKey, model: apiCfg.customModel, isFork: apiCfg.customIsFork }
       : { kind: "local" };
     if (sbTarget && sbTarget.kind === "bnet" && !(sbTarget.key || "").trim()) {
