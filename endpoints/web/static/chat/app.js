@@ -5750,9 +5750,9 @@ function generateBookDialog() {
 // One-shot JSON generation against the active endpoint (local fork or BeaverNet),
 // mirroring the character/lorebook generators: genReasoningEffort() —
 // Gemma-4 gets "none" (thought channel off), others the chat default.
-async function scenarioGen(messages) {
+async function scenarioGen(messages, want = 4096) {
   const req = {
-    messages, max_tokens: genMaxTokens(4096), temperature: 1.1, top_p: 0.95,
+    messages, max_tokens: genMaxTokens(want), temperature: 1.1, top_p: 0.95,
     frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
     reasoning_effort: genReasoningEffort(),
   };
@@ -5918,7 +5918,10 @@ function scenarioDialog() {
       let cyoaSheet = null;
       if (wantCyoa) {
         step++; setStatus("designing the point-buy CYOA sheet…");
-        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }));
+        // The sheet is the largest build output (origins + tiers + powers +
+        // perks + complications); 4096 truncated it mid-JSON and salvage lost
+        // the LAST field (complications → "None." in the picker).
+        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }), 8192);
         finish = cy.finish;
         cyoaSheet = CG.parseScenarioCyoa(cy.text);
         cyoaPartial = cyoaSheet.partial;
@@ -6172,6 +6175,9 @@ function cyoaPicker(container, sheet, picks, onChange) {
       </details>`;
     }).join("");
     const originDef = find(sheet.origins, origin);
+    // A truncated sheet loses its LAST arrays to salvage — say so instead of
+    // implying the model chose to generate nothing.
+    const noneMsg = sheet.partial ? "Lost to the token limit — Regenerate to recover." : "None.";
     container.innerHTML = `
       ${sheet.premise ? `<p class="dim small">${h(sheet.premise)}</p>` : ""}
       <label>Origin (pick one)</label>
@@ -6181,9 +6187,9 @@ function cyoaPicker(container, sheet, picks, onChange) {
         <div><label>Difficulty</label><select data-diff><option value="">— pick —</option>${(sheet.difficulties || []).map((d) => `<option value="${h(d.name)}" ${picks.difficulty === d.name ? "selected" : ""}>${h(d.name)} — ${d.points} pts</option>`).join("")}</select></div>
         <div><label>Points</label><div class="cyoa-meter${t.left < 0 ? " over" : ""}">${t.spent} spent / ${t.budget} budget — <strong>${t.left} left</strong></div></div>
       </div>
-      <label>Powers (spend points)</label>${rows(sheet.powers, "powers") || '<p class="dim small">None.</p>'}
-      <label>Perks (spend points)</label>${rows(sheet.perks, "perks") || '<p class="dim small">None.</p>'}
-      <label>Complications (grant points — plot hooks)</label>${rows(sheet.complications, "complications") || '<p class="dim small">None.</p>'}
+      <label>Powers (spend points)</label>${rows(sheet.powers, "powers") || `<p class="dim small">${noneMsg}</p>`}
+      <label>Perks (spend points)</label>${rows(sheet.perks, "perks") || `<p class="dim small">${noneMsg}</p>`}
+      <label>Complications (grant points — plot hooks)</label>${rows(sheet.complications, "complications") || `<p class="dim small">${noneMsg}</p>`}
     `;
     container.querySelectorAll("[data-origin]").forEach((btn) => btn.addEventListener("click", () => {
       picks.origin = btn.dataset.origin;

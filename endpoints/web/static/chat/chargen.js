@@ -1319,19 +1319,19 @@ export function buildScenarioCyoaMessages(scenario, userPrompt, opts = {}) {
     `{\n` +
     `  "premise": "2-4 sentences: the setup — how the player comes into this world, what is at stake, and the one rule they must remember (e.g. conflict is inevitable)",\n` +
     `  "origins": [\n` +
-    `    {"name": "a short origin name", "description": "3-6 sentences: how the player enters the world as this origin — what they are, what they keep/control, what is restricted or different for them", "victory": "1-2 sentences: this origin's win condition — what lets them 'win' or go home"}\n` +
+    `    {"name": "a short origin name", "description": "3-5 sentences: how the player enters the world as this origin — what they are, what they keep/control, what is restricted or different for them", "victory": "1-2 sentences: this origin's win condition — what lets them 'win' or go home"}\n` +
     `  ],\n` +
     `  "difficulties": [\n` +
     `    {"name": "a short tier name", "points": 6, "description": "1-2 sentences: how dangerous the world is at this tier and any modifier (e.g. powers start stronger/weaker)"}\n` +
     `  ],\n` +
     `  "powers": [\n` +
-    `    {"name": "a short power name", "cost": 2, "description": "3-6 sentences: a significant ability that fits this world's magic/technology — what it does, its scale, its limits, how it can grow"}\n` +
+    `    {"name": "a short power name", "cost": 2, "description": "2-4 sentences: a significant ability that fits this world's magic/technology — what it does, its scale, its limits, how it can grow"}\n` +
     `  ],\n` +
     `  "perks": [\n` +
-    `    {"name": "a short perk name", "cost": 1, "description": "2-4 sentences: a minor advantage, resource, skill or protection", "origin": "an origin name this perk is restricted to, or \\"\\" for any origin"}\n` +
+    `    {"name": "a short perk name", "cost": 1, "description": "1-3 sentences: a minor advantage, resource, skill or protection", "origin": "an origin name this perk is restricted to, or \\"\\" for any origin"}\n` +
     `  ],\n` +
     `  "complications": [\n` +
-    `    {"name": "a short complication name", "points": 2, "description": "2-4 sentences: a drawback or threat that GRANTS points — a concrete plot hook with timing (who comes for the player, what goes wrong, what is owed)", "origin": "an origin name this is restricted to, or \\"\\" for any", "max": 1}\n` +
+    `    {"name": "a short complication name", "points": 2, "description": "2-3 sentences: a drawback or threat that GRANTS points — a concrete plot hook with timing (who comes for the player, what goes wrong, what is owed)", "origin": "an origin name this is restricted to, or \\"\\" for any", "max": 1}\n` +
     `  ]\n` +
     `}\n` +
     `Rules:\n` +
