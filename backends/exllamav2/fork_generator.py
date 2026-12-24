@@ -3828,6 +3828,14 @@ class ExLlamaV2ForkGeneratorAsync:
             slot.cache_valid = False
             slot.cached_ids = None
         cached = slot.cached_ids if slot.cache_valid else None
+        # EXL2_PROMPT_REUSE=0 (opt-in isolation, default ON): force a full reset +
+        # re-prefill every turn on the BATCH path too (the scalar gate at the solo
+        # job never covered max_batch_size>1). Bypasses hot reuse / boundary restore
+        # / partial / clone / cold restore. A/B tool to pin whether multi-turn
+        # degeneration lives in the reuse path vs elsewhere.
+        _reuse_off = os.environ.get("EXL2_PROMPT_REUSE", "1") == "0"
+        if _reuse_off:
+            cached = None
         reuse = False
         why = None
         restored = False
@@ -3934,7 +3942,7 @@ class ExLlamaV2ForkGeneratorAsync:
         cold_restored = False
         if not reuse and not restored:
             min_len = int(os.environ.get("EXL2_BATCH_CLONE_MIN", "512"))
-            clone_on = os.environ.get("EXL2_BATCH_KV_CLONE", "1") != "0"
+            clone_on = os.environ.get("EXL2_BATCH_KV_CLONE", "1") != "0" and not _reuse_off
             if _pool_mode:
                 # Pool: cross-slot clone / own-partial rewind ride the row-path ring
                 # snapshots + physical copy, not wired for pages yet -> re-prefill.
@@ -3983,7 +3991,7 @@ class ExLlamaV2ForkGeneratorAsync:
             # idle lineage evicted earlier matches this prompt; H2D its K/V + MTP
             # shadow back instead of re-prefilling.
             cold = (self._cold_store.match(ids_cpu, min_len, lora_id=job_lid, salt=job_salt)
-                    if self.offload_enabled else None)
+                    if self.offload_enabled and not _reuse_off else None)
             p_cold = cold[2] if cold is not None else 0
             if self.offload_enabled:
                 # Longest restorable prefix wins (prefill cost dominates copy cost);
@@ -4212,8 +4220,10 @@ class ExLlamaV2ForkGeneratorAsync:
             else:
                 # ANY full from-scratch prefill over the cap is blocked (brand-new
                 # prompts included). Gate BEFORE any mutation so a corrected retry
-                # still reuses a live lineage.
-                self._reprocess_gate(n_prompt, why, job=job)
+                # still reuses a live lineage. The EXL2_PROMPT_REUSE=0 A/B forces a
+                # full re-prefill every turn by design -> exempt it from the strike.
+                if not _reuse_off:
+                    self._reprocess_gate(n_prompt, why, job=job)
                 self._offload_slot(slot, r)
                 pg.mtp_reset_row(r)
                 start = 0
