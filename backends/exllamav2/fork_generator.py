@@ -3853,6 +3853,28 @@ class ExLlamaV2ForkGeneratorAsync:
                     f"MP MTP prompt cache hit (slot {r}): reusing {start} tokens, "
                     f"prefilling {n_prompt - start} new"
                 )
+            elif (prefix_ok and m == n_prompt and n_prompt < clen
+                    and not self._hybrid
+                    and max(0, n_prompt - 1 - (getattr(self.tp_group.model.config,
+                                                       "sliding_window", 0) or 0))
+                    >= pg.cache.window_begs[r]):
+                # Exact restart of a strict prefix of the lineage (a fresh
+                # request on a conversation whose slot grew past it): the
+                # live ring still covers the prompt, so rewind to
+                # n_prompt-1 and rewrite the last token instead of
+                # re-prefilling. The boundary branch below requires
+                # n_prompt >= prompt_boundary; this covers shorter prompts.
+                # (The REGEX-on A/B request hit exactly this: the first
+                # exact restart after growth re-prefilled 20k tokens.)
+                start = n_prompt - 1
+                pg.truncate_row(r, start)
+                prefill_ids = ids_cpu[:, start:]
+                restored = True
+                xlogger.info(
+                    f"MP MTP prompt cache restore (slot {r}): rewound to "
+                    f"strict prefix {n_prompt}, prefilling 1 re-rendered "
+                    f"token"
+                )
             elif (slot.prompt_boundary > 0
                     and (n_prompt > slot.prompt_boundary
                          or (n_prompt == slot.prompt_boundary
