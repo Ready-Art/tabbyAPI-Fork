@@ -83,6 +83,24 @@ export function effectiveTopSystem(chat, globalTop) {
   return own || (globalTop || "").trim();
 }
 
+// Ephemeral RPG state note — ALWAYS depth0 (appended to the final user message
+// by buildRequest), never in the stable system prefix: the sheet changes every
+// turn, and putting it in buildSystem would re-prefill the whole chat. Compact
+// current state so the narrator stays consistent with the engine's numbers.
+export function rpgStateNote(chat) {
+  const r = chat && chat.rpg;
+  if (!r || !r.enabled) return "";
+  const lines = ["[RPG state — tracked by the game engine. Narrate consistently with it; never print it as a meta menu unless the player asks for their sheet.]"];
+  if (r.stats && r.stats.length) {
+    lines.push(r.stats.map((s) => `${s.name} ${s.cur}${s.kind === "pool" ? "/" + s.max : ""}`).join(" · "));
+  }
+  const active = (r.quests || []).filter((q) => q.status === "active");
+  if (active.length) lines.push("Active quests: " + active.map((q) => q.title).join("; "));
+  if (r.inventory && r.inventory.length) lines.push("Inventory: " + r.inventory.map((it) => `${it.name} ×${it.qty}`).join(", "));
+  if (r.npcs && r.npcs.length) lines.push("NPCs met: " + r.npcs.map((n) => `${n.name} (${n.disposition || "neutral"})`).join(", "));
+  return lines.join("\n");
+}
+
 export function buildSystem(chat, characters, persona, books, kbSystem = "", topSystem = "") {
   // The top prompt sits ABOVE everything — including a full systemOverride.
   const top = topSystem && topSystem.trim()
@@ -97,7 +115,47 @@ export function buildSystem(chat, characters, persona, books, kbSystem = "", top
     "You are the roleplay engine for an interactive story. Stay in character at all times; never break the fourth wall, never mention being an AI."
   );
   if (chat.universe && chat.universe.trim()) {
-    blocks.push(`## Universe\n${m(chat.universe)}`);
+    const w = chat.world || {};
+    const meta = [w.genre && `Genre: ${w.genre}`, w.tone && `Tone: ${w.tone}`].filter(Boolean).join(". ");
+    blocks.push(`## Universe\n${meta ? meta + "\n" : ""}${m(chat.universe)}`);
+  }
+  // Scenario-builder world details: history that shaped the present, and the
+  // powers competing inside it. Stable-prefix content like the universe.
+  const world = chat.world;
+  if (world && world.timeline && world.timeline.length) {
+    blocks.push(`## World timeline (history that shaped the present)\n` + world.timeline.map((t) =>
+      m(`- ${t.when}: ${t.event}${t.impact ? " Now: " + t.impact : ""}`)).join("\n"));
+  }
+  if (world && world.factions && world.factions.length) {
+    blocks.push(`## Factions\n` + world.factions.map((f) =>
+      m(`- ${f.name}${f.kind ? ` (${f.kind})` : ""}: ${f.goal}` +
+        (f.methods ? ` Methods: ${f.methods}` : "") +
+        (f.leader ? ` Leader: ${f.leader}.` : "") +
+        (f.relations ? ` Relations: ${f.relations}` : "") +
+        (f.secret ? ` Secret (hidden — let it surface only through play): ${f.secret}` : ""))).join("\n"));
+  }
+  // Optional CYOA skeleton: the narrator steers the story through these
+  // decision points live (progress is tracked from the history, not a counter).
+  const cyoa = chat.cyoa;
+  if (cyoa && cyoa.acts && cyoa.acts.length) {
+    const lines = [];
+    if (cyoa.premise) lines.push(`Premise: ${m(cyoa.premise)}`);
+    cyoa.acts.forEach((a, i) => {
+      lines.push(`${i + 1}. ${a.title || "Decision point"} — ${m(a.situation)}`);
+      for (const c of a.choices || []) lines.push(`   - ${m(c.label)} → ${m(c.outcome)}`);
+    });
+    if (cyoa.endings && cyoa.endings.length) {
+      lines.push(`Endings:`);
+      for (const e of cyoa.endings) lines.push(`- ${e.name || "Ending"} (${m(e.condition)}): ${m(e.description)}`);
+    }
+    lines.push(
+      `Run this as a choose-your-own adventure: steer the story toward the next decision point it has not reached yet ` +
+      `(track progress from the history). Present its choices naturally through the scene and NPCs — never as a numbered meta menu. ` +
+      `When the user takes a path (or improvises), honor the matching consequence — map improvised actions to the closest branch — ` +
+      `and move the story on to the next decision point. Never choose for the user. After the final decision point, resolve into ` +
+      `the ending that best fits the choices made.`
+    );
+    blocks.push(`## Adventure structure (choose your own adventure)\n` + lines.join("\n"));
   }
   if (chat.narrationMode) {
     blocks.push(`## Narration\n${m(chat.narrationPrompt || DEFAULT_NARRATION)}`);

@@ -1939,6 +1939,8 @@ function ctxStats() {
   }
   // Ephemeral persona breakthrough block (depth0, pure).
   used += P.estimateTokens(PB.breakthroughBlock(S.chat, cast(), slot), S.chat.calib);
+  // Ephemeral RPG state note (depth0, pure).
+  used += P.estimateTokens(P.rpgStateNote(S.chat), S.chat.calib);
   const budget = P.contextBudget(S.info, S.chat, activeContextLen());
   return { used, budget };
 }
@@ -1994,7 +1996,7 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbN
   const slot = C.assistantReplyCount(chat) + 1;
   const personaNote = PB.breakthroughBlock(
     chat, chars, slot, (t) => P.macros(t, { persona: pers, characters: chars }));
-  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote].filter(Boolean).join("\n\n");
+  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat)].filter(Boolean).join("\n\n");
   if (extra) {
     const last = body.messages[body.messages.length - 1];
     if (last && last.role === "user" && typeof last.content === "string") {
@@ -2687,6 +2689,11 @@ async function generate() {
       }
     })();
   }
+  // Opt-in RPG bookkeeping: one short post-reply pass updates the sheet from
+  // what actually happened (best-effort, never blocks/breaks the reply).
+  if (!errored && !continued && asst && asst.content && chat.rpg && chat.rpg.enabled) {
+    void runRpgUpdate(chat, asst);
+  }
   if (!errored && !continued && asst && asst.content && chat.settings.ttsAuto && ttsAvailable()) speakMessage(asst);
   if (!errored && !continued) autoImages();
 }
@@ -2835,9 +2842,20 @@ async function generateChoices(chat) {
     "- Make the four DISTINCT in flavor and direction: e.g. one bold/confrontational, one sly/deceptive, one intimate/emotional, one reckless/curious. Not four versions of the same move.\n" +
     "- No generic filler ('look around', 'ask a question', 'continue', 'investigate'), no clichés, no numbering.\n" +
     "Respond ONLY with JSON: {\"choices\":[\"...\",\"...\",\"...\",\"...\"]}.";
+  // CYOA grounding: when the story sits at a planned decision point, the
+  // offered choices should BE its branches (adapted to the scene), not fresh
+  // inventions that steer away from the adventure.
+  const cyoa = chat.cyoa && chat.cyoa.acts && chat.cyoa.acts.length ? chat.cyoa : null;
+  const cyoaBlock = cyoa
+    ? `Planned adventure (CYOA):\n` +
+      (cyoa.premise ? `Premise: ${cyoa.premise}\n` : "") +
+      cyoa.acts.map((a, i) => `${i + 1}. ${a.title || "Decision point"} — choices: ${(a.choices || []).map((c) => c.label).join(" / ")}`).join("\n") + "\n" +
+      `If the story is at one of these decision points, base the four choices on its planned branches (adapted to the current scene, plus one improvised wildcard). Otherwise write free choices that steer toward the next decision point.\n`
+    : "";
   const user = `Story so far:\n${transcript}\n\n` +
     (universe ? `Universe: ${universe}\n` : "") + (scene ? `Scene: ${scene}\n` : "") +
     (present.length ? `Characters present: ${present.join(", ")}\n` : "") +
+    cyoaBlock +
     `Write 4 enticing, scene-specific next-action choices for the player — varied, vivid, and full of consequence.`;
   const req = {
     messages: [{ role: "system", content: sys }, { role: "user", content: user }],
@@ -2858,6 +2876,44 @@ function chooseOption(text) {
   $("input").value = text;
   autoGrow();
   send();
+}
+
+// RPG bookkeeping pass: read the latest exchange, apply justified sheet
+// changes. Mirrors the choices feature — one short generation, best-effort.
+async function generateRpgUpdate(chat, asst) {
+  const pers = persona();
+  const r = chat.rpg;
+  const ctx = {
+    stats: r.stats, quests: r.quests, inventory: r.inventory, npcs: r.npcs,
+    universe: (chat.universe || "").slice(0, 400),
+    personaName: pers ? pers.name : "",
+    transcript: sceneTranscript(chat, 1800),
+  };
+  const req = {
+    messages: CG.buildRpgUpdateMessages(ctx),
+    max_tokens: genMaxTokens(1200), temperature: 0.3, top_p: 0.95,
+    seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
+  };
+  const resp = await llmOnce(req);
+  const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
+  const text = (msg && (msg.content || msg.reasoning_content)) || "";
+  return CG.parseRpgUpdate(text);
+}
+
+async function runRpgUpdate(chat, asst) {
+  try {
+    const upd = await generateRpgUpdate(chat, asst);
+    // The chat may have switched while the pass was in flight.
+    if (S.chat !== chat || !chat.rpg || !chat.rpg.enabled) return;
+    const res = CG.applyRpgUpdate(chat.rpg, upd, store.uid);
+    if (res.changed) {
+      await saveChat();
+      if (S.chat === chat) { renderPanel(); updateCtxMeter(); }
+    }
+    if (res.hpZero) toast("Health reached 0 — the story should reflect it.", "warn", 7000);
+  } catch (e) {
+    toast("RPG update failed: " + (e && e.message ? e.message : "endpoint error"), "warn", 6000);
+  }
 }
 
 // Full character profile grounded in the scene context (the character generator
@@ -3219,6 +3275,9 @@ async function continueStory(auto = false) {
       personaId: chat.personaId,
       bookIds: [...(chat.bookIds || [])],
       universe: chat.universe,
+      world: chat.world ? JSON.parse(JSON.stringify(chat.world)) : null,
+      cyoa: chat.cyoa ? JSON.parse(JSON.stringify(chat.cyoa)) : null,
+      rpg: chat.rpg ? JSON.parse(JSON.stringify(chat.rpg)) : null,
       narrationMode: chat.narrationMode,
       narrationPrompt: chat.narrationPrompt,
       settings: JSON.parse(JSON.stringify(chat.settings)),
@@ -3637,7 +3696,7 @@ function logprobInspector(m) {
 // ---------------------------------------------------------------- right panel
 
 const PANEL_TABS = [
-  ["scene", "Scene"], ["cast", "Cast"], ["samplers", "Samplers"], ["rules", "Rules"],
+  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["samplers", "Samplers"], ["rules", "Rules"],
   ["lore", "Lore"], ["knowledge", "Knowledge"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
@@ -3665,7 +3724,7 @@ function renderPanel() {
     return;
   }
   const renderers = {
-    scene: panelScene, cast: panelCast, samplers: panelSamplers, rules: panelRules,
+    scene: panelScene, cast: panelCast, rpg: panelRpg, samplers: panelSamplers, rules: panelRules,
     lore: panelLore, knowledge: panelKnowledge, images: panelImages, voice: panelVoice, provider: panelProvider,
     advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
   };
@@ -4039,6 +4098,78 @@ function openInFiles(serverId, path) {
   void openFilePath(path);
 }
 
+function panelRpg() {
+  const r = S.chat.rpg;
+  const on = !!(r && r.enabled);
+  let html = `<h4>RPG mode</h4>
+    <label class="check"><input type="checkbox" id="rpg-enable" ${on ? "checked" : ""}> Track stats, quests, inventory &amp; NPCs</label>
+    <p class="dim small">When on, a short game-engine pass after each reply updates the sheet from what actually happened in the story, and the current state rides along with every turn (cache-safe, never re-prefills). The narrator plays by the numbers.</p>`;
+  if (!on) {
+    if (r) html += `<p class="dim small">The sheet is kept while disabled — re-enable to resume where you left off.</p>`;
+    return html;
+  }
+  html += `<button class="secondary small" id="rpg-edit">✎ Edit sheet</button>`;
+  html += `<h4>Stats</h4>`;
+  html += (r.stats || []).map((s) => {
+    if (s.kind === "pool") {
+      const pct = s.max > 0 ? Math.max(0, Math.min(100, Math.round((s.cur / s.max) * 100))) : 0;
+      const cls = pct <= 15 ? "crit" : pct <= 40 ? "low" : "";
+      return `<div class="rpg-stat">
+        <div class="rpg-stat-head"><span>${h(s.name)}</span><span class="rpg-val">${s.cur} / ${s.max}</span></div>
+        <div class="rpg-bar ${cls}"><div style="width:${pct}%"></div></div>
+      </div>`;
+    }
+    return `<div class="rpg-stat"><div class="rpg-stat-head"><span>${h(s.name)}</span><span class="rpg-val">${s.cur}</span></div></div>`;
+  }).join("") || `<p class="dim small">No stats — add some in the sheet editor.</p>`;
+  html += `<h4>Quests</h4>`;
+  html += (r.quests || []).map((q) => {
+    const note = q.notes && q.notes.length ? q.notes[q.notes.length - 1] : "";
+    return `<div class="rpg-quest"><span class="rpg-qstatus ${q.status}">${q.status}</span><span>${h(q.title)}${note ? ` <span class="rpg-qnote">— ${h(note)}</span>` : ""}</span></div>`;
+  }).join("") || `<p class="dim small">No quests yet — they appear as the story establishes them.</p>`;
+  html += `<h4>Inventory</h4>`;
+  html += (r.inventory || []).length
+    ? `<div class="rpg-chips">${r.inventory.map((it) => `<span class="rpg-chip" title="${h(it.note || "")}">${h(it.name)} ×${it.qty}</span>`).join("")}</div>`
+    : `<p class="dim small">Empty.</p>`;
+  html += `<h4>NPCs met</h4>`;
+  html += (r.npcs || []).length
+    ? `<div class="rpg-chips">${r.npcs.map((n) => `<span class="rpg-chip" title="${h([n.role, n.note].filter(Boolean).join(" — "))}">${h(n.name)} · ${h(n.disposition || "neutral")}</span>`).join("")}</div>`
+    : `<p class="dim small">Nobody tracked yet.</p>`;
+  html += `<h4>Recent changes</h4>`;
+  html += (r.log || []).length
+    ? `<div class="rpg-log">${r.log.slice(0, 30).map((l) => `<div>${h(l.text)}</div>`).join("")}</div>`
+    : `<p class="dim small">Nothing yet — changes land here after each reply.</p>`;
+  return html;
+}
+
+function panelWorldDetails() {
+  const w = S.chat.world;
+  const meta = w ? [w.genre, w.tone].filter(Boolean).join(" · ") : "";
+  const tl = w && w.timeline ? w.timeline.length : 0;
+  const fc = w && w.factions ? w.factions.length : 0;
+  const bits = [];
+  if (meta) bits.push(h(meta));
+  if (tl) bits.push(`🕰 ${tl} timeline event${tl === 1 ? "" : "s"}`);
+  if (fc) bits.push(`⚔ ${fc} faction${fc === 1 ? "" : "s"}: ${h(w.factions.map((f) => f.name).join(", "))}`);
+  const summary = bits.length
+    ? `<p class="dim small">${bits.join(" — ")}</p>`
+    : `<p class="dim small">No timeline or factions yet — the Scenario Builder can generate them, or add them here.</p>`;
+  return `<h4>World details</h4>
+    ${summary}
+    <button class="secondary small" id="world-edit">🌍 Edit timeline &amp; factions</button>
+    <p class="dim small">Injected into the system prompt after the universe: history that shaped the present, and the powers competing inside it. Editing them changes the stable prefix — the next generation re-prefills it once.</p>`;
+}
+
+function panelCyoa() {
+  const c = S.chat.cyoa;
+  const summary = c && c.acts && c.acts.length
+    ? `<p class="dim small">🔀 ${c.acts.length} decision point${c.acts.length === 1 ? "" : "s"} · ${c.endings.length} ending${c.endings.length === 1 ? "" : "s"}${c.premise ? " — " + h(c.premise.replace(/\s+/g, " ").slice(0, 140)) : ""}</p>`
+    : `<p class="dim small">No adventure structure — freeform roleplay. The Scenario Builder can plot one, or add it here.</p>`;
+  return `<h4>Adventure (CYOA)</h4>
+    ${summary}
+    <button class="secondary small" id="cyoa-edit">🔀 Edit adventure</button>
+    <p class="dim small">Optional choose-your-own-adventure skeleton: the narrator steers the story through the decision points and honors the consequences of your choices. Editing it changes the stable prefix — the next generation re-prefills it once.</p>`;
+}
+
 function panelScene() {
   const s = S.chat.settings;
   const persOptions = S.personas.map((p) => `<option value="${p.id}" ${S.chat.personaId === p.id ? "selected" : ""}>${h(p.name)}</option>`).join("");
@@ -4046,6 +4177,8 @@ function panelScene() {
     <h4>Scene</h4>
     <label>Universe</label>
     <textarea data-set="universe" rows="4" placeholder="The world the roleplay takes place in…">${h(S.chat.universe)}</textarea>
+    ${panelWorldDetails()}
+    ${panelCyoa()}
     <label>Persona (you)</label>
     <select data-set="personaId"><option value="">— none —</option>${persOptions}</select>
     <label>Tags</label>
@@ -4904,6 +5037,17 @@ function bindPanel(body) {
     if (customActive() && customBase() && !S.customLoaded && !S.customLoading) refreshCustomModels();
   }
   on("narration-reset", async () => { S.chat.narrationPrompt = ""; await saveChat(); renderPanel(); });
+  on("world-edit", () => worldEditor(S.chat));
+  on("cyoa-edit", () => cyoaEditor(S.chat));
+  on("rpg-enable", async () => {
+    const cb = body.querySelector("#rpg-enable");
+    if (!S.chat.rpg) S.chat.rpg = CG.defaultRpg(store.uid);
+    else S.chat.rpg.enabled = cb.checked;
+    await saveChat();
+    renderPanel();
+    updateCtxMeter();
+  });
+  on("rpg-edit", () => rpgEditor(S.chat));
   const topGlobal = body.querySelector("#top-global");
   if (topGlobal) topGlobal.addEventListener("change", async () => {
     S.topSystem = topGlobal.value;
@@ -5617,13 +5761,35 @@ async function scenarioGen(messages) {
   return { text, finish };
 }
 
+const SB_GENRES = [
+  "Fantasy", "Dark fantasy", "Sci-fi", "Space opera", "Cyberpunk", "Steampunk",
+  "Post-apocalyptic", "Urban fantasy", "Modern", "Historical", "Horror",
+  "Mystery / noir", "Western", "Comedy",
+];
+const SB_TONES = [
+  "Dark & gritty", "Hopeful & warm", "Lighthearted", "Tense / thriller",
+  "Romantic", "Melancholic", "Epic & sweeping", "Satirical",
+];
+
 function scenarioDialog() {
   const persOpts = S.personas.map((p) => `<option value="${p.id}">${h(p.name)}</option>`).join("");
+  const genreOpts = SB_GENRES.map((g) => `<option value="${h(g)}">${h(g)}</option>`).join("");
+  const toneOpts = SB_TONES.map((t) => `<option value="${h(t)}">${h(t)}</option>`).join("");
   const { root, close } = modal(
     `<h3>Build a scenario</h3>
      <div class="modal-body">
       <label>Your scenario idea</label>
       <textarea id="sb-prompt" rows="3" placeholder="e.g. a heist on a floating casino during a storm; a border outpost where the dead send letters"></textarea>
+      <div class="grid2">
+        <div><label>Genre</label><select id="sb-genre"><option value="">— from the idea —</option>${genreOpts}<option value="__custom">Custom…</option></select></div>
+        <div><label>Tone</label><select id="sb-tone"><option value="">— from the idea —</option>${toneOpts}</select></div>
+      </div>
+      <input id="sb-genre-custom" placeholder="Custom genre (e.g. gaslamp fantasy, dieselpunk war)" hidden>
+      <label>World notes (optional)</label>
+      <textarea id="sb-notes" rows="2" placeholder="Extra world requirements — era, tech level, magic rules, things to include or avoid…"></textarea>
+      <label class="check"><input type="checkbox" id="sb-timeline" checked> Generate a world timeline (history leading to the opening)</label>
+      <label class="check"><input type="checkbox" id="sb-factions" checked> Generate factions &amp; powers</label>
+      <label class="check"><input type="checkbox" id="sb-cyoa"> Build a choose-your-own-adventure structure (branching decision points + endings)</label>
       <label class="check"><input type="checkbox" id="sb-book" checked> Generate a detailed lorebook for this world</label>
       <label class="check"><input type="checkbox" id="sb-chars" checked> Generate characters</label>
       <label>Number of characters</label>
@@ -5632,7 +5798,7 @@ function scenarioDialog() {
       </select>
       <label>Persona (you)</label><select id="sb-pers"><option value="">— none —</option>${persOpts}</select>
       <label class="check"><input type="checkbox" id="sb-narr" checked> Narrator mode</label>
-      <p class="dim small">Builds a ready-to-play chat from your idea: a world, an opening scene, and (optionally) a detailed lorebook and a cast of characters — all grounded in the same scenario. Uses the active chat endpoint (local server or BeaverNet). Several generations run in sequence; this can take a little while.</p>
+      <p class="dim small">Builds a ready-to-play chat from your idea: a world with its history and factions, an opening scene, and (optionally) a detailed lorebook and a cast of characters — all grounded in the same scenario. The timeline and factions are injected into every prompt and editable later in Scene → World details. The optional CYOA structure gives the narrator branching decision points to steer the story through (Scene → Adventure). Uses the active chat endpoint (local server or BeaverNet). Several generations run in sequence; this can take a little while.</p>
       <div id="sb-status" class="dim small"></div>
       <div id="sb-result" hidden>
         <div class="cg-preview"><strong id="sb-title"></strong><p id="sb-desc" class="dim small"></p></div>
@@ -5655,6 +5821,9 @@ function scenarioDialog() {
   const charsCb = root.querySelector("#sb-chars");
   const countSel = root.querySelector("#sb-count");
   charsCb.addEventListener("change", () => { countSel.disabled = !charsCb.checked; });
+  const genreSel = root.querySelector("#sb-genre");
+  const genreCustom = root.querySelector("#sb-genre-custom");
+  genreSel.addEventListener("change", () => { genreCustom.hidden = genreSel.value !== "__custom"; });
 
   async function run() {
     const idea = root.querySelector("#sb-prompt").value;
@@ -5664,18 +5833,51 @@ function scenarioDialog() {
     const pers = S.personas.find((p) => p.id === personaId) || null;
     const personaName = pers ? pers.name : "";
     const narrationMode = root.querySelector("#sb-narr").checked;
+    const genre = genreSel.value === "__custom" ? genreCustom.value.trim() : genreSel.value;
+    const tone = root.querySelector("#sb-tone").value;
+    const worldNotes = root.querySelector("#sb-notes").value;
+    const wantTimeline = root.querySelector("#sb-timeline").checked;
+    const wantFactions = root.querySelector("#sb-factions").checked;
+    const wantCyoa = root.querySelector("#sb-cyoa").checked;
     last = null;
     go.disabled = true; again.hidden = true; use.hidden = true;
     root.querySelector("#sb-result").hidden = true;
-    const total = 1 + (wantBook ? 1 : 0) + charCount;
+    const wantWorld = wantTimeline || wantFactions;
+    const total = 1 + (wantWorld ? 1 : 0) + (wantCyoa ? 1 : 0) + (wantBook ? 1 : 0) + charCount;
     let step = 0;
     let finish = null;
+    let worldPartial = false;
+    let cyoaPartial = false;
     const setStatus = (msg) => { status.textContent = `Step ${step}/${total} — ${msg}`; };
     try {
       step = 1; setStatus("designing the scenario…");
-      const sc = await scenarioGen(CG.buildScenarioMessages(idea, { charCount, wantBook, personaName }, cgLoadAvoid(), bgLoadAvoid()));
+      const sc = await scenarioGen(CG.buildScenarioMessages(
+        idea, { charCount, wantBook, personaName, genre, tone, worldNotes, wantTimeline, wantFactions },
+        cgLoadAvoid(), bgLoadAvoid()));
       finish = sc.finish;
       const scenario = CG.parseScenario(sc.text, charCount);
+      if (genre) scenario.genre = genre; // the user's explicit choice wins over model drift
+      if (tone) scenario.tone = tone;
+      scenario.world = { genre: scenario.genre || "", tone: scenario.tone || "", timeline: [], factions: [] };
+
+      if (wantWorld) {
+        step++; setStatus("building the world's history & factions…");
+        const wd = await scenarioGen(CG.buildScenarioWorldMessages(scenario, idea, { wantTimeline, wantFactions }, bgLoadAvoid()));
+        finish = wd.finish;
+        const world = CG.parseScenarioWorld(wd.text, { wantTimeline, wantFactions });
+        scenario.world.timeline = world.timeline;
+        scenario.world.factions = world.factions;
+        worldPartial = world.partial;
+      }
+
+      let cyoa = null;
+      if (wantCyoa) {
+        step++; setStatus("plotting the adventure's branches…");
+        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }));
+        finish = cy.finish;
+        cyoa = CG.parseScenarioCyoa(cy.text);
+        cyoaPartial = cyoa.partial;
+      }
 
       let book = null;
       if (wantBook) {
@@ -5711,15 +5913,20 @@ function scenarioDialog() {
         cgPushAvoid(CG.fingerprint(parsed));
       }
 
-      last = { scenario, book, chars, personaId, narrationMode };
+      last = { scenario, book, chars, personaId, narrationMode, cyoa };
       root.querySelector("#sb-title").textContent = scenario.title;
       const bits = [scenario.universe.replace(/\s+/g, " ").slice(0, 200)];
+      const meta = [scenario.genre, scenario.tone].filter(Boolean).join(" · ");
+      if (meta) bits.unshift(meta);
+      if (scenario.world.timeline.length) bits.push(`🕰 ${scenario.world.timeline.length} timeline events`);
+      if (scenario.world.factions.length) bits.push(`⚔ ${scenario.world.factions.map((f) => f.name).join(", ").slice(0, 160)}`);
+      if (cyoa) bits.push(`🔀 ${cyoa.acts.length} decision points · ${cyoa.endings.length} endings`);
       if (book) bits.push(`📖 ${book.name}: ${book.entries.length} entries (${book.entries.filter((e) => e.constant).length} constant)`);
       if (chars.length) bits.push(`🎭 ${chars.map((c) => c.name).join(", ")}`);
       root.querySelector("#sb-desc").textContent = bits.join(" · ");
       root.querySelector("#sb-result").hidden = false;
       const notes = [];
-      if (scenario.partial || (book && book.partial)) notes.push("A reply hit the token limit — recovered what was complete; review before creating.");
+      if (scenario.partial || worldPartial || cyoaPartial || (book && book.partial)) notes.push("A reply hit the token limit — recovered what was complete; review before creating.");
       status.textContent = notes.join(" ");
       again.hidden = false; use.hidden = false;
     } catch (e) {
@@ -5736,7 +5943,7 @@ function scenarioDialog() {
   again.addEventListener("click", run);
   use.addEventListener("click", async () => {
     if (!last) return;
-    const { scenario, book, chars, personaId, narrationMode } = last;
+    const { scenario, book, chars, personaId, narrationMode, cyoa } = last;
     use.disabled = true;
     try {
       for (const c of chars) {
@@ -5753,12 +5960,15 @@ function scenarioDialog() {
         S.books.push(rec);
         book.id = rec.id;
       }
+      const w = scenario.world;
       const chat = store.newChatRecord(S.ns, {
         title: scenario.title,
         characterIds: chars.map((c) => c.id),
         personaId,
         bookIds: book ? [book.id] : [],
         universe: scenario.universe,
+        world: (w && (w.genre || w.tone || w.timeline.length || w.factions.length)) ? w : null,
+        cyoa: cyoa || null,
         narrationMode,
         settings: { maxTokens: maxTokensDefault() },
       });
@@ -5782,6 +5992,312 @@ function scenarioDialog() {
       use.disabled = false;
       toast("Could not create the chat: " + (e.message || e), "bad", 6000);
     }
+  });
+}
+
+// World-details editor (Scene tab): genre/tone + the scenario builder's
+// timeline and factions, structured per-entry like the lorebook editor.
+function worldEditor(chat) {
+  const w = chat.world || { genre: "", tone: "", timeline: [], factions: [] };
+  const { root, close } = modal(
+    `<h3>World details</h3>
+     <div class="modal-body">
+      <div class="grid2">
+        <div><label>Genre</label><input id="we-genre" maxlength="100" value="${h(w.genre || "")}" placeholder="e.g. dark fantasy"></div>
+        <div><label>Tone</label><input id="we-tone" maxlength="200" value="${h(w.tone || "")}" placeholder="e.g. gritty, hopeful"></div>
+      </div>
+      <h4>🕰 Timeline (oldest → newest)</h4>
+      <div id="we-timeline"></div>
+      <button class="secondary small" id="we-tl-add">+ Add event</button>
+      <h4>⚔ Factions</h4>
+      <div id="we-factions"></div>
+      <button class="secondary small" id="we-fc-add">+ Add faction</button>
+      <p class="dim small">Both are injected into the system prompt after the universe — the timeline as history that shaped the present, factions as powers (each secret stays hidden until play surfaces it). Saving changes the stable prefix — the next generation re-prefills it once.</p>
+     </div>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="we-save">Save</button></div>`,
+    { wide: true }
+  );
+  const timeline = JSON.parse(JSON.stringify(w.timeline || []));
+  const factions = JSON.parse(JSON.stringify(w.factions || []));
+  const bindList = (boxSel, items, fields, delClass, label) => {
+    const box = root.querySelector(boxSel);
+    box.innerHTML = items.map((it, i) => `
+      <details class="entry" ${it._open ? "open" : ""}>
+        <summary>${h(label(it, i))}</summary>
+        ${fields.map(([f, label2, rows]) => rows
+          ? `<label>${label2}</label><textarea data-i="${i}" data-f="${f}" rows="${rows}">${h(it[f] || "")}</textarea>`
+          : `<label>${label2}</label><input data-i="${i}" data-f="${f}" value="${h(it[f] || "")}">`).join("")}
+        <button class="secondary small ${delClass}" data-i="${i}">Delete</button>
+      </details>`).join("");
+    box.querySelectorAll("[data-i][data-f]").forEach((inp) => {
+      const i = parseInt(inp.dataset.i, 10);
+      inp.addEventListener("input", () => { items[i][inp.dataset.f] = inp.value; });
+    });
+    box.querySelectorAll("." + delClass).forEach((btn) => btn.addEventListener("click", () => {
+      items.splice(parseInt(btn.dataset.i, 10), 1);
+      renderLists();
+    }));
+  };
+  const TL_FIELDS = [["when", "When (relative date)", 0], ["event", "Event", 2], ["impact", "Impact on the present", 0]];
+  const FC_FIELDS = [["name", "Name", 0], ["kind", "Kind (guild, cult, corporation…)", 0], ["goal", "Goal", 2], ["methods", "Methods", 0], ["leader", "Leader (named person)", 0], ["relations", "Relations (other factions, the user)", 2], ["secret", "Secret (hidden truth)", 2]];
+  const renderLists = () => {
+    bindList("#we-timeline", timeline, TL_FIELDS, "we-tl-del",
+      (t, i) => (t.when ? t.when + ": " : "") + ((t.event || "").replace(/\s+/g, " ").slice(0, 70) || "event " + (i + 1)));
+    bindList("#we-factions", factions, FC_FIELDS, "we-fc-del",
+      (f, i) => f.name || "faction " + (i + 1));
+  };
+  renderLists();
+  root.querySelector("#we-tl-add").addEventListener("click", () => {
+    timeline.push({ when: "", event: "", impact: "", _open: true });
+    renderLists();
+  });
+  root.querySelector("#we-fc-add").addEventListener("click", () => {
+    factions.push({ name: "", kind: "", goal: "", methods: "", leader: "", relations: "", secret: "", _open: true });
+    renderLists();
+  });
+  root.querySelector("#we-save").addEventListener("click", async () => {
+    const genre = root.querySelector("#we-genre").value.trim();
+    const tone = root.querySelector("#we-tone").value.trim();
+    const tl = timeline.map((t) => ({ when: (t.when || "").trim(), event: (t.event || "").trim(), impact: (t.impact || "").trim() })).filter((t) => t.event);
+    const fc = factions.map((f) => ({
+      name: (f.name || "").trim(), kind: (f.kind || "").trim(), goal: (f.goal || "").trim(),
+      methods: (f.methods || "").trim(), leader: (f.leader || "").trim(),
+      relations: (f.relations || "").trim(), secret: (f.secret || "").trim(),
+    })).filter((f) => f.name);
+    chat.world = (genre || tone || tl.length || fc.length) ? { genre, tone, timeline: tl, factions: fc } : null;
+    await saveChat();
+    close();
+    renderPanel();
+    updateCtxMeter();
+    toast("World details saved.", "ok");
+  });
+}
+
+// CYOA adventure editor (Scene tab): premise, decision points with branching
+// choices + consequences, and endings. Same structured-list pattern as the
+// world/lorebook editors.
+function cyoaEditor(chat) {
+  const c = chat.cyoa || { premise: "", acts: [], endings: [] };
+  const { root, close } = modal(
+    `<h3>Adventure structure (CYOA)</h3>
+     <div class="modal-body">
+      <label>Premise (goal + stakes)</label>
+      <textarea id="ce-premise" rows="2" placeholder="What the user is trying to do, and what it costs to fail…">${h(c.premise || "")}</textarea>
+      <h4>Decision points (in story order)</h4>
+      <div id="ce-acts"></div>
+      <button class="secondary small" id="ce-act-add">+ Add decision point</button>
+      <h4>Endings</h4>
+      <div id="ce-endings"></div>
+      <button class="secondary small" id="ce-end-add">+ Add ending</button>
+      <p class="dim small">The narrator steers the story toward the next decision point, presents its choices naturally in-scene, and honors the consequence of the path taken (improvised actions map to the closest branch). Branches should reconverge at the next decision point so every path stays coherent. Saving changes the stable prefix — the next generation re-prefills it once.</p>
+     </div>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="ce-save">Save</button></div>`,
+    { wide: true }
+  );
+  const acts = JSON.parse(JSON.stringify(c.acts || []));
+  const endings = JSON.parse(JSON.stringify(c.endings || []));
+  const renderActs = () => {
+    const box = root.querySelector("#ce-acts");
+    box.innerHTML = acts.map((a, i) => `
+      <details class="entry" ${a._open ? "open" : ""}>
+        <summary>${i + 1}. ${h(a.title || "decision point")}</summary>
+        <label>Title</label><input data-a="${i}" data-f="title" value="${h(a.title || "")}">
+        <label>Situation (works whichever choice led here)</label><textarea data-a="${i}" data-f="situation" rows="3">${h(a.situation || "")}</textarea>
+        <label>Choices</label>
+        ${(a.choices || []).map((ch, j) => `
+          <div class="grid2 ce-choice">
+            <input data-a="${i}" data-c="${j}" data-f="label" value="${h(ch.label || "")}" placeholder="Action the user could take">
+            <div class="ce-avatar-btns">
+              <input data-a="${i}" data-c="${j}" data-f="outcome" value="${h(ch.outcome || "")}" placeholder="Concrete consequence" style="flex:1;min-width:0">
+              <button class="icon-btn ce-ch-del" data-a="${i}" data-c="${j}" title="Delete choice">✕</button>
+            </div>
+          </div>`).join("")}
+        <button class="secondary small ce-ch-add" data-a="${i}">+ Add choice</button>
+        <button class="secondary small ce-act-del" data-a="${i}">Delete decision point</button>
+      </details>`).join("");
+    box.querySelectorAll("[data-a][data-f]").forEach((inp) => {
+      const i = parseInt(inp.dataset.a, 10);
+      inp.addEventListener("input", () => {
+        if (inp.dataset.c !== undefined) acts[i].choices[parseInt(inp.dataset.c, 10)][inp.dataset.f] = inp.value;
+        else acts[i][inp.dataset.f] = inp.value;
+      });
+    });
+    box.querySelectorAll(".ce-ch-add").forEach((btn) => btn.addEventListener("click", () => {
+      acts[parseInt(btn.dataset.a, 10)].choices.push({ label: "", outcome: "" });
+      renderActs();
+    }));
+    box.querySelectorAll(".ce-ch-del").forEach((btn) => btn.addEventListener("click", () => {
+      acts[parseInt(btn.dataset.a, 10)].choices.splice(parseInt(btn.dataset.c, 10), 1);
+      renderActs();
+    }));
+    box.querySelectorAll(".ce-act-del").forEach((btn) => btn.addEventListener("click", () => {
+      acts.splice(parseInt(btn.dataset.a, 10), 1);
+      renderActs();
+    }));
+  };
+  const renderEndings = () => {
+    const box = root.querySelector("#ce-endings");
+    box.innerHTML = endings.map((e, i) => `
+      <details class="entry" ${e._open ? "open" : ""}>
+        <summary>${h(e.name || "ending " + (i + 1))}</summary>
+        <label>Name</label><input data-e="${i}" data-f="name" value="${h(e.name || "")}">
+        <label>Condition (which choices lead here)</label><input data-e="${i}" data-f="condition" value="${h(e.condition || "")}">
+        <label>Description</label><textarea data-e="${i}" data-f="description" rows="2">${h(e.description || "")}</textarea>
+        <button class="secondary small ce-end-del" data-e="${i}">Delete ending</button>
+      </details>`).join("");
+    box.querySelectorAll("[data-e][data-f]").forEach((inp) => {
+      const i = parseInt(inp.dataset.e, 10);
+      inp.addEventListener("input", () => { endings[i][inp.dataset.f] = inp.value; });
+    });
+    box.querySelectorAll(".ce-end-del").forEach((btn) => btn.addEventListener("click", () => {
+      endings.splice(parseInt(btn.dataset.e, 10), 1);
+      renderEndings();
+    }));
+  };
+  renderActs();
+  renderEndings();
+  root.querySelector("#ce-act-add").addEventListener("click", () => {
+    acts.push({ title: "", situation: "", choices: [{ label: "", outcome: "" }, { label: "", outcome: "" }], _open: true });
+    renderActs();
+  });
+  root.querySelector("#ce-end-add").addEventListener("click", () => {
+    endings.push({ name: "", condition: "", description: "", _open: true });
+    renderEndings();
+  });
+  root.querySelector("#ce-save").addEventListener("click", async () => {
+    const premise = root.querySelector("#ce-premise").value.trim();
+    const as = acts.map((a) => ({
+      title: (a.title || "").trim(),
+      situation: (a.situation || "").trim(),
+      choices: (a.choices || []).map((ch) => ({ label: (ch.label || "").trim(), outcome: (ch.outcome || "").trim() })).filter((ch) => ch.label),
+    })).filter((a) => a.situation && a.choices.length);
+    const es = endings.map((e) => ({ name: (e.name || "").trim(), condition: (e.condition || "").trim(), description: (e.description || "").trim() })).filter((e) => e.description);
+    chat.cyoa = as.length ? { premise, acts: as, endings: es } : null;
+    await saveChat();
+    close();
+    renderPanel();
+    updateCtxMeter();
+    toast(chat.cyoa ? "Adventure structure saved." : "Adventure structure removed — freeform roleplay.", "ok");
+  });
+}
+
+// RPG sheet editor: stats (pools with max, plain counters), quests, inventory,
+// NPC roster. Same structured-list pattern as the world/CYOA editors.
+function rpgEditor(chat) {
+  const r = chat.rpg;
+  const { root, close } = modal(
+    `<h3>RPG sheet</h3>
+     <div class="modal-body">
+      <h4>Stats</h4>
+      <div id="re-stats"></div>
+      <button class="secondary small" id="re-stat-add">+ Add stat</button>
+      <p class="dim small">Pools track current/max (Health, Mana, Stamina…); counters are plain numbers (Gold, XP, Reputation…). Rename the currency to fit the world. The engine only updates stats that exist here.</p>
+      <h4>Quests</h4>
+      <div id="re-quests"></div>
+      <button class="secondary small" id="re-quest-add">+ Add quest</button>
+      <h4>Inventory</h4>
+      <div id="re-inv"></div>
+      <button class="secondary small" id="re-inv-add">+ Add item</button>
+      <h4>NPCs</h4>
+      <div id="re-npcs"></div>
+      <button class="secondary small" id="re-npc-add">+ Add NPC</button>
+     </div>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="re-save">Save</button></div>`,
+    { wide: true }
+  );
+  const stats = JSON.parse(JSON.stringify(r.stats || []));
+  const quests = JSON.parse(JSON.stringify(r.quests || []));
+  const inv = JSON.parse(JSON.stringify(r.inventory || []));
+  const npcs = JSON.parse(JSON.stringify(r.npcs || []));
+  const bind = (boxSel, items, render, delClass) => {
+    const box = root.querySelector(boxSel);
+    box.innerHTML = items.map(render).join("");
+    box.querySelectorAll("[data-i][data-f]").forEach((inp) => {
+      const i = parseInt(inp.dataset.i, 10);
+      const evt = inp.tagName === "SELECT" ? "change" : "input";
+      inp.addEventListener(evt, () => {
+        const f = inp.dataset.f;
+        if (f === "cur" || f === "max" || f === "qty") items[i][f] = parseFloat(inp.value) || 0;
+        else items[i][f] = inp.value;
+      });
+    });
+    box.querySelectorAll("." + delClass).forEach((btn) => btn.addEventListener("click", () => {
+      items.splice(parseInt(btn.dataset.i, 10), 1);
+      renderAll();
+    }));
+  };
+  const renderAll = () => {
+    bind("#re-stats", stats, (s, i) => `
+      <div class="grid2 re-row">
+        <input data-i="${i}" data-f="name" value="${h(s.name)}" placeholder="Stat name">
+        <div class="ce-avatar-btns">
+          <select data-i="${i}" data-f="kind" style="flex:0 0 auto">
+            <option value="pool" ${s.kind === "pool" ? "selected" : ""}>pool</option>
+            <option value="counter" ${s.kind !== "pool" ? "selected" : ""}>counter</option>
+          </select>
+          <input type="number" data-i="${i}" data-f="cur" value="${s.cur}" title="Current" style="flex:1;min-width:0">
+          <input type="number" data-i="${i}" data-f="max" value="${s.max || 0}" title="Max (pools)" style="flex:1;min-width:0" ${s.kind !== "pool" ? "disabled" : ""}>
+          <button class="icon-btn re-stat-del" data-i="${i}" title="Delete stat">✕</button>
+        </div>
+      </div>`, "re-stat-del");
+    bind("#re-quests", quests, (q, i) => `
+      <details class="entry" ${q._open ? "open" : ""}>
+        <summary>${h(q.title || "quest " + (i + 1))} <span class="rpg-qstatus ${q.status}">${q.status}</span></summary>
+        <label>Title</label><input data-i="${i}" data-f="title" value="${h(q.title || "")}">
+        <label>Status</label>
+        <select data-i="${i}" data-f="status">
+          <option value="active" ${q.status === "active" ? "selected" : ""}>active</option>
+          <option value="done" ${q.status === "done" ? "selected" : ""}>done</option>
+          <option value="failed" ${q.status === "failed" ? "selected" : ""}>failed</option>
+        </select>
+        <button class="secondary small re-quest-del" data-i="${i}">Delete quest</button>
+      </details>`, "re-quest-del");
+    bind("#re-inv", inv, (it, i) => `
+      <div class="grid2 re-row">
+        <input data-i="${i}" data-f="name" value="${h(it.name)}" placeholder="Item name">
+        <div class="ce-avatar-btns">
+          <input type="number" data-i="${i}" data-f="qty" value="${it.qty}" title="Quantity" style="flex:1;min-width:0">
+          <input data-i="${i}" data-f="note" value="${h(it.note || "")}" placeholder="Note" style="flex:2;min-width:0">
+          <button class="icon-btn re-inv-del" data-i="${i}" title="Delete item">✕</button>
+        </div>
+      </div>`, "re-inv-del");
+    bind("#re-npcs", npcs, (n, i) => `
+      <div class="grid2 re-row">
+        <input data-i="${i}" data-f="name" value="${h(n.name)}" placeholder="NPC name">
+        <div class="ce-avatar-btns">
+          <input data-i="${i}" data-f="disposition" value="${h(n.disposition || "")}" placeholder="disposition" style="flex:1;min-width:0">
+          <input data-i="${i}" data-f="role" value="${h(n.role || "")}" placeholder="role" style="flex:2;min-width:0">
+          <button class="icon-btn re-npc-del" data-i="${i}" title="Delete NPC">✕</button>
+        </div>
+      </div>`, "re-npc-del");
+  };
+  renderAll();
+  root.querySelector("#re-stat-add").addEventListener("click", () => {
+    stats.push({ id: store.uid(), name: "", kind: "pool", cur: 10, max: 10 });
+    renderAll();
+  });
+  root.querySelector("#re-quest-add").addEventListener("click", () => {
+    quests.push({ id: store.uid(), title: "", status: "active", notes: [], createdAt: Date.now(), _open: true });
+    renderAll();
+  });
+  root.querySelector("#re-inv-add").addEventListener("click", () => {
+    inv.push({ id: store.uid(), name: "", qty: 1, note: "" });
+    renderAll();
+  });
+  root.querySelector("#re-npc-add").addEventListener("click", () => {
+    npcs.push({ name: "", role: "", disposition: "neutral", note: "" });
+    renderAll();
+  });
+  root.querySelector("#re-save").addEventListener("click", async () => {
+    r.stats = stats.map((s) => ({ ...s, name: (s.name || "").trim(), cur: Math.round(s.cur || 0), max: Math.round(s.max || 0) })).filter((s) => s.name);
+    r.quests = quests.map(({ _open, ...q }) => ({ ...q, title: (q.title || "").trim() })).filter((q) => q.title);
+    r.inventory = inv.map((it) => ({ ...it, name: (it.name || "").trim(), qty: Math.round(it.qty || 0) })).filter((it) => it.name && it.qty > 0);
+    r.npcs = npcs.map((n) => ({ ...n, name: (n.name || "").trim() })).filter((n) => n.name);
+    await saveChat();
+    close();
+    renderPanel();
+    updateCtxMeter();
+    toast("RPG sheet saved.", "ok");
   });
 }
 

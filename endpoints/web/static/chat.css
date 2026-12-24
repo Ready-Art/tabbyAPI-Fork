@@ -668,3 +668,22 @@ ul.plain li { padding: 2px 0; }
   background: var(--accent); color: var(--accent-fg, #14161a);
   font-size: 12px; font-weight: 700;
 }
+
+/* ---------- RPG mode sheet (opt-in) ---------- */
+.rpg-stat { margin: 7px 0; }
+.rpg-stat-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
+.rpg-stat-head .rpg-val { font-variant-numeric: tabular-nums; opacity: .85; }
+.rpg-bar { height: 8px; border-radius: 4px; background: var(--bg3, #1d212b); border: 1px solid var(--border, #2a2f3a); overflow: hidden; }
+.rpg-bar > div { height: 100%; background: var(--ok); transition: width .25s; }
+.rpg-bar.low > div { background: var(--warn); }
+.rpg-bar.crit > div { background: var(--bad); }
+.rpg-quest { display: flex; align-items: baseline; gap: 8px; margin: 6px 0; font-size: 13.5px; }
+.rpg-qstatus { flex: 0 0 auto; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 1px 7px; border-radius: 8px; border: 1px solid var(--border, #2a2f3a); }
+.rpg-qstatus.active { color: var(--accent); border-color: var(--accent); }
+.rpg-qstatus.done { color: var(--ok); border-color: var(--ok); }
+.rpg-qstatus.failed { color: var(--bad); border-color: var(--bad); }
+.rpg-quest .rpg-qnote { opacity: .7; font-size: 12px; }
+.rpg-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.rpg-chip { font-size: 12.5px; padding: 3px 9px; border-radius: 10px; background: var(--bg3, #1d212b); border: 1px solid var(--border, #2a2f3a); }
+.rpg-log { max-height: 180px; overflow-y: auto; font-size: 12px; line-height: 1.5; opacity: .85; }
+.rpg-log div { padding: 2px 0; border-bottom: 1px dashed var(--border, #2a2f3a); }

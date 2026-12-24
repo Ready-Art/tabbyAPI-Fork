@@ -962,7 +962,9 @@ export function bookFingerprint(book) {
 // toward coherence rather than forced variation.
 
 // Build the chat messages for the scenario pass.
-// opts: { charCount (0-3), wantBook (bool), personaName (string) }
+// opts: { charCount (0-3), wantBook (bool), personaName (string),
+//         genre (string, "" = model picks), tone (string, "" = model picks),
+//         worldNotes (string), wantTimeline (bool), wantFactions (bool) }
 export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], avoidBooks = []) {
   const idea = (userPrompt || "").trim();
   const charCount = Math.max(0, Math.min(4, opts.charCount | 0));
@@ -976,6 +978,15 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
   parts.push(idea
     ? `The user's scenario idea (build on it faithfully): ${idea}`
     : `No specific idea was given — invent an original, evocative scenario freely.`);
+  const genre = (opts.genre || "").trim();
+  const tone = (opts.tone || "").trim();
+  if (genre) parts.push(`GENRE: ${genre}. The world's magic/technology, aesthetics, conflicts and everyday life must fit this genre.`);
+  if (tone) parts.push(`TONE: ${tone}. Keep the world, the opening and the cast consistent with this tone.`);
+  if (!genre || !tone) {
+    parts.push(`Choose ${!genre && !tone ? "a genre and a tone" : !genre ? "a genre" : "a tone"} that fits the idea and report ${!genre && !tone ? "them" : "it"} in the JSON.`);
+  }
+  const notes = (opts.worldNotes || "").trim();
+  if (notes) parts.push(`Additional world requirements from the user (honor ALL of them): ${notes}`);
   if (charCount > 0) {
     parts.push(
       `INTRODUCE EXACTLY ${charCount} CHARACTER${charCount === 1 ? "" : "S"}: distinct named people who fit ` +
@@ -990,6 +1001,16 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
     parts.push(
       `A detailed lorebook will be generated separately FROM this world — make the universe rich and ` +
       `concrete enough to support 10-14 world facts (places, factions, history, rules, customs, secrets).`
+    );
+  }
+  if (opts.wantTimeline || opts.wantFactions) {
+    const bits = [];
+    if (opts.wantTimeline) bits.push("a timeline of 5-8 historical events leading up to the opening");
+    if (opts.wantFactions) bits.push("3-5 factions competing for power or influence");
+    parts.push(
+      `A world-detail pass will generate ${bits.join(" and ")} FROM this world — give the universe a deep ` +
+      `history (a formative event or era that still shapes the present) and concrete power groups with ` +
+      `competing goals, so the timeline and factions have real material to build on.`
     );
   }
   if (opts.personaName) {
@@ -1007,6 +1028,8 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
     `\nReturn ONLY a JSON object with exactly these fields:\n` +
     `{\n` +
     `  "title": "a short, evocative title for the chat (under 60 characters)",\n` +
+    `  "genre": "the genre label — the one given above, or your chosen one if none was given",\n` +
+    `  "tone": "the tone label — the one given above, or your chosen one if none was given",\n` +
     `  "universe": "6-10 sentences: the world — era, tone, place, how it works, its rules/magic/technology, the central tension; concrete and specific, enough to ground a detailed lorebook",\n` +
     `  "scene": "4-8 sentences: the OPENING situation — where the user is right now, the time, atmosphere, sensory detail, what is happening and the hook that draws them in",\n` +
     `  "opening": "120-250 words of in-world opening narration that sets the scene and ends at a natural point for the user to act or speak; third person; never speak, act or decide for the user; NPC dialogue may appear formatted **Name**: \\"...\\"",\n` +
@@ -1024,6 +1047,37 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
   ];
 }
 
+// Walk a truncated reply's `"key": [ {...}, {...` array and recover every
+// COMPLETE top-level object (string-aware brace matching). Shared by the
+// scenario and world-detail salvage paths.
+function salvageObjectArray(s, key) {
+  const out = [];
+  const ci = s.indexOf(`"${key}"`);
+  if (ci < 0) return out;
+  const start = s.indexOf("[", ci);
+  if (start < 0) return out;
+  let depth = 0, objStart = -1, inStr = false, esc = false;
+  for (let i = start + 1; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === "{") { if (depth === 0) objStart = i; depth++; }
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0 && objStart >= 0) {
+        try { out.push(JSON.parse(s.slice(objStart, i + 1))); } catch { /* incomplete */ }
+        objStart = -1;
+      }
+    } else if (ch === "]" && depth === 0) break;
+  }
+  return out;
+}
+
 // Recover a usable scenario from a reply truncated mid-JSON: the top-level
 // string fields plus every COMPLETE character brief object. Null if no universe.
 function salvageScenario(s) {
@@ -1034,36 +1088,11 @@ function salvageScenario(s) {
   };
   const universe = field("universe");
   if (!universe) return null;
-  const out = {
-    title: field("title"), universe, scene: field("scene"), opening: field("opening"),
-    characters: [], partial: true,
+  return {
+    title: field("title"), genre: field("genre"), tone: field("tone"),
+    universe, scene: field("scene"), opening: field("opening"),
+    characters: salvageObjectArray(s, "characters"), partial: true,
   };
-  const ci = s.indexOf('"characters"');
-  if (ci >= 0) {
-    const start = s.indexOf("[", ci);
-    if (start >= 0) {
-      let depth = 0, objStart = -1, inStr = false, esc = false;
-      for (let i = start + 1; i < s.length; i++) {
-        const ch = s[i];
-        if (inStr) {
-          if (esc) esc = false;
-          else if (ch === "\\") esc = true;
-          else if (ch === '"') inStr = false;
-          continue;
-        }
-        if (ch === '"') { inStr = true; continue; }
-        if (ch === "{") { if (depth === 0) objStart = i; depth++; }
-        else if (ch === "}") {
-          depth--;
-          if (depth === 0 && objStart >= 0) {
-            try { out.characters.push(JSON.parse(s.slice(objStart, i + 1))); } catch { /* incomplete */ }
-            objStart = -1;
-          }
-        } else if (ch === "]" && depth === 0) break;
-      }
-    }
-  }
-  return out;
 }
 
 // Parse the scenario pass. `charCount` is the requested cast size (0 = none).
@@ -1089,6 +1118,8 @@ export function parseScenario(text, charCount = 0) {
   const universe = str(obj.universe, 20000);
   if (!universe) throw new Error("The generated scenario has no universe.");
   const title = str(obj.title, 100) || "New scenario";
+  const genre = str(obj.genre, 100);
+  const tone = str(obj.tone, 200);
   const scene = str(obj.scene, 10000);
   const opening = str(obj.opening, 20000);
   const raw = Array.isArray(obj.characters) ? obj.characters : [];
@@ -1101,7 +1132,444 @@ export function parseScenario(text, charCount = 0) {
     : [];
   if (want > 0 && !characters.length) throw new Error("The generated scenario has no character briefs.");
   if (want === 0 && !opening) throw new Error("The generated scenario has no opening narration.");
-  return { title, universe, scene, opening, characters, partial: !!obj.partial };
+  return { title, genre, tone, universe, scene, opening, characters, partial: !!obj.partial };
+}
+
+// Build the chat messages for the scenario's world-detail pass: a timeline of
+// the history that led to the opening, and the factions competing inside the
+// world. Grounded in the scenario (no random seed); the caller attaches the
+// parsed result to scenario.world so the lorebook and character passes stay
+// consistent with it.
+// opts: { wantTimeline (bool), wantFactions (bool) }
+export function buildScenarioWorldMessages(scenario, userPrompt, opts = {}, avoid = []) {
+  const wantTimeline = !!opts.wantTimeline;
+  const wantFactions = !!opts.wantFactions;
+  const idea = (userPrompt || "").trim();
+  const system =
+    "You are a worldbuilder for interactive roleplay. You deepen an ALREADY-DEFINED scenario with its " +
+    "history and power structure: a timeline of events that led to the opening, and the factions that " +
+    "compete inside the world. Stay faithful to the given world — never invent a different setting or " +
+    "contradict it. You avoid anything on the AVOID list. You output ONLY a single JSON object, no prose, " +
+    "no code fences." + NAME_RULE;
+  const parts = [`SCENARIO TITLE: ${scenario.title}`];
+  if (scenario.genre) parts.push(`GENRE: ${scenario.genre}`);
+  if (scenario.tone) parts.push(`TONE: ${scenario.tone}`);
+  parts.push(`WORLD / UNIVERSE (stay faithful to this):\n${scenario.universe}`);
+  if (scenario.scene) parts.push(`OPENING SCENE: ${scenario.scene}`);
+  if (scenario.characters && scenario.characters.length) {
+    parts.push(`CAST (name — role): ${scenario.characters.map((c) => `${c.name} — ${c.role}`).join("; ")}.`);
+  }
+  if (idea) parts.push(`The user's original idea: ${idea}`);
+  const avoidBlock = avoid.length
+    ? `\nAVOID — do NOT reuse these names or core concepts from recent lorebooks:\n` +
+      avoid.map((a) => `- ${a}`).join("\n") + "\n"
+    : "";
+  const timelineSchema = wantTimeline
+    ? `  "timeline": [\n` +
+      `    {"when": "a relative date label, e.g. '~300 years before the opening', 'Last spring', 'Three weeks ago'", "event": "1-2 sentences: what happened, concrete and specific", "impact": "1 sentence: how it still shapes the present day"}\n` +
+      `  ],\n`
+    : `  "timeline": [],\n`;
+  const factionsSchema = wantFactions
+    ? `  "factions": [\n` +
+      `    {\n` +
+      `      "name": "a unique, evocative group name (not a stock fantasy name)",\n` +
+      `      "kind": "what kind of group: guild, corporation, cult, government, criminal syndicate, noble house, rebel cell, order — whatever fits the world",\n` +
+      `      "goal": "1-2 sentences: what they want and why",\n` +
+      `      "methods": "1 sentence: how they pursue it (trade, violence, secrets, law, faith…)",\n` +
+      `      "leader": "a named person with a plausible, pronounceable name (a cast member only if it fits their role)",\n` +
+      `      "relations": "1-2 sentences: their stance toward at least one other faction, and where the user could slot in",\n` +
+      `      "secret": "1 sentence: a hidden truth about them that can surface through play"\n` +
+      `    }\n` +
+      `  ]\n`
+    : `  "factions": []\n`;
+  const rules = [];
+  if (wantTimeline) {
+    rules.push(
+      `- "timeline": 5-8 events, ordered OLDEST to MOST RECENT. Span the world's history: a formative era, ` +
+      `a turning point, living memory. The most recent event must lead directly into the opening scene. ` +
+      `No two events with the same shape; every "impact" must matter to a story happening NOW.`
+    );
+  } else {
+    rules.push(`- "timeline" must be an empty array.`);
+  }
+  if (wantFactions) {
+    rules.push(
+      `- "factions": 3-5 distinct groups with different kinds, goals and methods — no two factions with the ` +
+      `same core concept. Tie at least one faction to a cast member (as member, leader or opponent) where it ` +
+      `fits their role. Every faction must have a concrete stake in the world's central tension.`
+    );
+  } else {
+    rules.push(`- "factions" must be an empty array.`);
+  }
+  rules.push(`- Everything specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.`);
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these fields:\n` +
+    `{\n` + timelineSchema + factionsSchema + `}\n` +
+    `Rules:\n` + rules.join("\n");
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + avoidBlock + schema },
+  ];
+}
+
+// Parse the world-detail pass. Requested categories must yield at least one
+// usable item; a truncated reply is salvaged into its complete objects
+// (partial: true). Unrequested categories come back empty.
+export function parseScenarioWorld(text, opts = {}) {
+  const wantTimeline = !!opts.wantTimeline;
+  const wantFactions = !!opts.wantFactions;
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  if (start < 0) throw new Error("No JSON object in the reply.");
+  const end = s.lastIndexOf("}");
+  let obj;
+  const cand = end > start ? s.slice(start, end + 1) : s.slice(start);
+  try { obj = JSON.parse(cand); }
+  catch {
+    try { obj = JSON.parse(sanitizeJson(cand)); }
+    catch {
+      obj = {
+        timeline: salvageObjectArray(s, "timeline"),
+        factions: salvageObjectArray(s, "factions"),
+        partial: true,
+      };
+      if (!obj.timeline.length && !obj.factions.length) throw new Error("The reply was not valid JSON.");
+    }
+  }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const timeline = (Array.isArray(obj.timeline) ? obj.timeline : []).slice(0, 12).map((t) => ({
+    when: str(t && t.when, 200),
+    event: str(t && t.event, 2000),
+    impact: str(t && t.impact, 1000),
+  })).filter((t) => t.event);
+  const factions = (Array.isArray(obj.factions) ? obj.factions : []).slice(0, 8).map((f) => ({
+    name: str(f && f.name, 80),
+    kind: str(f && f.kind, 100),
+    goal: str(f && f.goal, 1500),
+    methods: str(f && f.methods, 1000),
+    leader: str(f && f.leader, 200),
+    relations: str(f && f.relations, 1500),
+    secret: str(f && f.secret, 1000),
+  })).filter((f) => f.name);
+  if (wantTimeline && !timeline.length) throw new Error("The generated world has no timeline events.");
+  if (wantFactions && !factions.length) throw new Error("The generated world has no factions.");
+  return {
+    timeline: wantTimeline ? timeline : [],
+    factions: wantFactions ? factions : [],
+    partial: !!obj.partial,
+  };
+}
+
+// Build the chat messages for the scenario's optional CYOA pass: a branching
+// adventure skeleton (decision points with choices + consequences, and the
+// endings they lead to) grounded in the scenario and its world details. The
+// narrator runs it live — the structure steers the story, it is not a static
+// gamebook. opts: { personaName (string) }
+export function buildScenarioCyoaMessages(scenario, userPrompt, opts = {}) {
+  const idea = (userPrompt || "").trim();
+  const system =
+    "You are an adventure designer for interactive roleplay. You plot a choose-your-own-adventure " +
+    "skeleton for an ALREADY-DEFINED scenario: ordered decision points, each with concrete branching " +
+    "choices and consequences, and the endings they lead to. Stay faithful to the given world — never " +
+    "invent a different setting or contradict it. You output ONLY a single JSON object, no prose, no " +
+    "code fences." + NAME_RULE;
+  const parts = [`SCENARIO TITLE: ${scenario.title}`];
+  if (scenario.genre) parts.push(`GENRE: ${scenario.genre}`);
+  if (scenario.tone) parts.push(`TONE: ${scenario.tone}`);
+  parts.push(`WORLD / UNIVERSE (stay faithful to this):\n${scenario.universe}`);
+  if (scenario.scene) parts.push(`OPENING SCENE: ${scenario.scene}`);
+  if (scenario.characters && scenario.characters.length) {
+    parts.push(`CAST (name — role): ${scenario.characters.map((c) => `${c.name} — ${c.role}`).join("; ")}.`);
+  }
+  const w = scenario.world || null;
+  if (w && w.factions && w.factions.length) {
+    parts.push(`FACTIONS (use their stakes and conflicts):\n` + w.factions.map((f) => `- ${f.name} (${f.kind}): ${f.goal}`).join("\n"));
+  }
+  if (w && w.timeline && w.timeline.length) {
+    parts.push(`WORLD TIMELINE (history the adventure can draw on):\n` +
+      w.timeline.map((t) => `- ${t.when}: ${t.event}`).join("\n"));
+  }
+  if (idea) parts.push(`The user's original idea: ${idea}`);
+  if (opts.personaName) {
+    parts.push(`The user plays ${opts.personaName}. Never write dialogue, thoughts or actions for ${opts.personaName}; the choices are options, never decisions already made.`);
+  }
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these fields:\n` +
+    `{\n` +
+    `  "premise": "1-2 sentences: the adventure's goal and stakes for the user — what they are trying to do and what it costs to fail",\n` +
+    `  "acts": [\n` +
+    `    {\n` +
+    `      "title": "a short name for this decision point",\n` +
+    `      "situation": "2-4 sentences: what happens, where, and which named characters are involved; written so it works whichever choice led here",\n` +
+    `      "choices": [\n` +
+    `        {"label": "a short, concrete action the user could take (present tense, what the player does)", "outcome": "1-2 sentences: the concrete consequence that follows — what changes, who reacts, what it costs or reveals"}\n` +
+    `      ]\n` +
+    `    }\n` +
+    `  ],\n` +
+    `  "endings": [\n` +
+    `    {"name": "a short ending name", "condition": "which choices or alignments lead here", "description": "2-3 sentences: how the adventure resolves"}\n` +
+    `  ]\n` +
+    `}\n` +
+    `Rules:\n` +
+    `- 3-5 acts, in story order. Each act is ONE decision point with 2-3 choices.\n` +
+    `- No fake choices: every outcome must change something real (an alliance, a secret, a location, the stakes). The choices at one decision point must differ in direction and risk, not be flavors of the same move.\n` +
+    `- Diamond structure: branches diverge inside an act but reconverge at the NEXT act's situation, so every path stays coherent. Each situation must accommodate all branches that can reach it.\n` +
+    `- Ground the adventure in the world, its factions and the named cast — give cast members real roles in the decision points, and let faction conflicts drive at least one choice.\n` +
+    `- 2-4 endings keyed to the pattern of choices (not all happy, not all grim — fit the tone). The final act resolves into one of them.\n` +
+    `- The opening scene is the entry point: the first act must follow naturally from it.\n` +
+    `- Everything specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + schema },
+  ];
+}
+
+// Parse the CYOA pass. Requires at least one decision point with a usable
+// choice; a truncated reply is salvaged into its complete act/ending objects
+// (partial: true).
+export function parseScenarioCyoa(text) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  if (start < 0) throw new Error("No JSON object in the reply.");
+  const end = s.lastIndexOf("}");
+  let obj;
+  const cand = end > start ? s.slice(start, end + 1) : s.slice(start);
+  try { obj = JSON.parse(cand); }
+  catch {
+    try { obj = JSON.parse(sanitizeJson(cand)); }
+    catch {
+      obj = {
+        premise: "",
+        acts: salvageObjectArray(s, "acts"),
+        endings: salvageObjectArray(s, "endings"),
+        partial: true,
+      };
+      if (!obj.acts.length && !obj.endings.length) throw new Error("The reply was not valid JSON.");
+    }
+  }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const premise = str(obj.premise, 1000);
+  const acts = (Array.isArray(obj.acts) ? obj.acts : []).slice(0, 8).map((a) => ({
+    title: str(a && a.title, 120),
+    situation: str(a && a.situation, 2000),
+    choices: (Array.isArray(a && a.choices) ? a.choices : []).slice(0, 4).map((c) => ({
+      label: str(c && c.label, 300),
+      outcome: str(c && c.outcome, 1000),
+    })).filter((c) => c.label),
+  })).filter((a) => a.situation && a.choices.length);
+  const endings = (Array.isArray(obj.endings) ? obj.endings : []).slice(0, 6).map((e) => ({
+    name: str(e && e.name, 120),
+    condition: str(e && e.condition, 500),
+    description: str(e && e.description, 1500),
+  })).filter((e) => e.description);
+  if (!acts.length) throw new Error("The generated adventure has no usable decision points.");
+  return { premise, acts, endings, partial: !!obj.partial };
+}
+
+// ---------------------------------------------------------------- RPG mode
+
+// Default RPG sheet for a chat: standard pools (Health, Mana) + counters
+// (Gold, XP). Everything is editable — names, kinds, extra stats (Stamina,
+// Sanity, Reputation…), currency rename. `uid` is the caller's id factory.
+export function defaultRpg(uid) {
+  return {
+    enabled: true,
+    stats: [
+      { id: uid(), name: "Health", kind: "pool", cur: 100, max: 100 },
+      { id: uid(), name: "Mana", kind: "pool", cur: 50, max: 50 },
+      { id: uid(), name: "Gold", kind: "counter", cur: 0, max: 0 },
+      { id: uid(), name: "XP", kind: "counter", cur: 0, max: 0 },
+    ],
+    quests: [], inventory: [], npcs: [], log: [],
+  };
+}
+
+// The post-reply bookkeeping pass: read the latest exchange, report ONLY the
+// stat/quest/inventory/NPC changes it justifies. ctx: { stats, quests,
+// inventory, npcs, universe, transcript, personaName }.
+export function buildRpgUpdateMessages(ctx) {
+  const system =
+    "You are the game engine of an interactive RPG roleplay. After each exchange you update the " +
+    "player's sheet: stats, quests, inventory and NPC dispositions. You report ONLY changes justified " +
+    "by what actually happened in the latest exchange — never invent events, never change anything " +
+    "the scene does not support. You output ONLY a single JSON object, no prose, no code fences.";
+  const parts = [];
+  if (ctx.universe) parts.push(`WORLD: ${ctx.universe}`);
+  if (ctx.personaName) parts.push(`The player character is ${ctx.personaName}.`);
+  parts.push(
+    `CURRENT STATS:\n` +
+    ((ctx.stats && ctx.stats.length)
+      ? ctx.stats.map((s) => `- ${s.name} (${s.kind}): ${s.cur}${s.kind === "pool" ? "/" + s.max : ""}`).join("\n")
+      : "(none)")
+  );
+  parts.push(
+    `QUESTS:\n` +
+    ((ctx.quests && ctx.quests.length)
+      ? ctx.quests.map((q) => `- [${q.status}] ${q.title}`).join("\n")
+      : "(none)")
+  );
+  parts.push(
+    `INVENTORY:\n` +
+    ((ctx.inventory && ctx.inventory.length)
+      ? ctx.inventory.map((it) => `- ${it.name} ×${it.qty}`).join("\n")
+      : "(empty)")
+  );
+  parts.push(
+    `NPCs MET:\n` +
+    ((ctx.npcs && ctx.npcs.length)
+      ? ctx.npcs.map((n) => `- ${n.name} (${n.disposition || "neutral"})`).join("\n")
+      : "(none)")
+  );
+  parts.push(`LATEST EXCHANGE (the only source of changes):\n${ctx.transcript}`);
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these fields:\n` +
+    `{\n` +
+    `  "stats": [{"name": "an EXISTING stat name, exactly", "delta": -12, "reason": "short cause, e.g. 'took a blade across the ribs'"}],\n` +
+    `  "quests": [{"title": "quest name", "status": "active" | "done" | "failed", "update": "one-line progress note", "isNew": true/false}],\n` +
+    `  "inventory": [{"name": "item name", "qty": 1, "note": "how it was gained/lost (qty is a signed delta; negative = used/lost)"}],\n` +
+    `  "npcs": [{"name": "a named character in the exchange", "role": "who they are", "disposition": "one word: friendly, wary, hostile, neutral, …", "note": "what changed between them and the player"}]\n` +
+    `}\n` +
+    `Rules:\n` +
+    `- Nothing changed in a category → empty array. Most quiet exchanges change nothing.\n` +
+    `- stats: use ONLY the existing stat names above. "delta" is a signed integer (damage/spending negative, healing/gains positive). Use "set" instead of "delta" only for a full restore or explicit reset. Keep deltas proportional to what happened — a scratch is -2, not -40.\n` +
+    `- quests: report new quests the scene established (isNew true) and progress/completion/failure of existing ones. Do not re-report unchanged quests.\n` +
+    `- inventory: only items actually gained, used or lost in the exchange.\n` +
+    `- npcs: only named characters who appear in the exchange and whose stance or role matters; never invent people who are not there.\n` +
+    `- Never decide outcomes the scene has not shown; you bookkeep what happened, you do not narrate ahead.`;
+  return [
+    { role: "system", content: system },
+    { role: "user", content: parts.join("\n\n") + schema },
+  ];
+}
+
+// Parse the bookkeeping reply. Truncated replies salvage their complete
+// objects; unknown/empty entries are dropped. Never throws on empty arrays —
+// a quiet exchange legitimately changes nothing.
+export function parseRpgUpdate(text) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  if (start < 0) throw new Error("No JSON object in the reply.");
+  const end = s.lastIndexOf("}");
+  let obj;
+  const cand = end > start ? s.slice(start, end + 1) : s.slice(start);
+  try { obj = JSON.parse(cand); }
+  catch {
+    try { obj = JSON.parse(sanitizeJson(cand)); }
+    catch {
+      obj = {
+        stats: salvageObjectArray(s, "stats"),
+        quests: salvageObjectArray(s, "quests"),
+        inventory: salvageObjectArray(s, "inventory"),
+        npcs: salvageObjectArray(s, "npcs"),
+        partial: true,
+      };
+      if (!obj.stats.length && !obj.quests.length && !obj.inventory.length && !obj.npcs.length) {
+        throw new Error("The reply was not valid JSON.");
+      }
+    }
+  }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const num = (v) => (typeof v === "number" && isFinite(v) ? Math.round(v) : null);
+  const stats = (Array.isArray(obj.stats) ? obj.stats : []).slice(0, 12).map((x) => ({
+    name: str(x && x.name, 80),
+    delta: num(x && x.delta),
+    set: num(x && x.set),
+    reason: str(x && x.reason, 300),
+  })).filter((x) => x.name && (x.delta !== null || x.set !== null));
+  const quests = (Array.isArray(obj.quests) ? obj.quests : []).slice(0, 8).map((q) => ({
+    title: str(q && q.title, 160),
+    status: ["active", "done", "failed"].includes(q && q.status) ? q.status : "active",
+    update: str(q && q.update, 500),
+    isNew: !!(q && q.isNew),
+  })).filter((q) => q.title);
+  const inventory = (Array.isArray(obj.inventory) ? obj.inventory : []).slice(0, 12).map((it) => ({
+    name: str(it && it.name, 120),
+    qty: num(it && it.qty) ?? 0,
+    note: str(it && it.note, 300),
+  })).filter((it) => it.name && it.qty !== 0);
+  const npcs = (Array.isArray(obj.npcs) ? obj.npcs : []).slice(0, 8).map((n) => ({
+    name: str(n && n.name, 80),
+    role: str(n && n.role, 200),
+    disposition: str(n && n.disposition, 60),
+    note: str(n && n.note, 400),
+  })).filter((n) => n.name);
+  return { stats, quests, inventory, npcs, partial: !!obj.partial };
+}
+
+// Apply a parsed update to the RPG state (mutates `rpg`). Pure game logic —
+// no DOM/storage. Returns { changed, hpZero, entries } where entries are the
+// log lines applied this update. Pools clamp to [0, max]; counters may go
+// negative (debt is a story). Unknown stat names are ignored — the sheet
+// defines the stats. `uid` is the caller's id factory.
+export function applyRpgUpdate(rpg, upd, uid) {
+  const entries = [];
+  let changed = false;
+  let hpZero = false;
+  const now = Date.now();
+  const findStat = (name) => rpg.stats.find((s) => s.name.toLowerCase() === String(name).toLowerCase());
+  for (const x of upd.stats || []) {
+    const s = findStat(x.name);
+    if (!s) continue;
+    const before = s.cur;
+    if (x.set !== null && x.set !== undefined) s.cur = x.set;
+    else s.cur = (s.cur || 0) + (x.delta || 0);
+    if (s.kind === "pool") s.cur = Math.max(0, Math.min(s.max || 0, s.cur));
+    if (s.cur === before) continue;
+    changed = true;
+    const d = s.cur - before;
+    entries.push({ ts: now, text: `${s.name} ${d > 0 ? "+" : ""}${d} → ${s.cur}${s.kind === "pool" ? "/" + s.max : ""}${x.reason ? " (" + x.reason + ")" : ""}` });
+    if (s.kind === "pool" && s.cur === 0 && /^(health|hp|hit points|life)$/i.test(s.name)) hpZero = true;
+  }
+  for (const q of upd.quests || []) {
+    let ex = rpg.quests.find((t) => t.title.toLowerCase() === q.title.toLowerCase());
+    if (!ex) {
+      ex = { id: uid(), title: q.title, status: q.status, notes: [], createdAt: now };
+      rpg.quests.push(ex);
+      entries.push({ ts: now, text: `New quest: ${q.title}${q.update ? " — " + q.update : ""}` });
+    } else {
+      if (q.status && q.status !== ex.status) entries.push({ ts: now, text: `Quest ${q.status}: ${ex.title}${q.update ? " — " + q.update : ""}` });
+      else if (q.update) entries.push({ ts: now, text: `Quest progress: ${ex.title} — ${q.update}` });
+      ex.status = q.status || ex.status;
+    }
+    if (q.update) { ex.notes.push(q.update); if (ex.notes.length > 12) ex.notes.shift(); }
+    changed = true;
+  }
+  for (const it of upd.inventory || []) {
+    const ex = rpg.inventory.find((t) => t.name.toLowerCase() === it.name.toLowerCase());
+    if (ex) {
+      ex.qty += it.qty;
+      if (it.note) ex.note = it.note;
+      entries.push({ ts: now, text: `${it.qty > 0 ? "+" : ""}${it.qty} ${ex.name}${it.note ? " (" + it.note + ")" : ""} → ×${Math.max(0, ex.qty)}` });
+      if (ex.qty <= 0) rpg.inventory.splice(rpg.inventory.indexOf(ex), 1);
+    } else if (it.qty > 0) {
+      rpg.inventory.push({ id: uid(), name: it.name, qty: it.qty, note: it.note || "" });
+      entries.push({ ts: now, text: `Gained ${it.name} ×${it.qty}${it.note ? " (" + it.note + ")" : ""}` });
+    } else {
+      continue; // losing an item never held is a model slip, not a change
+    }
+    changed = true;
+  }
+  for (const n of upd.npcs || []) {
+    const ex = rpg.npcs.find((t) => t.name.toLowerCase() === n.name.toLowerCase());
+    if (ex) {
+      if (n.role) ex.role = n.role;
+      if (n.disposition && n.disposition !== ex.disposition) entries.push({ ts: now, text: `${n.name} is now ${n.disposition}${n.note ? " (" + n.note + ")" : ""}` });
+      if (n.disposition) ex.disposition = n.disposition;
+      if (n.note) ex.note = n.note;
+    } else {
+      rpg.npcs.push({ name: n.name, role: n.role || "", disposition: n.disposition || "neutral", note: n.note || "" });
+      entries.push({ ts: now, text: `Met ${n.name}${n.role ? " (" + n.role + ")" : ""} — ${n.disposition || "neutral"}` });
+    }
+    changed = true;
+  }
+  if (entries.length) {
+    rpg.log.unshift(...entries);
+    if (rpg.log.length > 60) rpg.log.length = 60;
+  }
+  return { changed, hpZero, entries };
 }
 
 // Build the chat messages for the scenario's detailed lorebook. Grounded in the
@@ -1119,6 +1587,15 @@ export function buildScenarioBookMessages(scenario, userPrompt, avoid = []) {
   if (scenario.scene) parts.push(`OPENING SCENE: ${scenario.scene}`);
   if (scenario.characters && scenario.characters.length) {
     parts.push(`CAST (name — role): ${scenario.characters.map((c) => `${c.name} — ${c.role}`).join("; ")}.`);
+  }
+  const w = scenario.world || null;
+  if (w && w.timeline && w.timeline.length) {
+    parts.push(`WORLD TIMELINE (authoritative history — ground historical entries in it):\n` +
+      w.timeline.map((t) => `- ${t.when}: ${t.event}`).join("\n"));
+  }
+  if (w && w.factions && w.factions.length) {
+    parts.push(`FACTIONS (authoritative powers — use these exact names):\n` +
+      w.factions.map((f) => `- ${f.name} (${f.kind}): ${f.goal}`).join("\n"));
   }
   if (idea) parts.push(`The user's original idea: ${idea}`);
   const avoidBlock = avoid.length
@@ -1146,7 +1623,13 @@ export function buildScenarioBookMessages(scenario, userPrompt, avoid = []) {
     `- Cover: the world overview; 2-3 distinct locations; the major factions/groups; 2-3 notable NPCs (named, with motives — include the scenario's cast where relevant); a formative historical event; local customs; the magic/technology/rules of the world; the central conflict; a hidden truth; everyday life (food, work, money, travel).\n` +
     `- Keys must be words characters would actually say in-scene; include proper names. Do not use the same key set for every entry.\n` +
     `- "order": lower numbers inject first; use 10-90 for foundational entries, 100 for the rest.\n` +
-    `- Every entry specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.`;
+    `- Every entry specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay.` +
+    (w && w.factions && w.factions.length
+      ? `\n- Faction entries MUST use the given faction names and stay consistent with their goals, methods and leaders.`
+      : "") +
+    (w && w.timeline && w.timeline.length
+      ? `\n- Historical entries MUST align with the given timeline; you may expand a timeline event into its own entry.`
+      : "");
   return [
     { role: "system", content: system },
     { role: "user", content: parts.join("\n\n") + avoidBlock + schema },
@@ -1169,6 +1652,15 @@ export function buildScenarioCharMessages(brief, scenario, ctx = {}, avoid = [])
   parts.push(`WORLD / UNIVERSE:\n${scenario.universe}`);
   if (scenario.scene) parts.push(`OPENING SCENE: ${scenario.scene}`);
   if (scenario.opening) parts.push(`OPENING NARRATION (context):\n${scenario.opening}`);
+  const w = scenario.world || null;
+  if (w && w.factions && w.factions.length) {
+    parts.push(`FACTIONS in this world:\n` + w.factions.map((f) => `- ${f.name} (${f.kind}): ${f.goal}`).join("\n"));
+    parts.push(`If this character belongs to, leads or opposes a faction, ground their relationships in the factions above (use the exact names).`);
+  }
+  if (w && w.timeline && w.timeline.length) {
+    parts.push(`WORLD TIMELINE (their backstory must fit this history):\n` +
+      w.timeline.map((t) => `- ${t.when}: ${t.event}`).join("\n"));
+  }
   if (ctx.personaName) parts.push(`The user plays ${ctx.personaName}. Never write dialogue, thoughts or actions for ${ctx.personaName}.`);
   if (ctx.otherNames && ctx.otherNames.length) {
     parts.push(`Other characters in this scenario: ${ctx.otherNames.join(", ")}. Do not duplicate their roles, relationships or core concepts.`);

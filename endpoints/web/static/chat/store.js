@@ -581,6 +581,14 @@ export function newChatRecord(ns, fields) {
     bookIds: fields.bookIds || [],
     knowledgeIds: fields.knowledgeIds || [],
     universe: fields.universe || "",
+    // Scenario-builder world details: { genre, tone, timeline:[{when,event,impact}],
+    // factions:[{name,kind,goal,methods,leader,relations,secret}] }. null = none.
+    world: fields.world || null,
+    // Optional CYOA adventure skeleton: { premise, acts:[{title,situation,
+    // choices:[{label,outcome}]}], endings:[{name,condition,description}] }. null = none.
+    cyoa: fields.cyoa || null,
+    // Optional RPG sheet: { enabled, stats, quests, inventory, npcs, log }. null = off.
+    rpg: fields.rpg || null,
     narrationMode: fields.narrationMode !== false,
     narrationPrompt: fields.narrationPrompt || "",
     systemOverride: "",
