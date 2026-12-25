@@ -5908,30 +5908,30 @@ function generateBookDialog() {
 // One-shot JSON generation against the active endpoint (local fork or BeaverNet).
 // JSON-only passes need minimal deliberation, so local gens use effort "none"
 // (Gemma-4 thought channel off; Muse aliases none->low, like the 7 working
-// generators) plus a TIGHT thought budget. Two Muse failure modes this closes:
-// (1) unbounded "medium" thinking consumed the whole max_tokens budget and
-// truncated the sheet/book JSON mid-object ("recovered what was complete");
-// (2) Muse EOSed mid-thought before opening the answer channel -> empty content
-// ("Empty reply returned"). Forcing the answer after 512 thought tokens lands
-// well before that early-EOS point, so the JSON answer always gets produced.
-// The fork enforces the budget on the batch + plain paths; bnetBody keeps it for
-// detected forks and strips it for generic endpoints.
+// generators) plus a TIGHT thought budget that forces the answer early. Muse
+// still INTERMITTENTLY EOSes mid-thought before opening the answer channel
+// (content empty, finish=stop, stop_str=<|end_of_text|>) and the budget observer
+// does not always fire — so retry with a fresh seed on empty content; one bad
+// draw must not fail the whole build. bnetBody keeps the budget for detected
+// forks and strips it for generic endpoints.
 async function scenarioGen(messages, target = null, want = 12800) {
   const local = sbIsLocal(target);
-  const req = {
+  const base = {
     // Local key caps apply only to local generations; external builder
     // endpoints get the full wanted budget (they enforce their own limits).
     messages, max_tokens: local ? genMaxTokens(want) : want, temperature: 1.1, top_p: 0.95,
-    frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
+    frequency_penalty: 0.5, presence_penalty: 0.5,
     reasoning_effort: local ? "none" : "medium",
     reasoning_budget_tokens: 512,
   };
-  if (local) req.response_format = { type: "json_object" };
-  const resp = await sbChatOnce(req, target);
-  const finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
-  const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
-  if (!text || !text.trim()) throw new Error("Empty reply returned.");
-  return { text, finish };
+  if (local) base.response_format = { type: "json_object" };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const resp = await sbChatOnce({ ...base, seed: CG.randomSeedInt() }, target);
+    const finish = resp.choices && resp.choices[0] && resp.choices[0].finish_reason;
+    const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+    if (text && text.trim()) return { text, finish };
+  }
+  throw new Error("Empty reply returned.");
 }
 
 const SB_GENRES = [
