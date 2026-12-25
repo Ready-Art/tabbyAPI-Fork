@@ -376,8 +376,18 @@ async def apply_chat_template(data: ChatCompletionRequest):
         # streams the continuation as reasoning_content. Skipped when thinking is
         # disabled or the channel is already open (e.g. after a tool response).
         mc = model.container
+        # Muse recipient-channel protocol: the generation prompt ends at
+        # '<|start|>assistant' and the MODEL emits the recipient header. A reply-as
+        # response_prefix ('**Narrator**: ') appended there is not a header, so the
+        # model skips the to=self thought channel and answers directly (empty
+        # reasoning_content). Force the thought opener so thinking still runs when
+        # a reply-as prefix is present; the prefix stays as the answer-style hint
+        # ahead of the thought channel (same mechanism as force_thought_block).
+        _force_opener = mc.force_thought_block or (
+            getattr(mc, "is_muse", False) and bool(data.response_prefix)
+        )
         if (
-            mc.force_thought_block
+            _force_opener
             and mc.reasoning
             and mc.reasoning_start_token
             and data.template_vars.get("enable_thinking", True)
