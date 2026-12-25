@@ -377,26 +377,31 @@ async def apply_chat_template(data: ChatCompletionRequest):
         # disabled or the channel is already open (e.g. after a tool response).
         mc = model.container
         # Muse recipient-channel protocol: the generation prompt ends at
-        # '<|start|>assistant' and the MODEL emits the recipient header. A reply-as
-        # response_prefix ('**Narrator**: ') appended there is not a header, so the
-        # model skips the to=self thought channel and answers directly (empty
-        # reasoning_content). Force the thought opener so thinking still runs when
-        # a reply-as prefix is present; the prefix stays as the answer-style hint
-        # ahead of the thought channel (same mechanism as force_thought_block).
-        _muse_prefix = getattr(mc, "is_muse", False) and bool(data.response_prefix)
-        _force_opener = mc.force_thought_block or _muse_prefix
+        # '<|start|>assistant' and the MODEL is expected to emit the recipient
+        # header (' to=self<|message|>' thought). In practice it frequently does
+        # NOT open the thought channel and answers directly (empty
+        # reasoning_content) -- triggered by a reply-as response_prefix
+        # ('**Narrator**: ') appended at the generation point, and by system-prompt
+        # content (e.g. a global top-level system prompt) that nudges it straight to
+        # the answer. Force the thought opener on EVERY Muse reasoning generation
+        # (narrator on OR off, any system prompt) so thinking always runs; same
+        # mechanism as force_thought_block. Gated on add_generation_prompt so a
+        # continue/append (no fresh generation prompt) is never force-opened.
+        _muse_gen = getattr(mc, "is_muse", False) and bool(data.add_generation_prompt)
+        _force_opener = mc.force_thought_block or _muse_gen
         if (
             _force_opener
             and mc.reasoning
             and mc.reasoning_start_token
             and data.template_vars.get("enable_thinking", True)
-            and (_muse_prefix or not _start_in_reasoning_mode(prompt))
+            and (_muse_gen or not _start_in_reasoning_mode(prompt))
         ):
             opener = mc.reasoning_start_token + (mc.reasoning_suppress_header or "")
-            # Idempotent: never double the opener. For the Muse reply-as case force
-            # it regardless of _start_in_reasoning_mode (a long restored history can
-            # carry a stray recipient marker that makes that heuristic misfire and
-            # skip the opener -> thinking disappears at depth).
+            # Idempotent: never double the opener. For Muse force it regardless of
+            # _start_in_reasoning_mode (a long restored history can carry a stray
+            # recipient marker that makes that heuristic misfire and skip the
+            # opener -> thinking disappears at depth). The prefill also sets
+            # reasoning_budget_start_open so the budget counts from token 1.
             if not prompt.endswith(opener):
                 prompt += opener
 
