@@ -2622,7 +2622,9 @@ class ExLlamaV2ForkGeneratorAsync:
                 if (torch.equal(ids_cpu[:, :m0], cached[:, :m0]) and m0 == clen0
                         and n_prompt > min(cpos0, clen0)
                         and -(self.mtp_window + 1) <= cpos0 - clen0 <= 8
-                        and clen0 >= pg.cache.window_beg):
+                        and max(0, clen0 - (getattr(self.tp_group.model.config,
+                                                    "sliding_window", 0) or 0))
+                        >= pg.cache.window_beg):
                     own_ok = True   # reuse will hit
                 elif (self._prompt_boundary > 0 and n_prompt > self._prompt_boundary
                         and self._prompt_boundary <= clen0
@@ -2802,7 +2804,13 @@ class ExLlamaV2ForkGeneratorAsync:
             if (prefix_ok and m == clen and n_prompt > start
                     and -(self.mtp_window + 1) <= overshoot <= 8
                     and (not self._hybrid or overshoot <= 0)
-                    and clen >= pg.cache.window_beg):
+                    and max(0, clen - (getattr(self.tp_group.model.config,
+                                               "sliding_window", 0) or 0))
+                    >= pg.cache.window_beg):
+                # Full SWA window coverage (clen - sw >= wb), not just clen >= wb:
+                # the reuse trims to clen and the prefill's first chunk attends
+                # [clen - sw, clen]; a just-shifted ring (fill near sw) with
+                # overshoot > 0 leaves [clen - sw, wb) stale -> copy/paste.
                 reuse = True
                 if cpos > clen:
                     pg.mtp_set_seq_len(clen)   # distributed trim of unemitted drafts
@@ -3861,7 +3869,13 @@ class ExLlamaV2ForkGeneratorAsync:
             if (prefix_ok and m == clen and n_prompt > start
                     and -(self.mtp_window + 1) <= overshoot <= 8
                     and (not self._hybrid or overshoot <= 0)
-                    and clen >= pg.cache.window_begs[r]):
+                    and max(0, clen - sw) >= pg.cache.window_begs[r]):
+                # SWA window coverage, not just clen >= wb: the reuse trims to clen
+                # and the prefill's first chunk attends [clen - sw, clen]. When the
+                # live ring just shifted (fill near sw) and overshoot > 0, clen - wb
+                # can be < sw, leaving [clen - sw, wb) stale -> the model reads old
+                # K/V ("several replies back") = copy/paste. Same full-window rule as
+                # the partial / boundary / cold rewind paths.
                 reuse = True
                 if cpos > clen:
                     pg.mtp_set_seq_len_row(r, clen)
