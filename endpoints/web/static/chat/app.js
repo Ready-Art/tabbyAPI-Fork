@@ -5906,13 +5906,16 @@ function generateBookDialog() {
 // ---------------------------------------------------------------- build scenario
 
 // One-shot JSON generation against the active endpoint (local fork or BeaverNet).
-// Gemma-4 gets effort "none" (thought channel off); Muse etc. get "medium" with
-// a HARD thought cap — Muse can think until it consumes the ENTIRE max_tokens
-// budget, truncating the sheet/book JSON mid-object (the "recovered what was
-// complete" note). reasoning_budget_tokens forces the answer channel after
-// 2048 thought tokens, leaving the rest of the budget for the JSON. The fork
-// enforces it on the batch + plain paths; bnetBody keeps it for detected forks
-// and strips it for generic endpoints.
+// JSON-only passes need minimal deliberation, so local gens use effort "none"
+// (Gemma-4 thought channel off; Muse aliases none->low, like the 7 working
+// generators) plus a TIGHT thought budget. Two Muse failure modes this closes:
+// (1) unbounded "medium" thinking consumed the whole max_tokens budget and
+// truncated the sheet/book JSON mid-object ("recovered what was complete");
+// (2) Muse EOSed mid-thought before opening the answer channel -> empty content
+// ("Empty reply returned"). Forcing the answer after 512 thought tokens lands
+// well before that early-EOS point, so the JSON answer always gets produced.
+// The fork enforces the budget on the batch + plain paths; bnetBody keeps it for
+// detected forks and strips it for generic endpoints.
 async function scenarioGen(messages, target = null, want = 12800) {
   const local = sbIsLocal(target);
   const req = {
@@ -5920,8 +5923,8 @@ async function scenarioGen(messages, target = null, want = 12800) {
     // endpoints get the full wanted budget (they enforce their own limits).
     messages, max_tokens: local ? genMaxTokens(want) : want, temperature: 1.1, top_p: 0.95,
     frequency_penalty: 0.5, presence_penalty: 0.5, seed: CG.randomSeedInt(),
-    reasoning_effort: local && S.info && S.info.model && S.info.model.family === "gemma4" ? "none" : "medium",
-    reasoning_budget_tokens: 2048,
+    reasoning_effort: local ? "none" : "medium",
+    reasoning_budget_tokens: 512,
   };
   if (local) req.response_format = { type: "json_object" };
   const resp = await sbChatOnce(req, target);
