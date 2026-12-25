@@ -383,17 +383,20 @@ async def apply_chat_template(data: ChatCompletionRequest):
         # reasoning_content). Force the thought opener so thinking still runs when
         # a reply-as prefix is present; the prefix stays as the answer-style hint
         # ahead of the thought channel (same mechanism as force_thought_block).
-        _force_opener = mc.force_thought_block or (
-            getattr(mc, "is_muse", False) and bool(data.response_prefix)
-        )
+        _muse_prefix = getattr(mc, "is_muse", False) and bool(data.response_prefix)
+        _force_opener = mc.force_thought_block or _muse_prefix
         if (
             _force_opener
             and mc.reasoning
             and mc.reasoning_start_token
             and data.template_vars.get("enable_thinking", True)
-            and not _start_in_reasoning_mode(prompt)
+            and (_muse_prefix or not _start_in_reasoning_mode(prompt))
         ):
             opener = mc.reasoning_start_token + (mc.reasoning_suppress_header or "")
+            # Idempotent: never double the opener. For the Muse reply-as case force
+            # it regardless of _start_in_reasoning_mode (a long restored history can
+            # carry a stray recipient marker that makes that heuristic misfire and
+            # skip the opener -> thinking disappears at depth).
             if not prompt.endswith(opener):
                 prompt += opener
 
