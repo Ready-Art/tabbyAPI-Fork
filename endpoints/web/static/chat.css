@@ -417,6 +417,16 @@ ul.plain li { padding: 2px 0; }
 .cg-preview strong { font-size: 15px; }
 .cg-preview p { margin: 6px 0 0; }
 
+/* Chaos Gacha cards (Scenario Builder pull + Scene viewer). The rarity color
+   rides the left border + tier badge (inline styles from GACHA_TIERS). */
+.gacha-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin: 8px 0; }
+.gacha-card { border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg2); }
+.gacha-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+.gacha-slot { font-size: 12px; opacity: 0.8; white-space: nowrap; }
+.gacha-tier { font-size: 11px; border: 1px solid; border-radius: 8px; padding: 1px 7px; white-space: nowrap; }
+.gacha-card strong { font-size: 14px; }
+.gacha-card p { margin: 4px 0 6px; }
+
 /* Emotion tag in chat output (replaces the emoji; emoji stay in cast badges) */
 .emo-tag { font-size: 0.82em; font-style: italic; color: var(--fg-dim); font-weight: 400; }
 

@@ -2885,10 +2885,18 @@ async function generateChoices(chat) {
     ? `Player's CYOA build — origin: ${cyoa.picks.origin}; powers: ${(cyoa.picks.powers || []).join(", ") || "none"}; active complications: ${(cyoa.picks.complications || []).map((c) => c.name).join(", ") || "none"}.\n` +
       `Choices can leverage the player's purchased powers or play into the active complications.\n`
     : "";
+  // Chaos-gacha grounding: choices can leverage the rolled boons or play into
+  // the rolled curse, same as the CYOA build above.
+  const gacha = chat.gacha && chat.gacha.cards && chat.gacha.cards.length ? chat.gacha : null;
+  const gachaBlock = gacha
+    ? `Player's chaos gacha pull — ${gacha.cards.map((c) => `${c.name} (${(CG.GACHA_TIERS[c.tier] || {}).name || "?"} ${c.slot})`).join("; ")}.\n` +
+      `Choices can leverage the rolled power/trait/item/companion or play into the rolled curse.\n`
+    : "";
   const user = `Story so far:\n${transcript}\n\n` +
     (universe ? `Universe: ${universe}\n` : "") + (scene ? `Scene: ${scene}\n` : "") +
     (present.length ? `Characters present: ${present.join(", ")}\n` : "") +
     cyoaBlock +
+    gachaBlock +
     `Write 4 enticing, scene-specific next-action choices for the player — varied, vivid, and full of consequence.`;
   const req = {
     messages: [{ role: "system", content: sys }, { role: "user", content: user }],
@@ -3356,6 +3364,7 @@ async function continueStory(auto = false) {
       universe: chat.universe,
       world: chat.world ? JSON.parse(JSON.stringify(chat.world)) : null,
       cyoa: chat.cyoa ? JSON.parse(JSON.stringify(chat.cyoa)) : null,
+      gacha: chat.gacha ? JSON.parse(JSON.stringify(chat.gacha)) : null,
       rpg: chat.rpg ? JSON.parse(JSON.stringify(chat.rpg)) : null,
       patron: chat.patron ? JSON.parse(JSON.stringify(chat.patron)) : null,
       narrationMode: chat.narrationMode,
@@ -4257,6 +4266,18 @@ function panelCyoa() {
     <p class="dim small">Point-buy setup, locked at creation: origin + difficulty set your point budget; powers and perks spend it; complications grant more. Your build is injected into every prompt. Unspent points stay available — spend them mid-story on additional powers/perks (one re-prefill).</p>`;
 }
 
+function panelGacha() {
+  const g = S.chat.gacha;
+  const has = g && g.cards && g.cards.length;
+  const summary = has
+    ? `<p class="dim small">🎰 ${g.cards.map((c) => `${h(c.name)} (${h((CG.GACHA_TIERS[c.tier] || {}).name || "?")})`).join(" · ")}</p>`
+    : `<p class="dim small">No gacha pull — the Scenario Builder's Chaos Gacha option rolls a random setup (setting, power, trait, item, companion, curse) with rarity tiers.</p>`;
+  return `<h4>Chaos Gacha pull</h4>
+    ${summary}
+    ${has ? `<button class="secondary small" id="gacha-view">🎰 View pull</button>` : ""}
+    <p class="dim small">The rolled setup, locked at creation: you have the rolled power/trait/item, the companion is real, and the curse drives the story. Injected into every prompt.</p>`;
+}
+
 function panelPatron() {
   const p = S.chat.patron;
   const on = !!(p && p.enabled);
@@ -4290,6 +4311,7 @@ function panelScene() {
     <textarea data-set="universe" rows="4" placeholder="The world the roleplay takes place in…">${h(S.chat.universe)}</textarea>
     ${panelWorldDetails()}
     ${panelCyoa()}
+    ${panelGacha()}
     ${panelPatron()}
     <label>Persona (you)</label>
     <select data-set="personaId"><option value="">— none —</option>${persOptions}</select>
@@ -5152,6 +5174,7 @@ function bindPanel(body) {
   on("world-edit", () => worldEditor(S.chat));
   on("cyoa-edit", () => cyoaEditor(S.chat));
   on("cyoa-spend", () => cyoaSpendEditor(S.chat));
+  on("gacha-view", () => gachaViewer(S.chat));
   on("rpg-enable", async () => {
     const cb = body.querySelector("#rpg-enable");
     if (!S.chat.rpg) S.chat.rpg = CG.defaultRpg(store.uid);
@@ -5976,6 +5999,16 @@ async function scenarioDialog() {
       <label class="check"><input type="checkbox" id="sb-timeline" checked> Generate a world timeline (history leading to the opening)</label>
       <label class="check"><input type="checkbox" id="sb-factions" checked> Generate factions &amp; powers</label>
       <label class="check"><input type="checkbox" id="sb-cyoa"> Build a point-buy CYOA (origins, powers, perks, complications — spend a point budget)</label>
+      <label class="check"><input type="checkbox" id="sb-gacha"> 🎰 Chaos Gacha — roll your setup (setting, power, trait, item, companion, curse) with rarity tiers and build the scenario from what you pull</label>
+      <div id="sb-gacha-opts" hidden>
+        <div class="row">
+          <button class="secondary small" id="sb-gacha-pull">🎰 Pull</button>
+          <label class="check"><input type="checkbox" id="sb-gacha-adv"> Advantage — boons roll twice keep the higher, curses keep the milder</label>
+        </div>
+        <div id="sb-gacha-status" class="dim small"></div>
+        <div id="sb-gacha-cards" class="gacha-grid"></div>
+        <p class="dim small">Rarity is rolled first (Common → Divine); the model writes each card at its tier's power level. Re-roll any card, or Pull again for a fresh set. The pull becomes the scenario's mandatory core — your idea (if any) is woven in. Composes with the point-buy CYOA: the sheet is built around your rolls.</p>
+      </div>
       <label class="check"><input type="checkbox" id="sb-rpg"> Enable RPG mode (track stats, quests, inventory &amp; NPCs)</label>
       <label class="check"><input type="checkbox" id="sb-patron"> Higher power patron (ROB) issues quests as the story progresses</label>
       <div id="sb-patron-opts" hidden>
@@ -5996,7 +6029,7 @@ async function scenarioDialog() {
       <div id="sb-char-opts"></div>
       <label>Persona (you)</label><select id="sb-pers"><option value="">— none —</option>${persOpts}</select>
       <label class="check"><input type="checkbox" id="sb-narr" checked> Narrator mode</label>
-      <p class="dim small">Builds a ready-to-play chat from your idea: a world with its history and factions, an opening scene, and (optionally) a detailed lorebook and a cast of characters — all grounded in the same scenario. The timeline and factions are injected into every prompt and editable later in Scene → World details. The optional point-buy CYOA generates a setup sheet (origins, difficulty budgets, powers, perks, complications) for you to pick your build from before creating the chat (editable later in Scene → CYOA). Uses the active chat endpoint (local server or BeaverNet). Several generations run in sequence; this can take a little while.</p>
+      <p class="dim small">Builds a ready-to-play chat from your idea: a world with its history and factions, an opening scene, and (optionally) a detailed lorebook and a cast of characters — all grounded in the same scenario. The timeline and factions are injected into every prompt and editable later in Scene → World details. The optional point-buy CYOA generates a setup sheet (origins, difficulty budgets, powers, perks, complications) for you to pick your build from before creating the chat (editable later in Scene → CYOA). The optional Chaos Gacha rolls a random setup with rarity tiers instead — the pull is locked into the chat and viewable later in Scene → Chaos Gacha. Uses the active chat endpoint (local server or BeaverNet). Several generations run in sequence; this can take a little while.</p>
       <div id="sb-status" class="dim small"></div>
       <div id="sb-result" hidden>
         <div class="cg-preview"><strong id="sb-title"></strong><p id="sb-desc" class="dim small"></p></div>
@@ -6126,17 +6159,101 @@ async function scenarioDialog() {
   const genreCustom = root.querySelector("#sb-genre-custom");
   genreSel.addEventListener("change", () => { genreCustom.hidden = genreSel.value !== "__custom"; });
 
-  async function run() {
-    const sbTarget = apiCfg.kind === "active" ? null
-      : apiCfg.kind === "bnet" ? { kind: "bnet", model: (apiCfg.bnetCustom || "").trim() || apiCfg.bnetModel || "beaverlite", key: apiCfg.bnetKey }
-      : apiCfg.kind === "custom" ? { kind: "custom", url: apiCfg.customUrl, key: apiCfg.customKey, model: apiCfg.customModel, isFork: apiCfg.customIsFork }
-      : { kind: "local" };
-    if (sbTarget && sbTarget.kind === "bnet" && !(sbTarget.key || "").trim()) {
-      status.textContent = "Builder API: BeaverNet needs a key.";
+  // Builder endpoint target + validation, shared by Build and the gacha pulls.
+  const sbTargetNow = () => apiCfg.kind === "active" ? null
+    : apiCfg.kind === "bnet" ? { kind: "bnet", model: (apiCfg.bnetCustom || "").trim() || apiCfg.bnetModel || "beaverlite", key: apiCfg.bnetKey }
+    : apiCfg.kind === "custom" ? { kind: "custom", url: apiCfg.customUrl, key: apiCfg.customKey, model: apiCfg.customModel, isFork: apiCfg.customIsFork }
+    : { kind: "local" };
+  const sbTargetError = (t) => {
+    if (t && t.kind === "bnet" && !(t.key || "").trim()) return "Builder API: BeaverNet needs a key.";
+    if (t && t.kind === "custom" && (!(t.url || "").trim() || !(t.model || "").trim())) return "Builder API: Custom API needs a URL and a model.";
+    return "";
+  };
+
+  // Chaos Gacha: the client rolls the rarities (honest odds), one generation
+  // writes the cards at those tiers; single-card rerolls keep the other cards
+  // as context. The parsed pull seeds the scenario pass (mandatory core).
+  const gachaCb = root.querySelector("#sb-gacha");
+  const gachaOpts = root.querySelector("#sb-gacha-opts");
+  const gachaAdv = root.querySelector("#sb-gacha-adv");
+  const gachaStatus = root.querySelector("#sb-gacha-status");
+  const gachaCardsBox = root.querySelector("#sb-gacha-cards");
+  const gachaPullBtn = root.querySelector("#sb-gacha-pull");
+  let gachaCards = null; // parsed cards of the current pull
+  let gachaRolls = null; // client-rolled tiers behind the cards
+  let gachaBusy = false;
+  gachaCb.addEventListener("change", () => { gachaOpts.hidden = !gachaCb.checked; });
+  const renderGachaCards = () => {
+    gachaPullBtn.disabled = gachaBusy;
+    if (!gachaCards) {
+      gachaCardsBox.innerHTML = `<p class="dim small">No pull yet — hit 🎰 Pull to roll your setup.</p>`;
       return;
     }
-    if (sbTarget && sbTarget.kind === "custom" && (!(sbTarget.url || "").trim() || !(sbTarget.model || "").trim())) {
-      status.textContent = "Builder API: Custom API needs a URL and a model.";
+    gachaCardsBox.innerHTML = gachaCards.map((c) => gachaCardHtml(c, !gachaBusy)).join("");
+    gachaCardsBox.querySelectorAll(".gacha-reroll").forEach((b) =>
+      b.addEventListener("click", () => rerollGacha(b.dataset.slot)));
+  };
+  async function pullGacha() {
+    if (gachaBusy) return;
+    const sbTarget = sbTargetNow();
+    const err = sbTargetError(sbTarget);
+    if (err) { gachaStatus.textContent = err; return; }
+    gachaBusy = true; renderGachaCards();
+    gachaStatus.textContent = "Rolling rarities…";
+    const rolls = CG.rollGachaTiers({ advantage: gachaAdv.checked });
+    try {
+      gachaStatus.textContent = "The gacha reveals your cards…";
+      const pers = S.personas.find((p) => p.id === root.querySelector("#sb-pers").value);
+      const g = await scenarioGen(CG.buildGachaMessages(rolls, {
+        idea: root.querySelector("#sb-prompt").value,
+        genre: genreSel.value === "__custom" ? genreCustom.value.trim() : genreSel.value,
+        tone: root.querySelector("#sb-tone").value,
+        personaName: pers ? pers.name : "",
+      }), sbTarget);
+      const parsed = CG.parseGacha(g.text, rolls);
+      gachaCards = parsed.cards; gachaRolls = rolls;
+      gachaStatus.textContent = parsed.partial
+        ? "A card was lost to the token limit — re-roll it or Pull again."
+        : "Pull complete — re-roll any card, or Build with this set.";
+    } catch (e) {
+      gachaStatus.textContent = "Pull failed: " + (e.message || api.featureNotice(e));
+    } finally {
+      gachaBusy = false; renderGachaCards();
+    }
+  }
+  async function rerollGacha(slotKey) {
+    if (gachaBusy || !gachaCards) return;
+    const sbTarget = sbTargetNow();
+    const err = sbTargetError(sbTarget);
+    if (err) { gachaStatus.textContent = err; return; }
+    const slot = CG.GACHA_SLOTS.find((s) => s.key === slotKey);
+    if (!slot) return;
+    gachaBusy = true; renderGachaCards();
+    const tier = CG.rollGachaTier(Math.random, gachaAdv.checked, slot.kind);
+    const rolls = gachaRolls.map((r) => r.slot === slotKey ? { slot: slotKey, tier } : r);
+    gachaStatus.textContent = `Re-rolling ${slot.label}…`;
+    try {
+      const g = await scenarioGen(CG.buildGachaRerollMessages(slotKey, rolls, gachaCards, {
+        idea: root.querySelector("#sb-prompt").value,
+      }), sbTarget);
+      const card = CG.parseGachaCard(g.text, slotKey, tier);
+      gachaCards = gachaCards.map((c) => c.slot === slotKey ? card : c);
+      gachaRolls = rolls;
+      gachaStatus.textContent = `${slot.label} re-rolled: ${card.name} (${CG.GACHA_TIERS[tier].name}).`;
+    } catch (e) {
+      gachaStatus.textContent = "Re-roll failed: " + (e.message || api.featureNotice(e));
+    } finally {
+      gachaBusy = false; renderGachaCards();
+    }
+  }
+  gachaPullBtn.addEventListener("click", pullGacha);
+  renderGachaCards();
+
+  async function run() {
+    const sbTarget = sbTargetNow();
+    const targetErr = sbTargetError(sbTarget);
+    if (targetErr) {
+      status.textContent = targetErr;
       return;
     }
     const idea = root.querySelector("#sb-prompt").value;
@@ -6153,6 +6270,7 @@ async function scenarioDialog() {
     const wantTimeline = root.querySelector("#sb-timeline").checked;
     const wantFactions = root.querySelector("#sb-factions").checked;
     const wantCyoa = root.querySelector("#sb-cyoa").checked;
+    const wantGacha = gachaCb.checked;
     const patron = patronCb.checked ? {
       enabled: true,
       name: root.querySelector("#sb-patron-name").value.trim() || "The ROB",
@@ -6164,21 +6282,35 @@ async function scenarioDialog() {
     go.disabled = true; again.hidden = true; use.hidden = true;
     root.querySelector("#sb-result").hidden = true;
     const wantWorld = wantTimeline || wantFactions;
-    const total = 1 + (wantWorld ? 1 : 0) + (wantCyoa ? 1 : 0) + (wantBook ? 1 : 0) + charCount;
+    const needPull = wantGacha && !gachaCards;
+    const total = (needPull ? 1 : 0) + 1 + (wantWorld ? 1 : 0) + (wantCyoa ? 1 : 0) + (wantBook ? 1 : 0) + charCount;
     let step = 0;
     let finish = null;
     let worldPartial = false;
     let cyoaPartial = false;
     const setStatus = (msg) => { status.textContent = `Step ${step}/${total} — ${msg}`; };
     try {
-      step = 1; setStatus("designing the scenario…");
+      if (needPull) {
+        step = 1; setStatus("rolling the chaos gacha…");
+        await pullGacha();
+        if (!gachaCards) throw new Error("the gacha pull failed — try 🎰 Pull again");
+      }
+      step++; setStatus("designing the scenario…");
       const sc = await scenarioGen(CG.buildScenarioMessages(
-        idea, { charCount, wantBook, personaName, genre, tone, worldNotes, wantTimeline, wantFactions, charOpts },
+        idea, { charCount, wantBook, personaName, genre, tone, worldNotes, wantTimeline, wantFactions, charOpts, gacha: wantGacha ? gachaCards : null },
         cgLoadAvoid(), bgLoadAvoid()), sbTarget);
       finish = sc.finish;
       const scenario = CG.parseScenario(sc.text, charCount);
       if (genre) scenario.genre = genre; // the user's explicit choice wins over model drift
       if (tone) scenario.tone = tone;
+      if (wantGacha && gachaCards) {
+        // The rolled Setting supplies genre/tone unless the user chose explicitly.
+        const st = gachaCards.find((c) => c.slot === "setting");
+        if (st) {
+          if (!genre && st.genre) scenario.genre = st.genre;
+          if (!tone && st.tone) scenario.tone = st.tone;
+        }
+      }
       scenario.world = { genre: scenario.genre || "", tone: scenario.tone || "", timeline: [], factions: [] };
 
       if (wantWorld) {
@@ -6198,7 +6330,7 @@ async function scenarioDialog() {
         // perks + complications); a small budget once truncated it mid-JSON
         // and salvage lost the LAST field (complications → "None." in the
         // picker). All builder passes now use the 12800 default.
-        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName }), sbTarget);
+        const cy = await scenarioGen(CG.buildScenarioCyoaMessages(scenario, idea, { personaName, gacha: wantGacha ? gachaCards : null }), sbTarget);
         finish = cy.finish;
         cyoaSheet = CG.parseScenarioCyoa(cy.text);
         cyoaPartial = cyoaSheet.partial;
@@ -6238,11 +6370,12 @@ async function scenarioDialog() {
         cgPushAvoid(CG.fingerprint(parsed));
       }
 
-      last = { scenario, book, chars, personaId, narrationMode, cyoaSheet, patron };
+      last = { scenario, book, chars, personaId, narrationMode, cyoaSheet, patron, gacha: wantGacha && gachaCards ? { cards: gachaCards, advantage: gachaAdv.checked, pulledAt: Date.now() } : null };
       root.querySelector("#sb-title").textContent = scenario.title;
       const bits = [scenario.universe.replace(/\s+/g, " ").slice(0, 200)];
       const meta = [scenario.genre, scenario.tone].filter(Boolean).join(" · ");
       if (meta) bits.unshift(meta);
+      if (wantGacha && gachaCards) bits.push(`🎰 Gacha: ${gachaCards.map((c) => `${c.name} (${(CG.GACHA_TIERS[c.tier] || {}).name || "?"})`).join(", ").slice(0, 220)}`);
       if (scenario.world.timeline.length) bits.push(`🕰 ${scenario.world.timeline.length} timeline events`);
       if (scenario.world.factions.length) bits.push(`⚔ ${scenario.world.factions.map((f) => f.name).join(", ").slice(0, 160)}`);
       if (cyoaSheet) bits.push(`🎲 CYOA: ${cyoaSheet.origins.length} origins · ${cyoaSheet.powers.length} powers · ${cyoaSheet.perks.length} perks · ${cyoaSheet.complications.length} complications`);
@@ -6266,6 +6399,7 @@ async function scenarioDialog() {
       const notes = [];
       if (scenario.partial || worldPartial || cyoaPartial || (book && book.partial)) notes.push("A reply hit the token limit — recovered what was complete; review before creating.");
       if (cyoaSheet) notes.push("Pick your CYOA build below (origin + difficulty required, stay within budget). The build locks at creation — you may leave points unspent and use them later in the story.");
+      if (wantGacha && gachaCards) notes.push("The gacha pull locks into the chat — view it later in Scene → Chaos Gacha.");
       status.textContent = notes.join(" ");
       again.hidden = false; use.hidden = false;
     } catch (e) {
@@ -6282,7 +6416,7 @@ async function scenarioDialog() {
   again.addEventListener("click", run);
   use.addEventListener("click", async () => {
     if (!last) return;
-    const { scenario, book, chars, personaId, narrationMode, cyoaSheet, patron } = last;
+    const { scenario, book, chars, personaId, narrationMode, cyoaSheet, patron, gacha } = last;
     if (cyoaSheet) {
       if (!cyoaPicks || !cyoaPicks.origin) { toast("Pick an origin for your CYOA build first.", "warn"); return; }
       const t = CG.cyoaTotals(cyoaSheet, cyoaPicks);
@@ -6313,6 +6447,7 @@ async function scenarioDialog() {
         universe: scenario.universe,
         world: (w && (w.genre || w.tone || w.timeline.length || w.factions.length)) ? w : null,
         cyoa: cyoaSheet ? { sheet: cyoaSheet, picks: cyoaPicks } : null,
+        gacha,
         rpg: root.querySelector("#sb-rpg").checked ? CG.defaultRpg(store.uid) : null,
         patron,
         narrationMode,
@@ -6426,6 +6561,24 @@ function worldEditor(chat) {
   });
 }
 
+// One chaos-gacha card's HTML — shared by the Build scenario dialog (with a
+// re-roll button) and the Scene viewer (locked, no button). The rarity color
+// rides the card border + tier badge.
+function gachaCardHtml(c, withReroll) {
+  const t = CG.GACHA_TIERS[c.tier] || CG.GACHA_TIERS[0];
+  const slot = CG.GACHA_SLOTS.find((s) => s.key === c.slot) || { label: c.slot, icon: "🎴" };
+  const meta = c.slot === "setting" && (c.genre || c.tone)
+    ? `<div class="dim small">${h([c.genre, c.tone].filter(Boolean).join(" · "))}</div>` : "";
+  return `<div class="gacha-card" style="border-left-color:${t.color}">
+    <div class="gacha-head"><span class="gacha-slot">${slot.icon} ${h(slot.label)}</span>
+      <span class="gacha-tier" style="color:${t.color};border-color:${t.color}">${c.slot === "curse" ? "Severity" : "Rarity"}: ${h(t.name)}</span></div>
+    <strong>${h(c.name)}</strong>
+    ${meta}
+    <p class="dim small">${h(c.description)}</p>
+    ${withReroll ? `<button class="secondary small gacha-reroll" data-slot="${c.slot}">↻ Re-roll</button>` : ""}
+  </div>`;
+}
+
 // Point-buy CYOA picker — shared by the Build scenario dialog (interactive),
 // the Scene viewer (locked) and the leftover-points spend modal (spendOnly).
 // Mutates `picks` in place; re-renders on every change. Origin gates
@@ -6516,6 +6669,22 @@ function cyoaPicker(container, sheet, picks, onChange, opts = {}) {
     if (onChange) onChange(t);
   };
   render();
+}
+
+// Chaos Gacha pull viewer (Scene tab): the pull is LOCKED once created —
+// read-only cards, like the CYOA build viewer.
+function gachaViewer(chat) {
+  const g = chat.gacha;
+  if (!g || !g.cards || !g.cards.length) { toast("No gacha pull on this chat — roll one with the Scenario Builder (🎬 Build scenario → Chaos Gacha).", "warn", 6000); return; }
+  modal(
+    `<h3>Chaos Gacha pull (locked)</h3>
+     <div class="modal-body">
+      <div class="gacha-grid">${g.cards.map((c) => gachaCardHtml(c, false)).join("")}</div>
+      <p class="dim small">Your pull was fixed when the chat was created${g.advantage ? " (Advantage was on)" : ""}. It is injected into every prompt: the narrator honors your rolled power/trait/item, plays the companion as real, and runs the curse as an active threat.</p>
+     </div>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Close</button></div>`,
+    { wide: true }
+  );
 }
 
 // CYOA build viewer (Scene tab): the build is LOCKED once created — read-only.

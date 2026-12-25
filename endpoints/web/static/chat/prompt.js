@@ -9,7 +9,7 @@
 import { get, put } from "./store.js";
 import * as api from "./api.js";
 import { breakthroughActive } from "./persona.js";
-import { cyoaTotals } from "./chargen.js";
+import { cyoaTotals, gachaCardLines } from "./chargen.js";
 
 export const DEFAULT_NARRATION = `<entry title="constraints">
 - **Role:** Narrator and NPC Controller.
@@ -149,6 +149,19 @@ export function buildSystem(chat, characters, persona, books, kbSystem = "", top
         (f.leader ? ` Leader: ${f.leader}.` : "") +
         (f.relations ? ` Relations: ${f.relations}` : "") +
         (f.secret ? ` Secret (hidden — let it surface only through play): ${f.secret}` : ""))).join("\n"));
+  }
+  // Chaos Gacha pull: the rolled setup (setting/power/trait/item/companion/
+  // curse). Stable-prefix content — the pull is fixed at creation, like the
+  // CYOA build.
+  const gacha = chat.gacha;
+  if (gacha && gacha.cards && gacha.cards.length) {
+    const lines = gachaCardLines(gacha.cards).map((l) => m(l));
+    lines.push(
+      "The player character HAS the rolled Power, Trait and Item — never nerf or ignore them. " +
+      "The Companion is real and acts on its own. The Curse is an active threat that MUST drive " +
+      "the story on its stated terms. Run the story by this pull."
+    );
+    blocks.push(`## Chaos Gacha pull (the rolled setup)\n` + lines.join("\n"));
   }
   // Optional point-buy CYOA build: the player's chosen origin/difficulty/
   // powers/perks/complications. Stable-prefix content — the build is fixed at

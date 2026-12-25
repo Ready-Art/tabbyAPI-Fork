@@ -5,6 +5,7 @@
 
 import * as CG from "../endpoints/web/static/chat/chargen.js";
 import * as P from "../endpoints/web/static/chat/prompt.js";
+import * as store from "../endpoints/web/static/chat/store.js";
 
 let pass = 0, fail = 0;
 function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:", label); } }
@@ -613,6 +614,209 @@ const SHEET = {
   ok(primary[1].content.includes("Their place in the world: House enforcer"), "cast: char prompt toWorld grounded");
   const bare = CG.buildScenarioCharMessages(s.characters[1], s, { primary: false }, []);
   ok(!bare[1].content.includes("Their relationship to the user") && !bare[1].content.includes("Their place in the world"), "cast: empty relationships → no injection");
+}
+
+// ---------------------------------------------------------------- chaos gacha
+
+{
+  ok(CG.GACHA_TIERS.length === 9, "gacha: nine rarity tiers");
+  ok(Math.abs(CG.GACHA_TIERS.reduce((s, t) => s + t.weight, 0) - 100) < 1e-9, "gacha: weights sum to 100");
+  ok(new Set(CG.GACHA_TIERS.map((t) => t.name)).size === 9, "gacha: unique tier names");
+  ok(CG.GACHA_TIERS.every((t) => /^#[0-9a-f]{6}$/i.test(t.color) && t.level), "gacha: every tier has a color + level guidance");
+  ok(CG.GACHA_TIERS[0].name === "Common" && CG.GACHA_TIERS[8].name === "Divine", "gacha: ladder Common → Divine");
+  ok(CG.GACHA_SLOTS.map((s) => s.key).join(",") === "setting,power,trait,item,companion,curse", "gacha: six slots in order");
+  ok(CG.GACHA_SLOTS.find((s) => s.key === "curse").kind === "curse", "gacha: curse kind");
+  ok(CG.GACHA_SLOTS.filter((s) => s.kind === "boon").length === 4, "gacha: four boons");
+}
+
+{
+  ok(CG.rollGachaTier(() => 0) === 0, "roll: rng 0 → Common");
+  ok(CG.rollGachaTier(() => 0.999999) === 8, "roll: rng ~1 → Divine");
+  ok(CG.rollGachaTier(() => 0.3) === 1, "roll: Common/Uncommon boundary → Uncommon");
+  const seq = [0.0, 0.999999]; let i = 0;
+  const rng = () => seq[i++ % 2];
+  ok(CG.rollGachaTier(rng, true, "boon") === 8, "advantage: boon keeps the higher");
+  i = 0; ok(CG.rollGachaTier(rng, true, "world") === 8, "advantage: world keeps the higher");
+  i = 0; ok(CG.rollGachaTier(rng, true, "curse") === 0, "advantage: curse keeps the milder");
+  let n = 0; CG.rollGachaTier(() => { n++; return 0.5; }, false);
+  ok(n === 1, "roll: no advantage → one draw");
+  n = 0; CG.rollGachaTier(() => { n++; return 0.5; }, true);
+  ok(n === 2, "roll: advantage → two draws");
+  const rolls = CG.rollGachaTiers({ rng: () => 0 });
+  ok(rolls.length === 6 && rolls.every((r) => r.tier === 0), "pull: every slot rolled");
+  ok(rolls.map((r) => r.slot).join(",") === CG.GACHA_SLOTS.map((s) => s.key).join(","), "pull: slot order preserved");
+}
+
+const GACHA_REPLY = {
+  setting: { name: "The Salt Meridian", genre: "Weird west", tone: "Sun-bleached dread", description: "A desert rail network where the trains run on owed favors." },
+  power: { name: "Debt-sight", description: "See what anyone owes and to whom; call in one small debt a day." },
+  trait: { name: "Unshakeable calm", description: "Never panics; hands stay steady under gunfire." },
+  item: { name: "The Ledger Pistol", description: "A revolver that fires collected debts; each shot spends a favor owed to the bearer." },
+  companion: { name: "Marisol Vane", description: "A former debt-collector bound to the bearer by an unpaid contract; dry, precise, lethal with a rifle." },
+  curse: { name: "The Auditor Cometh", description: "Every seventh day an Auditor arrives to collect a debt the bearer cannot pay; failure costs a memory." },
+};
+const GACHA_ROLLS = [
+  { slot: "setting", tier: 2 }, { slot: "power", tier: 5 }, { slot: "trait", tier: 0 },
+  { slot: "item", tier: 3 }, { slot: "companion", tier: 1 }, { slot: "curse", tier: 4 },
+];
+
+{
+  const msgs = CG.buildGachaMessages(GACHA_ROLLS, { idea: "rails and debts", personaName: "Rin" });
+  ok(msgs.length === 2 && msgs[0].role === "system", "gacha prompt: system + user");
+  ok(msgs[0].content.includes("ONLY a single JSON object"), "gacha prompt: JSON only");
+  ok(msgs[0].content.includes("pronounceable"), "gacha prompt: NAME_RULE");
+  ok(msgs[0].content.includes("do NOT assume any specific franchise"), "gacha prompt: generic, no franchise");
+  ok(msgs[1].content.includes("THE ROLLED CARDS"), "gacha prompt: rolled-card list");
+  for (const r of GACHA_ROLLS) {
+    const t = CG.GACHA_TIERS[r.tier];
+    ok(msgs[1].content.includes(`${t.name}: ${t.level}`), `gacha prompt: ${r.slot} tier guidance`);
+  }
+  ok(msgs[1].content.includes("SEVERITY Epic"), "gacha prompt: curse labeled severity");
+  ok(msgs[1].content.includes("rails and debts"), "gacha prompt: idea woven in");
+  ok(msgs[1].content.includes("The player character is Rin"), "gacha prompt: persona");
+  for (const sl of CG.GACHA_SLOTS) ok(msgs[1].content.includes(`"${sl.key}"`), `gacha schema has ${sl.key}`);
+  ok(msgs[1].content.includes('"genre"') && msgs[1].content.includes('"tone"'), "gacha schema: setting genre/tone");
+  const forced = CG.buildGachaMessages(GACHA_ROLLS, { genre: "Noir", tone: "Gritty" });
+  ok(forced[1].content.includes("GENRE: Noir") && forced[1].content.includes("TONE: Gritty"), "gacha prompt: explicit genre/tone requirements");
+  const bare = CG.buildGachaMessages(GACHA_ROLLS, {});
+  ok(!bare[1].content.includes("extra direction") && !bare[1].content.includes("GENRE:"), "gacha prompt: no idea/genre → no blocks");
+}
+
+{
+  const p = CG.parseGacha(JSON.stringify(GACHA_REPLY), GACHA_ROLLS);
+  ok(p.cards.length === 6 && !p.partial, "gacha parse: six cards, complete");
+  ok(p.cards.map((c) => c.slot).join(",") === "setting,power,trait,item,companion,curse", "gacha parse: slot order");
+  for (let i = 0; i < 6; i++) ok(p.cards[i].tier === GACHA_ROLLS[i].tier, `gacha parse: ${GACHA_ROLLS[i].slot} tier from the client roll`);
+  ok(p.cards[0].genre === "Weird west" && p.cards[0].tone === "Sun-bleached dread", "gacha parse: setting genre/tone");
+  ok(p.cards[1].name === "Debt-sight", "gacha parse: card name");
+  const drifted = CG.parseGacha(JSON.stringify({ ...GACHA_REPLY, power: { ...GACHA_REPLY.power, tier: 0 } }), GACHA_ROLLS);
+  ok(drifted.cards[1].tier === 5, "gacha parse: client roll wins over model tier drift");
+  const fenced = CG.parseGacha("```json\n" + JSON.stringify(GACHA_REPLY) + "\n```", GACHA_ROLLS);
+  ok(fenced.cards.length === 6, "gacha parse: code fences tolerated");
+  const pre = CG.parseGacha("Here are your cards:\n" + JSON.stringify(GACHA_REPLY), GACHA_ROLLS);
+  ok(pre.cards.length === 6, "gacha parse: preamble tolerated");
+  const long = CG.parseGacha(JSON.stringify({
+    ...GACHA_REPLY,
+    power: { name: "n".repeat(200), description: "d".repeat(5000) },
+    setting: { ...GACHA_REPLY.setting, genre: "g".repeat(200), tone: "t".repeat(400) },
+  }), GACHA_ROLLS);
+  ok(long.cards.find((c) => c.slot === "power").name.length === 100, "gacha parse: name cap 100");
+  ok(long.cards.find((c) => c.slot === "power").description.length === 3000, "gacha parse: description cap 3000");
+  ok(long.cards[0].genre.length === 100 && long.cards[0].tone.length === 200, "gacha parse: genre/tone caps");
+}
+
+{
+  const noCurse = CG.parseGacha(JSON.stringify({ ...GACHA_REPLY, curse: undefined }), GACHA_ROLLS);
+  ok(noCurse.cards.length === 5 && noCurse.partial, "gacha parse: missing curse → partial, keeps the rest");
+  let threw = false;
+  try { CG.parseGacha(JSON.stringify({ ...GACHA_REPLY, setting: undefined }), GACHA_ROLLS); } catch { threw = true; }
+  ok(threw, "gacha parse: missing setting → throws");
+  threw = false;
+  try { CG.parseGacha(JSON.stringify({ ...GACHA_REPLY, power: undefined }), GACHA_ROLLS); } catch { threw = true; }
+  ok(threw, "gacha parse: missing power → throws");
+  threw = false;
+  try { CG.parseGacha("no json here", GACHA_ROLLS); } catch { threw = true; }
+  ok(threw, "gacha parse: no JSON → throws");
+  // Truncated mid-curse: the five complete cards salvage.
+  const full = JSON.stringify(GACHA_REPLY);
+  const cut = full.slice(0, full.indexOf('"curse"') + 40);
+  const salv = CG.parseGacha(cut, GACHA_ROLLS);
+  ok(salv.partial && salv.cards.length === 5, "gacha parse: truncation salvages complete cards");
+  ok(salv.cards.every((c) => c.slot !== "curse"), "gacha parse: incomplete curse dropped");
+  // Unescaped inner quotes (Muse-style) repaired by sanitizeJson.
+  const inner = JSON.stringify(GACHA_REPLY).replace("call in one small debt a day.", 'call in one small debt a day — the mark says "please, no" and you answer "too late".');
+  const rep = CG.parseGacha(inner, GACHA_ROLLS);
+  ok(rep.cards.find((c) => c.slot === "power").description.includes('"please, no"'), "gacha parse: inner-quote repair");
+}
+
+{
+  const cards = CG.parseGacha(JSON.stringify(GACHA_REPLY), GACHA_ROLLS).cards;
+  const rolls = GACHA_ROLLS.map((r) => r.slot === "item" ? { slot: "item", tier: 7 } : r);
+  const msgs = CG.buildGachaRerollMessages("item", rolls, cards, {});
+  ok(msgs[0].content.includes("ONLY a single JSON object"), "reroll prompt: JSON only");
+  ok(msgs[1].content.includes("REROLL ONE CARD: Item (item)"), "reroll prompt: slot named");
+  ok(msgs[1].content.includes("rarity Mythical"), "reroll prompt: new tier guidance");
+  ok(msgs[1].content.includes("The Salt Meridian") && msgs[1].content.includes("Marisol Vane"), "reroll prompt: other cards as context");
+  ok(!msgs[1].content.includes("The Ledger Pistol"), "reroll prompt: old card not in context");
+  ok(msgs[1].content.includes("the Setting stays as it is"), "reroll prompt: setting fixed for non-setting rerolls");
+  const setMsgs = CG.buildGachaRerollMessages("setting", rolls, cards, {});
+  ok(!setMsgs[1].content.includes("the Setting stays as it is"), "reroll prompt: setting reroll has no fixed-setting clause");
+  ok(setMsgs[1].content.includes('"genre"'), "reroll schema: setting keeps genre/tone");
+  let threw = false;
+  try { CG.buildGachaRerollMessages("bogus", rolls, cards, {}); } catch { threw = true; }
+  ok(threw, "reroll prompt: unknown slot throws");
+  const card = CG.parseGachaCard(JSON.stringify({ name: "The Sun-Coin", description: "A coin that pays any debt once, then burns the payer's name off every ledger." }), "item", 7);
+  ok(card.slot === "item" && card.tier === 7 && card.name === "The Sun-Coin", "reroll parse: card + client tier");
+  const fenced = CG.parseGachaCard("```json\n" + JSON.stringify({ name: "X", description: "Y" }) + "\n```", "trait", 0);
+  ok(fenced.name === "X" && fenced.tier === 0, "reroll parse: fences tolerated");
+  const trunc = CG.parseGachaCard('{"name": "Half Card", "description": "A complete description.", "extra": "unterminated', "power", 2);
+  ok(trunc.name === "Half Card" && trunc.tier === 2, "reroll parse: truncated reply salvages complete fields");
+  threw = false;
+  try { CG.parseGachaCard(JSON.stringify({ name: "", description: "d" }), "item", 1); } catch { threw = true; }
+  ok(threw, "reroll parse: empty name throws");
+  threw = false;
+  try { CG.parseGachaCard(JSON.stringify({ name: "n", description: "d" }), "bogus", 1); } catch { threw = true; }
+  ok(threw, "reroll parse: unknown slot throws");
+}
+
+{
+  const cards = CG.parseGacha(JSON.stringify(GACHA_REPLY), GACHA_ROLLS).cards;
+  const msgs = CG.buildScenarioMessages("", { charCount: 2, gacha: cards }, [], []);
+  ok(msgs[1].content.includes("CHAOS GACHA PULL"), "scenario+gacha: pull block present");
+  ok(msgs[1].content.includes("MANDATORY core elements"), "scenario+gacha: cards mandatory");
+  ok(msgs[1].content.includes("the CHAOS GACHA PULL below is the seed"), "scenario+gacha: no idea → pull is the seed");
+  for (const c of cards) ok(msgs[1].content.includes(c.name), `scenario+gacha: card ${c.slot} injected`);
+  ok(msgs[1].content.includes("one cast brief must BE the companion"), "scenario+gacha: companion becomes a cast brief");
+  ok(msgs[1].content.includes("MUST drive the plot"), "scenario+gacha: curse drives the plot");
+  ok(msgs[1].content.includes("never nerf or ignore them"), "scenario+gacha: boons never nerfed");
+  const zero = CG.buildScenarioMessages("", { charCount: 0, gacha: cards }, [], []);
+  ok(zero[1].content.includes("introduce it in the opening narration"), "scenario+gacha: charCount 0 → companion in narration");
+  const both = CG.buildScenarioMessages("a heist on the salt rails", { charCount: 2, gacha: cards }, [], []);
+  ok(both[1].content.includes("The user's scenario idea (build on it faithfully): a heist on the salt rails"), "scenario+gacha: idea kept alongside the pull");
+  ok(both[1].content.includes("CHAOS GACHA PULL"), "scenario+gacha: idea + pull coexist");
+  const forced = CG.buildScenarioMessages("", { charCount: 2, genre: "Noir", gacha: cards }, [], []);
+  ok(forced[1].content.includes("the user's explicit choice wins"), "scenario+gacha: explicit genre wins over the Setting");
+  const noGenre = CG.buildScenarioMessages("", { charCount: 2, gacha: cards }, [], []);
+  ok(!noGenre[1].content.includes("the user's explicit choice wins"), "scenario+gacha: no explicit genre → no override clause");
+  const legacy = CG.buildScenarioMessages("x", { charCount: 2 }, [], []);
+  ok(!legacy[1].content.includes("CHAOS GACHA"), "scenario: no gacha → no pull block (legacy unchanged)");
+  const lines = CG.gachaCardLines(cards);
+  ok(lines.length === 6 && lines[0].includes("Setting (rarity: Rare) [Weird west · Sun-bleached dread]"), "gachaCardLines: setting line with genre/tone");
+  ok(lines[5].includes("Curse (severity: Epic)"), "gachaCardLines: curse labeled severity");
+}
+
+{
+  const cards = CG.parseGacha(JSON.stringify(GACHA_REPLY), GACHA_ROLLS).cards;
+  const scenario = CG.parseScenario(JSON.stringify(SCENARIO), 2);
+  const msgs = CG.buildScenarioCyoaMessages(scenario, "", { gacha: cards });
+  ok(msgs[1].content.includes("CHAOS GACHA PULL (the player's rolled setup"), "cyoa+gacha: grounding block");
+  ok(msgs[1].content.includes("MUST include the rolled Power"), "cyoa+gacha: rolled power required");
+  ok(msgs[1].content.includes("rolled Trait and the rolled Item"), "cyoa+gacha: trait + item as perks");
+  ok(msgs[1].content.includes("MUST include the rolled Curse"), "cyoa+gacha: curse as complication");
+  ok(msgs[1].content.includes("Debt-sight") && msgs[1].content.includes("The Auditor Cometh"), "cyoa+gacha: card names injected");
+  const legacy = CG.buildScenarioCyoaMessages(scenario, "", {});
+  ok(!legacy[1].content.includes("CHAOS GACHA"), "cyoa: no gacha → no grounding (legacy unchanged)");
+}
+
+{
+  const cards = CG.parseGacha(JSON.stringify(GACHA_REPLY), GACHA_ROLLS).cards;
+  const chat = store.newChatRecord("ns", { gacha: { cards, advantage: true, pulledAt: 1 } });
+  ok(chat.gacha && chat.gacha.cards.length === 6, "store: gacha field persisted");
+  ok(store.newChatRecord("ns", {}).gacha === null, "store: gacha defaults null");
+  const sys = P.buildSystem(chat, [], null, []);
+  ok(sys.includes("## Chaos Gacha pull (the rolled setup)"), "prompt: gacha block emitted");
+  ok(sys.includes("Debt-sight") && sys.includes("The Auditor Cometh"), "prompt: cards in the block");
+  ok(sys.includes("never nerf or ignore them"), "prompt: never-nerf rule");
+  ok(sys.includes("The Curse is an active threat"), "prompt: curse rule");
+  const plain = P.buildSystem(store.newChatRecord("ns", {}), [], null, []);
+  ok(!plain.includes("Chaos Gacha"), "prompt: no gacha → no block");
+  const empty = P.buildSystem(store.newChatRecord("ns", { gacha: { cards: [] } }), [], null, []);
+  ok(!empty.includes("Chaos Gacha"), "prompt: empty cards → no block");
+  const macroChat = store.newChatRecord("ns", {
+    gacha: { cards: [{ slot: "power", name: "Echo", tier: 1, description: "Copies one voice {{user}} heard today." }] },
+  });
+  const macroSys = P.buildSystem(macroChat, [], { name: "Rin", description: "" }, []);
+  ok(macroSys.includes("Copies one voice Rin heard today."), "prompt: gacha descriptions macro-substituted");
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

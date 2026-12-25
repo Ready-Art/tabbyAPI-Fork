@@ -587,6 +587,9 @@ export function newChatRecord(ns, fields) {
     // Optional point-buy CYOA: { sheet:{premise,origins,difficulties,powers,
     // perks,complications}, picks:{origin,difficulty,powers,perks,complications} }. null = none.
     cyoa: fields.cyoa || null,
+    // Optional Chaos Gacha pull: { cards:[{slot,name,tier,description,genre?,tone?}],
+    // advantage, pulledAt }. Locked at creation. null = none.
+    gacha: fields.gacha || null,
     // Optional RPG sheet: { enabled, stats, quests, inventory, npcs, log }. null = off.
     rpg: fields.rpg || null,
     // Optional higher-power patron: { enabled, name, nature, every, quests }.

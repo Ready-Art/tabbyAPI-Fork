@@ -965,10 +965,12 @@ export function bookFingerprint(book) {
 // opts: { charCount (0-6), wantBook (bool), personaName (string),
 //         genre (string, "" = model picks), tone (string, "" = model picks),
 //         worldNotes (string), wantTimeline (bool), wantFactions (bool),
-//         charOpts ([{toUser, toWorld, hint}] per cast slot, "" = model picks) }
+//         charOpts ([{toUser, toWorld, hint}] per cast slot, "" = model picks),
+//         gacha (parsed chaos-gacha cards — the mandatory rolled setup) }
 export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], avoidBooks = []) {
   const idea = (userPrompt || "").trim();
   const charCount = Math.max(0, Math.min(6, opts.charCount | 0));
+  const gachaCards = Array.isArray(opts.gacha) && opts.gacha.length ? opts.gacha : null;
   const system =
     "You are a scenario designer for interactive roleplay. You build a complete, ready-to-play " +
     "scenario from the user's idea: a vivid, concrete world, an opening situation, and (when asked) " +
@@ -978,7 +980,9 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
   const parts = [];
   parts.push(idea
     ? `The user's scenario idea (build on it faithfully): ${idea}`
-    : `No specific idea was given — invent an original, evocative scenario freely.`);
+    : gachaCards
+      ? `No specific idea was given — the CHAOS GACHA PULL below is the seed; build the scenario from it.`
+      : `No specific idea was given — invent an original, evocative scenario freely.`);
   const genre = (opts.genre || "").trim();
   const tone = (opts.tone || "").trim();
   if (genre) parts.push(`GENRE: ${genre}. The world's magic/technology, aesthetics, conflicts and everyday life must fit this genre.`);
@@ -988,6 +992,20 @@ export function buildScenarioMessages(userPrompt, opts = {}, avoidChars = [], av
   }
   const notes = (opts.worldNotes || "").trim();
   if (notes) parts.push(`Additional world requirements from the user (honor ALL of them): ${notes}`);
+  if (gachaCards) {
+    parts.push(
+      `CHAOS GACHA PULL — the rolled setup. These cards are MANDATORY core elements; build the whole scenario around them:\n` +
+      gachaCardLines(gachaCards).join("\n") + `\n` +
+      `Rules for the pull:\n` +
+      `- The world IS the rolled Setting — use its genre and tone${genre || tone ? " unless an explicit GENRE/TONE is given above (the user's explicit choice wins)" : ""}.\n` +
+      `- The player character HAS the rolled Power, Trait and Item — never nerf or ignore them; show at least one of them in play in the opening.\n` +
+      (charCount > 0
+        ? `- The rolled Companion is real and present — one cast brief must BE the companion (say so in its concept), fitting its rolled scale.\n`
+        : `- The rolled Companion is real and present — introduce it in the opening narration.\n`) +
+      `- The rolled Curse is an active threat that MUST drive the plot on its stated terms — never decoration.\n` +
+      `- The rarer the card, the bigger its role in the world's conflicts. Keep every card usable in the SAME story.`
+    );
+  }
   if (charCount > 0) {
     parts.push(
       `INTRODUCE EXACTLY ${charCount} CHARACTER${charCount === 1 ? "" : "S"}: distinct named people who fit ` +
@@ -1283,7 +1301,8 @@ export function parseScenarioWorld(text, opts = {}) {
 // DIFFICULTY tiers that set a limited POINT BUDGET, POWERS and PERKS that cost
 // points, and COMPLICATIONS that GRANT points (drawbacks/plot hooks, some
 // origin-gated, some repeatable). Generic — themed to THIS world's genre and
-// rules, never assumed to be superheroes/Worm. opts: { personaName (string) }
+// rules, never assumed to be superheroes/Worm. opts: { personaName (string),
+// gacha (parsed chaos-gacha cards — the sheet grounds in the rolled setup) }
 export function buildScenarioCyoaMessages(scenario, userPrompt, opts = {}) {
   const idea = (userPrompt || "").trim();
   const system =
@@ -1309,6 +1328,16 @@ export function buildScenarioCyoaMessages(scenario, userPrompt, opts = {}) {
   if (w && w.timeline && w.timeline.length) {
     parts.push(`WORLD TIMELINE (history the setup can draw on):\n` +
       w.timeline.map((t) => `- ${t.when}: ${t.event}`).join("\n"));
+  }
+  const gachaCards = Array.isArray(opts.gacha) && opts.gacha.length ? opts.gacha : null;
+  if (gachaCards) {
+    parts.push(
+      `CHAOS GACHA PULL (the player's rolled setup — ground the sheet in it):\n` +
+      gachaCardLines(gachaCards).join("\n") + `\n` +
+      `- The powers list MUST include the rolled Power (adapted to this world, cost 2); the perks MUST include the rolled Trait and the rolled Item (cost 1 each).\n` +
+      `- The complications MUST include the rolled Curse as a concrete plot hook (grant points scaled to its severity).\n` +
+      `- Flavor the premise and origins around the rolled Setting and Companion. The point-buy rules below still apply.`
+    );
   }
   if (idea) parts.push(`The user's original idea: ${idea}`);
   if (opts.personaName) {
@@ -1439,6 +1468,273 @@ export function cyoaTotals(sheet, picks) {
   for (const name of pk.powers || []) { const p = find(sheet.powers, name); if (p) spent += p.cost; }
   for (const name of pk.perks || []) { const p = find(sheet.perks, name); if (p) spent += p.cost; }
   return { budget, spent, left: budget - spent };
+}
+
+// ---------------------------------------------------------------- chaos gacha
+
+// Rarity ladder for the Chaos Gacha (Scenario Builder option). Weights sum to
+// 100 — higher tiers are exponentially rarer and MUST be written at the
+// matching power level. Curse rolls use the same ladder as SEVERITY (a Divine
+// curse is campaign-ending stakes, not a stubbed toe).
+export const GACHA_TIERS = [
+  { name: "Common", color: "#aed1d1", weight: 30, level: "mundane, everyday usefulness — a handy trick or tool, nothing world-shaking" },
+  { name: "Uncommon", color: "#7ec850", weight: 24, level: "notably useful — a real edge over ordinary people, but limited in scale" },
+  { name: "Rare", color: "#4aa3ff", weight: 18, level: "remarkable — stands out in a city, bends the rules a little" },
+  { name: "Elite", color: "#b07cff", weight: 12, level: "powerful — a serious force, feared or coveted by factions" },
+  { name: "Epic", color: "#ff5cf0", weight: 8, level: "extraordinary — reshapes a region or a life, draws powerful attention" },
+  { name: "Transcendent", color: "#ff9d42", weight: 4.5, level: "legend-in-the-making — breaks known limits, warps reality around it" },
+  { name: "Legendary", color: "#ffd75e", weight: 2.5, level: "mythic — the stuff of songs, moves nations, costs something dear" },
+  { name: "Mythical", color: "#ff5e5e", weight: 0.8, level: "world-shaking — bends the setting's fundamental rules" },
+  { name: "Divine", color: "#ffffff", weight: 0.2, level: "cosmic — godlike scale, reality itself is the limit; handle with awe" },
+];
+
+// The six card slots of one pull. kind drives Advantage semantics: boons and
+// the world keep the HIGHER of two rolls, curses keep the MILDER (lower).
+export const GACHA_SLOTS = [
+  { key: "setting", label: "Setting", icon: "🌍", kind: "world" },
+  { key: "power", label: "Power", icon: "⚡", kind: "boon" },
+  { key: "trait", label: "Trait", icon: "🧬", kind: "boon" },
+  { key: "item", label: "Item", icon: "🗡️", kind: "boon" },
+  { key: "companion", label: "Companion", icon: "🐾", kind: "boon" },
+  { key: "curse", label: "Curse", icon: "💀", kind: "curse" },
+];
+
+// Weighted rarity draw. `rng` is injectable for tests (default Math.random).
+// Advantage draws twice and keeps the better roll FOR THE PLAYER.
+export function rollGachaTier(rng = Math.random, advantage = false, kind = "boon") {
+  const total = GACHA_TIERS.reduce((s, t) => s + t.weight, 0);
+  const draw = () => {
+    let r = rng() * total;
+    for (let i = 0; i < GACHA_TIERS.length; i++) {
+      r -= GACHA_TIERS[i].weight;
+      if (r < 0) return i;
+    }
+    return GACHA_TIERS.length - 1;
+  };
+  const a = draw();
+  if (!advantage) return a;
+  const b = draw();
+  return kind === "curse" ? Math.min(a, b) : Math.max(a, b);
+}
+
+// One full pull's client-side rarity rolls (the card content is generated
+// separately at these tiers — the client owns the odds, the model the prose).
+export function rollGachaTiers(opts = {}) {
+  const rng = opts.rng || Math.random;
+  const adv = !!opts.advantage;
+  return GACHA_SLOTS.map((s) => ({ slot: s.key, tier: rollGachaTier(rng, adv, s.kind) }));
+}
+
+// Prompt lines for a parsed pull — shared by the scenario/CYOA passes and
+// the system-prompt injection.
+export function gachaCardLines(cards) {
+  return (cards || []).map((c) => {
+    const t = GACHA_TIERS[c.tier] || GACHA_TIERS[0];
+    const slot = GACHA_SLOTS.find((s) => s.key === c.slot);
+    const label = slot ? slot.label : c.slot;
+    const extra = c.slot === "setting" && (c.genre || c.tone) ? ` [${[c.genre, c.tone].filter(Boolean).join(" · ")}]` : "";
+    return `- ${label} (${c.slot === "curse" ? "severity" : "rarity"}: ${t.name})${extra} — ${c.name}: ${c.description}`;
+  });
+}
+
+const GACHA_NAME_DESC = {
+  setting: "a short, evocative setting name",
+  power: "a short power name",
+  trait: "a short trait name",
+  item: "a short item name",
+  companion: "a plausible, pronounceable name",
+  curse: "a short curse name",
+};
+const GACHA_CARD_DESC = {
+  setting: "3-5 sentences: the world the story happens in — era, place, how it works, its central tension; at the rolled rarity's scale",
+  power: "2-4 sentences: an ability the player character HAS — what it does, its scale, its limits, how it can grow; at the rolled rarity's power level",
+  trait: "1-3 sentences: an innate talent, mark or quirk the player character HAS — at the rolled rarity's scale",
+  item: "2-4 sentences: a signature object the player character carries — what it does, its history, its price or limits; at the rolled rarity's scale",
+  companion: "2-4 sentences: a creature, construct or person bound to the player — what it is, what it can do, its personality and the bond; at the rolled rarity's scale",
+  curse: "2-3 sentences: a concrete drawback or threat hanging over the player — a plot hook with timing (who comes for them, what goes wrong, what is owed); at the rolled SEVERITY's scale",
+};
+function gachaSlotSchema(key) {
+  const extra = key === "setting" ? `"genre": "the genre label", "tone": "the tone label", ` : "";
+  return `{"name": "${GACHA_NAME_DESC[key]}", ${extra}"description": "${GACHA_CARD_DESC[key]}"}`;
+}
+
+const GACHA_SYSTEM =
+  "You are the CHAOS GACHA — a random-draw engine that deals the setup for an interactive roleplay " +
+  "scenario. Each card's rarity was already rolled by the client; you write its content at EXACTLY " +
+  "that tier's power level. The cards are a chaotic mix — boons and a curse — and the player builds " +
+  "a story from whatever they pulled. Be GENERIC: do NOT assume any specific franchise. Every card " +
+  "must be usable in the SAME story. You output ONLY a single JSON object, no prose, no code fences." +
+  NAME_RULE;
+
+// Build the full-pull generation pass. `rolls` is the client-side tier set
+// from rollGachaTiers; opts: { idea, genre, tone, personaName }.
+export function buildGachaMessages(rolls, opts = {}) {
+  const rollList = (rolls || []).map((r) => {
+    const slot = GACHA_SLOTS.find((s) => s.key === r.slot);
+    const t = GACHA_TIERS[r.tier] || GACHA_TIERS[0];
+    if (!slot) return "";
+    return `- ${slot.label} (${slot.key}) — ${slot.kind === "curse" ? "SEVERITY" : "rarity"} ${t.name}: ${t.level}`;
+  }).filter(Boolean);
+  const parts = [`THE ROLLED CARDS (write each at its rolled tier's level — no upgrading, no downgrading):\n` + rollList.join("\n")];
+  const idea = (opts.idea || "").trim();
+  if (idea) parts.push(`The user's extra direction (weave it in; the rolled cards stay mandatory): ${idea}`);
+  const genre = (opts.genre || "").trim();
+  const tone = (opts.tone || "").trim();
+  if (genre) parts.push(`The user requires GENRE: ${genre} — the Setting card must fit it.`);
+  if (tone) parts.push(`The user requires TONE: ${tone} — the Setting card must fit it.`);
+  if (opts.personaName) {
+    parts.push(`The player character is ${opts.personaName}. The Power/Trait/Item belong to them, the Companion is bound to them, the Curse hangs over them. Never write their dialogue, thoughts or actions.`);
+  }
+  const schema =
+    `\nReturn ONLY a JSON object with exactly these fields:\n{\n` +
+    GACHA_SLOTS.map((sl) => `  "${sl.key}": ${gachaSlotSchema(sl.key)}`).join(",\n") +
+    `\n}\n` +
+    `Rules:\n` +
+    `- Match each card to its rolled tier's level exactly — a Common power is a handy trick, a Divine power is cosmic; a Common curse is an inconvenience, a Divine curse is apocalyptic.\n` +
+    `- The cards must work together in ONE story even when they clash — the clash IS the hook.\n` +
+    `- The curse is a real, active threat with concrete stakes and timing, never a vague penalty.\n` +
+    `- Every card specific and concrete; no clichés, no purple prose, no meta-commentary about roleplay, no stock fantasy names.`;
+  return [
+    { role: "system", content: GACHA_SYSTEM },
+    { role: "user", content: parts.join("\n\n") + schema },
+  ];
+}
+
+// Recover one COMPLETE slot object from a truncated reply (string-aware
+// brace scan from the slot's key). Null when absent or incomplete.
+function salvageSlotObject(s, key) {
+  const ci = s.indexOf(`"${key}"`);
+  if (ci < 0) return null;
+  const start = s.indexOf("{", ci);
+  if (start < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        try { return JSON.parse(s.slice(start, i + 1)); } catch { return null; }
+      }
+    }
+  }
+  return null;
+}
+
+// Parse the full pull. The client-rolled tiers ALWAYS win over model drift.
+// Requires the Setting and Power cards; a truncated reply keeps every complete
+// card (partial: true). Returns { cards, partial }.
+export function parseGacha(text, rolls) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  if (start < 0) throw new Error("No JSON object in the reply.");
+  const end = s.lastIndexOf("}");
+  let obj;
+  let salvaged = false;
+  const cand = end > start ? s.slice(start, end + 1) : s.slice(start);
+  try { obj = JSON.parse(cand); }
+  catch {
+    try { obj = JSON.parse(sanitizeJson(cand)); }
+    catch {
+      salvaged = true;
+      obj = {};
+      for (const sl of GACHA_SLOTS) {
+        const o = salvageSlotObject(s, sl.key);
+        if (o) obj[sl.key] = o;
+      }
+      if (!Object.keys(obj).length) throw new Error("The reply was not valid JSON.");
+    }
+  }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const tierOf = (slotKey) => {
+    const r = (rolls || []).find((x) => x.slot === slotKey);
+    return Math.max(0, Math.min(GACHA_TIERS.length - 1, (r ? r.tier : 0) | 0));
+  };
+  const cards = [];
+  for (const sl of GACHA_SLOTS) {
+    const o = obj[sl.key];
+    if (!o || typeof o !== "object") continue;
+    const name = str(o.name, 100);
+    const description = str(o.description, 3000);
+    if (!name || !description) continue;
+    const card = { slot: sl.key, name, tier: tierOf(sl.key), description };
+    if (sl.key === "setting") { card.genre = str(o.genre, 100); card.tone = str(o.tone, 200); }
+    cards.push(card);
+  }
+  const has = (k) => cards.some((c) => c.slot === k);
+  if (!has("setting") || !has("power")) throw new Error("The gacha pull is missing its Setting or Power card.");
+  return { cards, partial: salvaged || cards.length < GACHA_SLOTS.length };
+}
+
+// Build a single-card reroll pass: one slot at its freshly rolled tier, the
+// other cards as context. `rolls` carries the NEW tier for slotKey.
+export function buildGachaRerollMessages(slotKey, rolls, cards, opts = {}) {
+  const slot = GACHA_SLOTS.find((s) => s.key === slotKey);
+  if (!slot) throw new Error("Unknown gacha slot: " + slotKey);
+  const r = (rolls || []).find((x) => x.slot === slotKey);
+  const tier = GACHA_TIERS[Math.max(0, Math.min(GACHA_TIERS.length - 1, (r ? r.tier : 0) | 0))];
+  const parts = [
+    `REROLL ONE CARD: ${slot.label} (${slot.key}) — ${slot.kind === "curse" ? "SEVERITY" : "rarity"} ${tier.name}: ${tier.level}. Write the new card at EXACTLY this tier's level.`,
+  ];
+  const others = (cards || []).filter((c) => c.slot !== slotKey);
+  if (others.length) {
+    parts.push(`THE OTHER CARDS (context — the new card must be usable in the same story${slotKey === "setting" ? "" : "; the Setting stays as it is"}):\n` + gachaCardLines(others).join("\n"));
+  }
+  const idea = (opts.idea || "").trim();
+  if (idea) parts.push(`The user's extra direction: ${idea}`);
+  const schema =
+    `\nReturn ONLY a JSON object — the new ${slot.label} card:\n` + gachaSlotSchema(slotKey) +
+    `\nRules: match the rolled tier's level exactly; specific and concrete; no clichés, no purple prose, no franchise assumptions, no stock fantasy names.`;
+  return [
+    { role: "system", content: GACHA_SYSTEM },
+    { role: "user", content: parts.join("\n\n") + schema },
+  ];
+}
+
+// Parse one rerolled card; `tier` is the client roll and always wins.
+export function parseGachaCard(text, slotKey, tier) {
+  if (!GACHA_SLOTS.some((s) => s.key === slotKey)) throw new Error("Unknown gacha slot: " + slotKey);
+  let s = String(text || "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = s.indexOf("{");
+  if (start < 0) throw new Error("No JSON object in the reply.");
+  const end = s.lastIndexOf("}");
+  let obj;
+  const cand = end > start ? s.slice(start, end + 1) : s.slice(start);
+  try { obj = JSON.parse(cand); }
+  catch {
+    try { obj = JSON.parse(sanitizeJson(cand)); }
+    catch {
+      const o = salvageSlotObject(s, slotKey);
+      if (o) obj = o;
+      else {
+        const field = (key) => {
+          const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(s);
+          if (!m) return "";
+          try { return JSON.parse('"' + m[1] + '"'); } catch { return ""; }
+        };
+        obj = { name: field("name"), description: field("description"), genre: field("genre"), tone: field("tone") };
+      }
+    }
+  }
+  const str = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+  const name = str(obj.name, 100);
+  const description = str(obj.description, 3000);
+  if (!name || !description) throw new Error("The re-rolled card has no name or description.");
+  const card = {
+    slot: slotKey, name, description,
+    tier: Math.max(0, Math.min(GACHA_TIERS.length - 1, tier | 0)),
+  };
+  if (slotKey === "setting") { card.genre = str(obj.genre, 100); card.tone = str(obj.tone, 200); }
+  return card;
 }
 
 // ---------------------------------------------------------------- RPG mode
