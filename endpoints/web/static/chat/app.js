@@ -12,6 +12,7 @@ import * as PR from "./presets.js";
 import * as D from "./dice.js";
 import * as IK from "./isekai.js";
 import * as GM from "./gamer.js";
+import * as REP from "./reputation.js";
 import * as A from "./assistant.js";
 import * as SUB from "./subagents.js";
 import * as TERM from "./terminal.js";
@@ -2279,6 +2280,8 @@ function ctxStats() {
   used += P.estimateTokens(P.isekaiNote(S.chat), S.chat.calib);
   // Ephemeral Gamer state note (depth0, pure).
   used += P.estimateTokens(P.gamerNote(S.chat), S.chat.calib);
+  // Ephemeral reputation state note (depth0, pure).
+  used += P.estimateTokens(P.reputationNote(S.chat), S.chat.calib);
   // Ephemeral patron-quest note (depth0, pure).
   used += P.estimateTokens(P.patronNote(S.chat), S.chat.calib);
   const budget = P.contextBudget(S.info, S.chat, activeContextLen());
@@ -2336,7 +2339,7 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbN
   const slot = C.assistantReplyCount(chat) + 1;
   const personaNote = PB.breakthroughBlock(
     chat, chars, slot, (t) => P.macros(t, { persona: pers, characters: chars }));
-  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat), P.isekaiNote(chat), P.gamerNote(chat), P.patronNote(chat)].filter(Boolean).join("\n\n");
+  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat), P.isekaiNote(chat), P.gamerNote(chat), P.reputationNote(chat), P.patronNote(chat)].filter(Boolean).join("\n\n");
   if (extra) {
     const last = body.messages[body.messages.length - 1];
     if (last && last.role === "user" && typeof last.content === "string") {
@@ -3897,9 +3900,12 @@ async function generate() {
     chat.gamer.pendingAnnounce = null;
     void saveChat();
   }
-  // Opt-in RPG bookkeeping: one short post-reply pass updates the sheet from
-  // what actually happened (best-effort, never blocks/breaks the reply).
-  if (!errored && !continued && asst && asst.content && chat.rpg && chat.rpg.enabled) {
+  // Opt-in bookkeeping: one short post-reply pass updates the RPG sheet, Gamer
+  // skills/levels and reputation standings from what actually happened
+  // (best-effort, never blocks/breaks the reply). Runs for reputation even
+  // when RPG mode is off.
+  if (!errored && !continued && asst && asst.content
+      && ((chat.rpg && chat.rpg.enabled) || (chat.reputation && chat.reputation.enabled))) {
     void runRpgUpdate(chat, asst);
   }
   // Isekai: while the power is still latent, a short post-reply pass checks
@@ -4082,12 +4088,20 @@ async function generateChoices(chat) {
     ? `Player's Gamer System — skills: ${(gamer.skills || []).map((s) => `${s.name} Lv.${s.level}`).join(", ") || "none"}; active quests drive rewards.\n` +
       `Choices can train a skill, pursue a quest objective, or spend stat points.\n`
     : "";
+  // Reputation grounding: choices can build or burn standing with the factions
+  // the player currently deals with, same as the CYOA/gacha grounding above.
+  const rep = chat.reputation && chat.reputation.enabled ? chat.reputation : null;
+  const repBlock = rep
+    ? `Player's reputation — ${(rep.tracks || []).map((t) => `${t.name} ${t.score > 0 ? "+" : ""}${t.score} (${REP.repTier(t.score, t.kind)})`).join("; ")}.\n` +
+      `Choices can build or burn standing, play factions against each other, or leverage a friendly contact.\n`
+    : "";
   const user = `Story so far:\n${transcript}\n\n` +
     (universe ? `Universe: ${universe}\n` : "") + (scene ? `Scene: ${scene}\n` : "") +
     (present.length ? `Characters present: ${present.join(", ")}\n` : "") +
     cyoaBlock +
     gachaBlock +
     gamerBlock +
+    repBlock +
     `Write 4 enticing, scene-specific next-action choices for the player — varied, vivid, and full of consequence.`;
   const req = {
     messages: [{ role: "system", content: sys }, { role: "user", content: user }],
@@ -4116,12 +4130,16 @@ async function generateRpgUpdate(chat, asst) {
   const pers = persona();
   const r = chat.rpg;
   const ctx = {
-    stats: r.stats, quests: r.quests, inventory: r.inventory, npcs: r.npcs,
+    stats: (r && r.stats) || [], quests: (r && r.quests) || [],
+    inventory: (r && r.inventory) || [], npcs: (r && r.npcs) || [],
     universe: (chat.universe || "").slice(0, 400),
     personaName: pers ? pers.name : "",
     transcript: sceneTranscript(chat, 1800),
     // Gamer System: the skills ledger rides the same pass (no extra generation).
     gamer: chat.gamer && chat.gamer.enabled ? { skills: chat.gamer.skills || [] } : undefined,
+    // Reputation: the standings ledger rides the same pass — and runs even
+    // when RPG mode is off (reputation is a standalone layer).
+    reputation: chat.reputation && chat.reputation.enabled ? { tracks: chat.reputation.tracks || [] } : undefined,
   };
   const req = {
     messages: CG.buildRpgUpdateMessages(ctx),
@@ -4184,13 +4202,21 @@ async function runRpgUpdate(chat, asst) {
   try {
     const upd = await generateRpgUpdate(chat, asst);
     // The chat may have switched while the pass was in flight.
-    if (S.chat !== chat || !chat.rpg || !chat.rpg.enabled) return;
-    const res = CG.applyRpgUpdate(chat.rpg, upd, store.uid);
-    let changed = res.changed;
+    if (S.chat !== chat) return;
+    const rpgOn = !!(chat.rpg && chat.rpg.enabled);
+    const repOn = !!(chat.reputation && chat.reputation.enabled);
+    if (!rpgOn && !repOn) return;
+    let changed = false;
+    let hpZero = false;
+    if (rpgOn) {
+      const res = CG.applyRpgUpdate(chat.rpg, upd, store.uid);
+      changed = res.changed;
+      hpZero = res.hpZero;
+    }
     // Gamer System: skill proficiency + the client-side level engine (XP →
     // level, stat points, pending System announcement) ride this same pass.
     const g = chat.gamer;
-    if (g && g.enabled) {
+    if (g && g.enabled && rpgOn) {
       const sk = GM.applySkillUpdates(g, upd.skills, store.uid);
       if (sk.changed) {
         changed = true;
@@ -4203,13 +4229,24 @@ async function runRpgUpdate(chat, asst) {
         toast(`🔷 LEVEL UP ${ann.from} → ${ann.to} — +${ann.points} stat points. The System will announce it.`, "ok", 8000);
       }
     }
+    // Reputation: standings changes ride the same pass (standalone when RPG off).
+    if (repOn) {
+      const rp = REP.applyReputationUpdate(chat.reputation, upd.reputation, store.uid);
+      if (rp.changed) {
+        changed = true;
+        if (rpgOn) {
+          chat.rpg.log.unshift(...rp.entries);
+          if (chat.rpg.log.length > 60) chat.rpg.log.length = 60;
+        }
+      }
+    }
     if (changed) {
       await saveChat();
       if (S.chat === chat) { renderPanel(); updateCtxMeter(); }
     }
-    if (res.hpZero) toast("Health reached 0 — the story should reflect it.", "warn", 7000);
+    if (hpZero) toast("Health reached 0 — the story should reflect it.", "warn", 7000);
   } catch (e) {
-    toast("RPG update failed: " + (e && e.message ? e.message : "endpoint error"), "warn", 6000);
+    toast("Bookkeeping update failed: " + (e && e.message ? e.message : "endpoint error"), "warn", 6000);
   }
 }
 
@@ -4679,6 +4716,7 @@ async function continueStory(auto = false) {
       patron: chat.patron ? JSON.parse(JSON.stringify(chat.patron)) : null,
       isekai: chat.isekai ? JSON.parse(JSON.stringify(chat.isekai)) : null,
       gamer: chat.gamer ? JSON.parse(JSON.stringify(chat.gamer)) : null,
+      reputation: chat.reputation ? JSON.parse(JSON.stringify(chat.reputation)) : null,
       narrationMode: chat.narrationMode,
       narrationPrompt: chat.narrationPrompt,
       settings: JSON.parse(JSON.stringify(chat.settings)),
@@ -5097,7 +5135,7 @@ function logprobInspector(m) {
 // ---------------------------------------------------------------- right panel
 
 const PANEL_TABS = [
-  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["isekai", "Isekai"], ["gamer", "Gamer"], ["samplers", "Samplers"], ["rules", "Rules"], ["macros", "Macros"],
+  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["isekai", "Isekai"], ["gamer", "Gamer"], ["reputation", "Reputation"], ["samplers", "Samplers"], ["rules", "Rules"], ["macros", "Macros"],
   ["lore", "Lore"], ["knowledge", "Knowledge"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
@@ -5132,7 +5170,7 @@ function renderPanel() {
     return;
   }
   const renderers = {
-    scene: panelScene, cast: panelCast, rpg: panelRpg, isekai: panelIsekai, gamer: panelGamer, samplers: panelSamplers, rules: panelRules, macros: panelMacros,
+    scene: panelScene, cast: panelCast, rpg: panelRpg, isekai: panelIsekai, gamer: panelGamer, reputation: panelReputation, samplers: panelSamplers, rules: panelRules, macros: panelMacros,
     lore: panelLore, knowledge: panelKnowledge, images: panelImages, voice: panelVoice, provider: panelProvider,
     advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
     agent: panelAgent, subagents: panelSubagents, terminal: panelTerminal, browser: panelBrowser,
@@ -6081,6 +6119,100 @@ function gamerSkillEditor(chat) {
     close();
     renderPanel();
     toast("Skills saved.", "ok");
+  });
+}
+
+function panelReputation() {
+  const rep = S.chat.reputation;
+  const on = !!(rep && rep.enabled);
+  let html = `<h4>Reputation</h4>
+    <label class="check"><input type="checkbox" id="rep-enable" ${on ? "checked" : ""}> Track how the world sees me</label>
+    <p class="dim small">Fame, infamy and standing with each faction — maintained by the same post-reply engine pass as the RPG sheet (works even with RPG mode off). Standings shape how NPCs and factions treat you; the current scores ride every turn (cache-safe, never re-prefills). Personal NPC dispositions stay on the RPG sheet — reputation is the faction-level layer.</p>`;
+  if (!on) {
+    if (rep) html += `<p class="dim small">The standings are kept while disabled — re-enable to resume.</p>`;
+    return html;
+  }
+  html += `<button class="secondary small" id="rep-edit">✎ Edit tracks</button>`;
+  const factions = (S.chat.world && S.chat.world.factions) || [];
+  if (factions.length) html += ` <button class="secondary small" id="rep-seed">🌍 Seed from world factions (${factions.length})</button>`;
+  html += `<h4>Standings</h4>`;
+  html += (rep.tracks || []).map((t) => {
+    const pct = Math.max(0, Math.min(100, Math.round(((t.score + 100) / 200) * 100)));
+    const cls = t.score < 0 ? "neg" : t.score > 0 ? "pos" : "";
+    const tier = REP.repTier(t.score, t.kind);
+    return `<div class="rpg-stat">
+      <div class="rpg-stat-head"><span title="${h(t.note || "")}">${h(t.name)}${t.kind !== "faction" ? ` <span class="dim small">(${t.kind})</span>` : ""}</span><span class="rpg-val">${t.score > 0 ? "+" : ""}${t.score} · ${h(tier)}</span></div>
+      <div class="rpg-bar rep-bar ${cls}"><div style="width:${pct}%"></div></div>
+    </div>`;
+  }).join("") || `<p class="dim small">No tracks — add some in the editor.</p>`;
+  html += `<h4>Recent changes</h4>`;
+  html += (rep.log || []).length
+    ? `<div class="rpg-log">${rep.log.slice(0, 20).map((l) => `<div>${h(l.text)}</div>`).join("")}</div>`
+    : `<p class="dim small">Nothing yet — standings shift as the story witnesses your deeds.</p>`;
+  html += `<p class="dim small">Ladder: Hated ≤-60 / Hostile -59..-30 / Wary -29..-10 / Neutral -9..9 / Friendly 10..29 / Honored 30..59 / Revered 60..89 / Exalted ≥90. Fame and infamy use their own ladders (Unknown→Legendary / Nobody→Legendary).</p>`;
+  return html;
+}
+
+// Reputation track editor: name/kind/score/note rows — the same structured-list
+// pattern as the RPG sheet and Gamer skill editors.
+function repEditor(chat) {
+  const rep = chat.reputation;
+  const { root, close } = modal(
+    `<h3>Reputation tracks</h3>
+     <div class="modal-body">
+      <div id="re-tracks"></div>
+      <button class="secondary small" id="re-track-add">+ Add track</button>
+      <p class="dim small">Scores run -100..100. Kind "faction" uses the standing ladder; "fame"/"infamy" use their own. The engine moves scores from what actually happens — edit here to correct or seed them.</p>
+     </div>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="re-save">Save</button></div>`,
+    { wide: true }
+  );
+  const tracks = JSON.parse(JSON.stringify(rep.tracks || []));
+  const renderAll = () => {
+    const box = root.querySelector("#re-tracks");
+    box.innerHTML = tracks.map((t, i) => `
+      <div class="grid2 re-row">
+        <input data-i="${i}" data-f="name" value="${h(t.name)}" placeholder="Faction / group name">
+        <div class="ce-avatar-btns">
+          <select data-i="${i}" data-f="kind" style="flex:0 0 auto">
+            <option value="faction" ${t.kind === "faction" ? "selected" : ""}>faction</option>
+            <option value="fame" ${t.kind === "fame" ? "selected" : ""}>fame</option>
+            <option value="infamy" ${t.kind === "infamy" ? "selected" : ""}>infamy</option>
+          </select>
+          <input type="number" data-i="${i}" data-f="score" value="${t.score}" min="-100" max="100" title="Score" style="flex:0 0 80px">
+          <input data-i="${i}" data-f="note" value="${h(t.note || "")}" placeholder="Note" style="flex:2;min-width:0">
+          <button class="icon-btn re-track-del" data-i="${i}" title="Delete track">✕</button>
+        </div>
+      </div>`).join("");
+    box.querySelectorAll("[data-i][data-f]").forEach((inp) => {
+      const i = parseInt(inp.dataset.i, 10);
+      const evt = inp.tagName === "SELECT" ? "change" : "input";
+      inp.addEventListener(evt, () => {
+        const f = inp.dataset.f;
+        if (f === "score") tracks[i][f] = parseFloat(inp.value) || 0;
+        else tracks[i][f] = inp.value;
+      });
+    });
+    box.querySelectorAll(".re-track-del").forEach((btn) => btn.addEventListener("click", () => {
+      tracks.splice(parseInt(btn.dataset.i, 10), 1);
+      renderAll();
+    }));
+  };
+  renderAll();
+  root.querySelector("#re-track-add").addEventListener("click", () => {
+    tracks.push({ id: store.uid(), name: "", kind: "faction", score: 0, note: "" });
+    renderAll();
+  });
+  root.querySelector("#re-save").addEventListener("click", async () => {
+    rep.tracks = tracks
+      .map((t) => ({ ...t, name: (t.name || "").trim(), score: REP.clampScore(t.score), note: (t.note || "").trim() }))
+      .filter((t) => t.name)
+      .slice(0, REP.MAX_TRACKS);
+    await saveChat();
+    close();
+    renderPanel();
+    updateCtxMeter();
+    toast("Reputation tracks saved.", "ok");
   });
 }
 
@@ -7204,6 +7336,22 @@ function bindPanel(body) {
     S.chat.gamer.privateHud = gmPrivate.checked;
     await saveChat();
     updateCtxMeter();
+  });
+  on("rep-enable", async () => {
+    const cb = body.querySelector("#rep-enable");
+    if (!S.chat.reputation) S.chat.reputation = REP.defaultReputation(store.uid);
+    else S.chat.reputation.enabled = cb.checked;
+    await saveChat();
+    renderPanel();
+    updateCtxMeter();
+  });
+  on("rep-edit", () => repEditor(S.chat));
+  on("rep-seed", async () => {
+    const added = REP.seedFromFactions(S.chat.reputation, S.chat.world, store.uid);
+    await saveChat();
+    renderPanel();
+    updateCtxMeter();
+    toast(added ? `🌍 Seeded ${added} faction track${added === 1 ? "" : "s"}.` : "All world factions already have tracks.", "ok");
   });
   const topGlobal = body.querySelector("#top-global");
   if (topGlobal) topGlobal.addEventListener("change", async () => {
@@ -9380,6 +9528,7 @@ function newChatDialog() {
      <label class="check"><input type="checkbox" id="nc-narr" checked> Narrator mode</label>
      <label class="check"><input type="checkbox" id="nc-isekai"> 🌀 Isekai mode — random world, hidden power, peril opening</label>
      <label class="check"><input type="checkbox" id="nc-gamer"> 🎮 Gamer mode — the System: levels, XP, stats, skills, quests</label>
+     <label class="check"><input type="checkbox" id="nc-rep"> ⭐ Reputation tracker — fame, infamy &amp; faction standing</label>
      <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="nc-create">Create</button></div>`,
     { wide: true }
   );
@@ -9393,6 +9542,7 @@ function newChatDialog() {
     }
     const wantIsekai = root.querySelector("#nc-isekai").checked;
     const wantGamer = root.querySelector("#nc-gamer").checked;
+    const wantRep = root.querySelector("#nc-rep").checked;
     const chat = store.newChatRecord(S.ns, {
       title: root.querySelector("#nc-title").value.trim() || "New chat",
       characterIds,
@@ -9401,6 +9551,7 @@ function newChatDialog() {
       narrationMode: root.querySelector("#nc-narr").checked,
       isekai: wantIsekai ? IK.defaultIsekai() : null,
       gamer: wantGamer ? GM.defaultGamer() : null,
+      reputation: wantRep ? REP.defaultReputation(store.uid) : null,
       rpg: wantIsekai ? IK.defaultIsekaiRpg(store.uid) : wantGamer ? GM.defaultGamerRpg(store.uid) : null,
       settings: { maxTokens: maxTokensDefault(), ...(seed !== undefined ? { seed } : {}) },
     });
@@ -9422,9 +9573,11 @@ function newChatDialog() {
     close();
     if (wantIsekai) S.panelTab = "isekai";
     else if (wantGamer) S.panelTab = "gamer";
+    else if (wantRep) S.panelTab = "reputation";
     await openChat(chat.id);
     if (wantIsekai) toast(`🌀 Isekai armed — ${chat.isekai.world}, hidden power rolled. Press ⚡ Begin in the Isekai tab.`, "ok", 8000);
     else if (wantGamer) toast("🎮 The System is online. Your status window awaits in the Gamer tab.", "ok", 8000);
+    else if (wantRep) toast("⭐ Reputation tracker armed — fame, infamy and faction standing.", "ok", 8000);
   });
 }
 

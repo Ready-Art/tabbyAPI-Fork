@@ -844,6 +844,10 @@ ul.plain li { padding: 2px 0; }
 .rpg-log { max-height: 180px; overflow-y: auto; font-size: 12px; line-height: 1.5; opacity: .85; }
 .rpg-log div { padding: 2px 0; border-bottom: 1px dashed var(--border, #2a2f3a); }
 
+/* ---------- Reputation standing bars (center-zero: -100..100 → 0..100%) ---------- */
+.rep-bar.neg > div { background: var(--bad); }
+.rep-bar.pos > div { background: var(--ok); }
+
 /* ---------- Gamer System notification boxes (display-only) ---------- */
 .system-box {
   margin: 8px 0; padding: 8px 12px; border-radius: 8px;

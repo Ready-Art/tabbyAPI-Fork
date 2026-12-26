@@ -1804,12 +1804,27 @@ export function buildRpgUpdateMessages(ctx) {
         : "(none yet)")
     );
   }
+  // Reputation: the standings ledger rides the same pass (no extra generation).
+  if (ctx.reputation) {
+    parts.push(
+      `REPUTATION (how the world sees the player — scores -100..100):\n` +
+      ((ctx.reputation.tracks && ctx.reputation.tracks.length)
+        ? ctx.reputation.tracks.map((t) => `- ${t.name} (${t.kind}): ${t.score}`).join("\n")
+        : "(none yet)")
+    );
+  }
   parts.push(`LATEST EXCHANGE (the only source of changes):\n${ctx.transcript}`);
   const skillsField = ctx.gamer
     ? `  "skills": [{"name": "skill name", "prof": 15, "isNew": true/false, "note": "how it was used/learned"}],\n`
     : "";
   const skillsRule = ctx.gamer
     ? `- skills: report proficiency gains for skills actually used (prof is a signed delta, typically +5..+25 per meaningful use) and newly acquired skills (isNew true). The engine handles skill level-ups. Report XP as a stat delta; never set Level (the engine derives it).\n`
+    : "";
+  const repField = ctx.reputation
+    ? `  "reputation": [{"name": "track name", "delta": 10, "reason": "the witnessed/reported act", "isNew": true/false}],\n`
+    : "";
+  const repRule = ctx.reputation
+    ? `- reputation: report standing changes ONLY for acts witnessed or reported in the exchange (delta is signed, typically ±2..±15; a public heroics/crime can be larger). New factions the scene establishes → isNew true. Quiet exchanges change nothing.\n`
     : "";
   const schema =
     `\nReturn ONLY a JSON object with exactly these fields:\n` +
@@ -1818,6 +1833,7 @@ export function buildRpgUpdateMessages(ctx) {
     `  "quests": [{"title": "quest name", "status": "active" | "done" | "failed", "update": "one-line progress note", "isNew": true/false}],\n` +
     `  "inventory": [{"name": "item name", "qty": 1, "note": "how it was gained/lost (qty is a signed delta; negative = used/lost)"}],\n` +
     skillsField +
+    repField +
     `  "npcs": [{"name": "a named character in the exchange", "role": "who they are", "disposition": "one word: friendly, wary, hostile, neutral, …", "note": "what changed between them and the player"}]\n` +
     `}\n` +
     `Rules:\n` +
@@ -1826,6 +1842,7 @@ export function buildRpgUpdateMessages(ctx) {
     `- quests: report new quests the scene established (isNew true) and progress/completion/failure of existing ones. Do not re-report unchanged quests.\n` +
     `- inventory: only items actually gained, used or lost in the exchange.\n` +
     skillsRule +
+    repRule +
     `- npcs: only named characters who appear in the exchange and whose stance or role matters; never invent people who are not there.\n` +
     `- Never decide outcomes the scene has not shown; you bookkeep what happened, you do not narrate ahead.`;
   return [
@@ -1855,9 +1872,10 @@ export function parseRpgUpdate(text) {
         inventory: salvageObjectArray(s, "inventory"),
         npcs: salvageObjectArray(s, "npcs"),
         skills: salvageObjectArray(s, "skills"),
+        reputation: salvageObjectArray(s, "reputation"),
         partial: true,
       };
-      if (!obj.stats.length && !obj.quests.length && !obj.inventory.length && !obj.npcs.length && !obj.skills.length) {
+      if (!obj.stats.length && !obj.quests.length && !obj.inventory.length && !obj.npcs.length && !obj.skills.length && !obj.reputation.length) {
         throw new Error("The reply was not valid JSON.");
       }
     }
@@ -1894,7 +1912,17 @@ export function parseRpgUpdate(text) {
     isNew: !!(sk && sk.isNew),
     note: str(sk && sk.note, 300),
   })).filter((sk) => sk.name && (sk.prof !== 0 || sk.isNew));
-  return { stats, quests, inventory, npcs, skills, partial: !!obj.partial };
+  // Optional reputation ledger (absent → [] — non-reputation chats unchanged).
+  const reputation = (Array.isArray(obj.reputation) ? obj.reputation : []).slice(0, 12).map((rp) => ({
+    name: str(rp && rp.name, 80),
+    delta: num(rp && rp.delta),
+    set: num(rp && rp.set),
+    reason: str(rp && rp.reason, 300),
+    isNew: !!(rp && rp.isNew),
+    kind: ["fame", "infamy"].includes(rp && rp.kind) ? rp.kind : "faction",
+    note: str(rp && rp.note, 300),
+  })).filter((rp) => rp.name && (rp.delta !== null || rp.set !== null || rp.isNew));
+  return { stats, quests, inventory, npcs, skills, reputation, partial: !!obj.partial };
 }
 
 // Apply a parsed update to the RPG state (mutates `rpg`). Pure game logic —

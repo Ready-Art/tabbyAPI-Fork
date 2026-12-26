@@ -656,6 +656,10 @@ export function newChatRecord(ns, fields) {
     // skills, level, pendingAnnounce, log }. null = off. Progression composes
     // with the RPG sheet (gamer.js defaultGamerRpg / mergeGamerStats).
     gamer: fields.gamer || null,
+    // Optional reputation tracker: { enabled, tracks:[{id,name,kind,score,note}],
+    // log }. null = off. Standalone — composes with every other layer; changes
+    // ride the shared bookkeeping pass (reputation.js).
+    reputation: fields.reputation || null,
     narrationMode: fields.narrationMode !== false,
     narrationPrompt: fields.narrationPrompt || "",
     systemOverride: "",

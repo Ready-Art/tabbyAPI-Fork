@@ -11,16 +11,16 @@
  * Bump VERSION on every deploy that changes static assets.
  */
 
-const VERSION = "20261226r";
+const VERSION = "20261226s";
 const CACHE = "readyart-chat-" + VERSION;
 
 const SHELL = [
   "/chat",
   "/web/static/manifest.json",
   "/web/static/theme.js?v=20261219d",
-  "/web/static/chat.css?v=20261226r",
+  "/web/static/chat.css?v=20261226s",
   "/web/static/chat/vendor/xterm.css?v=20261226l",
-  "/web/static/chat/app.js?v=20261226r",
+  "/web/static/chat/app.js?v=20261226s",
   "/web/static/chat/api.js",
   "/web/static/chat/store.js",
   "/web/static/chat/crypto.js",
@@ -34,6 +34,7 @@ const SHELL = [
   "/web/static/chat/dice.js",
   "/web/static/chat/isekai.js",
   "/web/static/chat/gamer.js",
+  "/web/static/chat/reputation.js",
   "/web/static/chat/macros.js",
   "/web/static/chat/commands.js",
   "/web/static/chat/persona.js",
