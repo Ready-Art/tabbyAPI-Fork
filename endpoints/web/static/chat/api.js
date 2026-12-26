@@ -81,6 +81,8 @@ export function syncApi(base, key) {
   return {
     async getSalt() { return (await req("/v1/web/sync/salt")).json(); },
     async putSalt(salt) { return (await req("/v1/web/sync/salt", { method: "PUT", body: JSON.stringify({ salt }) })).json(); },
+    async getKeyring() { return (await req("/v1/web/sync/keyring")).json(); },
+    async putKeyring(keyring) { return (await req("/v1/web/sync/keyring", { method: "PUT", body: JSON.stringify({ keyring }) })).json(); },
     async getManifest() { return (await req("/v1/web/sync/manifest")).json(); },
     async putManifest(data, version) { return (await req("/v1/web/sync/manifest", { method: "PUT", body: JSON.stringify({ data, version }) })).json(); },
     async getRec(token) { return (await req("/v1/web/sync/rec/" + token)).arrayBuffer(); },
@@ -504,7 +506,7 @@ export async function comfyStats() {
 export function featureNotice(err) {
   if (err instanceof ApiError) {
     if (err.status === 401) return "Invalid API key.";
-    if (err.status === 403) return "Your key does not have permission for this feature. Ask an admin to enable it.";
+    if (err.status === 403) return err.message || "Your key does not have permission for this feature. Ask an admin to enable it.";
     if (err.status === 429) return "Rate limited — retry in " + Math.ceil(err.retryAfter || 1) + "s.";
     return err.message;
   }

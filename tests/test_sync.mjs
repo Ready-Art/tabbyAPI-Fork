@@ -55,6 +55,90 @@ function ok(cond, label) {
   ok(threw, "crypto: tampered ciphertext rejected");
 }
 
+// ---------------------------------------------------------------- post-quantum primitives
+
+{
+  ok(C.ARGON2.m === 65536 && C.ARGON2.t === 3, "pq: Argon2id 64MiB/3");
+  ok(C.KEM_NAME === "ml-kem-1024", "pq: ML-KEM-1024");
+
+  const dek = C.generateDek();
+  ok(dek.length === 32, "pq: DEK 32 bytes");
+  const dekKey = await C.importAesKey(dek);
+  const obj = { secret: "data" };
+  const blob = await C.encryptObj(dekKey, obj);
+  ok(JSON.stringify(await C.decryptObj(dekKey, blob)) === JSON.stringify(obj), "pq: DEK encrypt/decrypt");
+
+  const salt = C.randomSalt();
+  const kek = await C.deriveKey("wrap-passphrase", salt);
+  const wrapped = await C.wrapKey(kek, dek);
+  ok(Buffer.from(await C.unwrapKey(kek, wrapped)).equals(Buffer.from(dek)), "pq: wrap/unwrap DEK roundtrip");
+  const wrongKek = await C.deriveKey("wrong", salt);
+  let threw = false;
+  try { await C.unwrapKey(wrongKek, wrapped); } catch { threw = true; }
+  ok(threw, "pq: wrong KEK fails unwrap");
+
+  const kp = C.kemKeygen();
+  ok(kp.publicKey.length === 1568 && kp.secretKey.length === 3168, "pq: ML-KEM-1024 key sizes");
+  const enc = C.kemEncaps(kp.publicKey);
+  ok(enc.cipherText.length === 1568 && enc.sharedSecret.length === 32, "pq: ML-KEM ct/ss sizes");
+  const ss2 = C.kemDecaps(enc.cipherText, kp.secretKey);
+  ok(Buffer.from(enc.sharedSecret).equals(Buffer.from(ss2)), "pq: ML-KEM decaps matches encaps");
+  const kekKem = await C.importAesKey(await C.hkdfSha256(enc.sharedSecret, "readyart-sync-kem-kek"));
+  const wKem = await C.wrapKey(kekKem, dek);
+  ok(Buffer.from(await C.unwrapKey(kekKem, wKem)).equals(Buffer.from(dek)), "pq: KEM-KEK wrap/unwrap DEK");
+
+  ok(C.passphraseStrength("").label === "empty", "pq: strength empty");
+  ok(C.passphraseStrength("abc").label === "weak", "pq: strength weak");
+  const strong = C.passphraseStrength("X9#kL2$vQ7!mN4@pR8&wZ3*yB6");
+  ok(strong.label === "strong" && strong.ok, "pq: strength strong");
+}
+
+// ---------------------------------------------------------------- hybrid unlock (mock server)
+
+{
+  function mockApi() {
+    const st = { salt: null, keyring: null };
+    const dup = () => { const e = new Error("dup"); e.status = 409; return e; };
+    return {
+      store: st,
+      async getSalt() { return { salt: st.salt }; },
+      async putSalt(s) { if (st.salt) throw dup(); st.salt = s; return { ok: true }; },
+      async getKeyring() { return { keyring: st.keyring }; },
+      async putKeyring(k) { if (st.keyring) throw dup(); st.keyring = k; return { ok: true }; },
+    };
+  }
+  const SYNC = await import("../endpoints/web/static/chat/sync.js");
+  const api = mockApi();
+  let threw = false;
+  try { await SYNC.unlock("", api); } catch { threw = true; }
+  ok(threw, "unlock: empty passphrase rejected");
+  threw = false;
+  try { await SYNC.unlock("   ", api); } catch { threw = true; }
+  ok(threw, "unlock: whitespace passphrase rejected");
+  ok(api.store.salt === null, "unlock: no API call on empty passphrase");
+
+  const k1 = await SYNC.unlock("a-strong-passphrase-123", api);
+  ok(api.store.salt && api.store.keyring, "unlock: first login creates salt + keyring");
+  ok(!!k1, "unlock: returns a DEK CryptoKey");
+  let plain = false;
+  try { JSON.parse(Buffer.from(api.store.keyring, "base64").toString("utf8")); plain = true; } catch {}
+  ok(!plain, "unlock: keyring stored encrypted (not plaintext)");
+
+  SYNC.stop();
+  const k2 = await SYNC.unlock("a-strong-passphrase-123", api);
+  const probe = { x: 1 };
+  const blob = await C.encryptObj(k1, probe);
+  ok(JSON.stringify(await C.decryptObj(k2, blob)) === JSON.stringify(probe), "unlock: same passphrase recovers same DEK");
+
+  SYNC.stop();
+  const krBefore = api.store.keyring;
+  threw = false;
+  try { await SYNC.unlock("totally-wrong", api); } catch { threw = true; }
+  ok(threw, "unlock: wrong passphrase rejected");
+  ok(api.store.keyring === krBefore, "unlock: wrong passphrase leaves keyring untouched");
+  SYNC.stop();
+}
+
 // ---------------------------------------------------------------- record helpers
 
 {

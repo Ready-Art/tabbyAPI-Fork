@@ -243,6 +243,22 @@ def get_key_permission(request: Request):
         raise ValueError("The provided authentication key is invalid.")
 
 
+def key_is_banned(test_key: Optional[str]) -> bool:
+    """True if the key matches a banned user key (legacy api/admin keys never ban)."""
+    if not test_key or AUTH_KEYS is None:
+        return False
+    return any(uk.key == test_key and uk.banned for uk in AUTH_KEYS.user_keys)
+
+
+def _reject_invalid_key(test_key: Optional[str]):
+    """Reject a key that failed verify_key: a banned key gets a clear 403 (so a
+    banned user cannot log in — including E2EE sync — until the ban is lifted);
+    anything else gets a generic 401."""
+    if key_is_banned(test_key):
+        raise HTTPException(403, "This API key is banned. Contact an admin to lift the ban.")
+    raise HTTPException(401, "Invalid API key")
+
+
 async def check_api_key(x_api_key: str = Header(None), authorization: str = Header(None)):
     """Check if the API key is valid."""
 
@@ -252,7 +268,7 @@ async def check_api_key(x_api_key: str = Header(None), authorization: str = Head
 
     if x_api_key:
         if not AUTH_KEYS.verify_key(x_api_key, "api_key"):
-            raise HTTPException(401, "Invalid API key")
+            _reject_invalid_key(x_api_key)
         _set_request_key(x_api_key)
         return x_api_key
 
@@ -261,7 +277,7 @@ async def check_api_key(x_api_key: str = Header(None), authorization: str = Head
         if len(split_key) < 2:
             raise HTTPException(401, "Invalid API key")
         if split_key[0].lower() != "bearer" or not AUTH_KEYS.verify_key(split_key[1], "api_key"):
-            raise HTTPException(401, "Invalid API key")
+            _reject_invalid_key(split_key[1] if len(split_key) >= 2 else None)
 
         _set_request_key(split_key[1])
         return authorization

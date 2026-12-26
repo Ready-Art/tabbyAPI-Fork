@@ -302,12 +302,60 @@ ul.plain li { padding: 2px 0; }
 }
 /* margin:auto centers when the card fits, but resolves to 0 when it overflows
    (align-items:center would push the top above the scroll origin — unreachable) */
-.login-card { max-width: 430px; width: 100%; margin: auto; background: var(--bg2); border: 1px solid var(--border); border-radius: 16px; padding: 26px; }
-.login-warning { margin: 10px 0 14px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border)); border-left: 4px solid var(--warn); border-radius: 10px; background: color-mix(in srgb, var(--warn) 14%, var(--bg2)); color: var(--fg); font-size: 13px; line-height: 1.5; }
-.login-card h1 { margin: 0 0 8px; font-size: 26px; }
-.key-list { margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
+.login-card {
+  max-width: 460px; width: 100%; margin: auto; position: relative;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--bg2)), var(--bg2) 120px);
+  border: 1px solid var(--border); border-radius: 18px; padding: 28px 26px 22px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .45), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.login-card::before {
+  content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; border-radius: 18px 18px 0 0;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: .8;
+}
+.login-head { text-align: center; margin-bottom: 14px; }
+.login-card h1 { margin: 0; font-size: 28px; letter-spacing: .3px; }
+.login-tag { margin: 4px 0 0; font-size: 13px; color: color-mix(in srgb, var(--fg) 65%, transparent); }
+.login-note {
+  margin: 0 0 16px; padding: 10px 13px; font-size: 12.5px; line-height: 1.5; border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg2));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  color: color-mix(in srgb, var(--fg) 88%, transparent);
+}
+.login-modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 16px; }
+.login-mode {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 9px 4px;
+  font-size: 11px; font-weight: 600; line-height: 1.2; cursor: pointer; border-radius: 10px;
+  background: var(--bg3, #1d212b); border: 1px solid var(--border); color: color-mix(in srgb, var(--fg) 75%, transparent);
+  transition: border-color .15s, background .15s, color .15s, transform .05s;
+}
+.login-mode span { font-size: 10.5px; }
+.login-mode:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); color: var(--fg); }
+.login-mode:active { transform: translateY(1px); }
+.login-mode.active {
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg2));
+  border-color: var(--accent); color: var(--fg);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.login-pane { display: flex; flex-direction: column; gap: 9px; }
+.login-pane[hidden] { display: none; }
+.login-desc { margin: 0 0 2px; font-size: 12.5px; line-height: 1.5; color: color-mix(in srgb, var(--fg) 70%, transparent); }
+.login-resume { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--accent); }
+.login-pane input[type="password"], .login-pane input[type="text"], .login-pane input:not([type]) {
+  width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--fg); font-size: 14px;
+}
+.login-pane input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+.login-pane label { font-size: 12px; color: color-mix(in srgb, var(--fg) 70%, transparent); margin-bottom: -3px; }
+.login-pane .check { font-size: 12.5px; }
+.login-go { width: 100%; padding: 11px; font-size: 14px; font-weight: 600; border-radius: 10px; margin-top: 2px; }
+.login-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border);
+}
+.key-list { margin: 2px 0; display: flex; flex-direction: column; gap: 6px; }
 .key-row { display: flex; gap: 6px; }
 .key-row .key-pick { flex: 1; text-align: left; }
+@media (max-width: 420px) { .login-modes { grid-template-columns: repeat(2, 1fr); } }
 
 /* ---------- modals ---------- */
 .overlay { position: fixed; inset: 0; background: rgba(5, 7, 10, .72); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 100; overflow-y: auto; }
@@ -430,12 +478,7 @@ ul.plain li { padding: 2px 0; }
 /* Emotion tag in chat output (replaces the emoji; emoji stay in cast badges) */
 .emo-tag { font-size: 0.82em; font-style: italic; color: var(--fg-dim); font-weight: 400; }
 
-/* Public BeaverNet-only mode */
-.login-bnet { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
-/* Custom-API-only mode (browser-direct server login) */
-.login-custom { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
-/* Optional E2EE server-sync login */
-.login-sync { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+/* Remembered custom-server quick-pick (login Custom API pane) */
 .key-row .custom-pick { flex: 1; text-align: left; }
 /* Active-endpoint indicator in the top bar (Local vs BeaverNet) */
 .endpoint-badge { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 10px; border: 1px solid var(--border); white-space: nowrap; }

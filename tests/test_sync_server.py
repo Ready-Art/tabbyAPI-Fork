@@ -74,6 +74,14 @@ def main():
     ok(client.put("/v1/web/sync/salt", json={"salt": base64.b64encode(os.urandom(20)).decode()}, headers=H2).status_code == 400, "salt: wrong length rejected")
     ok(client.put("/v1/web/sync/salt", json={"salt": "short"}, headers=H2).status_code == 422, "salt: too-short string -> pydantic 422")
 
+    # ---- keyring: set-once + isolation ----
+    ok(client.get("/v1/web/sync/keyring", headers=H1).json()["keyring"] is None, "keyring: initially null")
+    kr = base64.b64encode(os.urandom(200)).decode()
+    ok(client.put("/v1/web/sync/keyring", json={"keyring": kr}, headers=H1).status_code == 200, "keyring: set ok")
+    ok(client.put("/v1/web/sync/keyring", json={"keyring": kr}, headers=H1).status_code == 409, "keyring: set-once (409)")
+    ok(client.get("/v1/web/sync/keyring", headers=H1).json()["keyring"] == kr, "keyring: read back")
+    ok(client.get("/v1/web/sync/keyring", headers=H2).json()["keyring"] is None, "keyring: per-key isolation")
+
     # ---- manifest: optimistic concurrency ----
     ok(client.get("/v1/web/sync/manifest", headers=H1).status_code == 404, "manifest: initially 404")
     r = client.put("/v1/web/sync/manifest", json={"data": "AAAA", "version": 0}, headers=H1)
@@ -114,28 +122,57 @@ def main():
     # key-two gets its own salt + record (isolation check).
     client.put("/v1/web/sync/salt", json={"salt": base64.b64encode(os.urandom(16)).decode()}, headers=H2)
     client.put(f"/v1/web/sync/rec/{'e' * 32}", content=b"key2data", headers=H2)
-    # Clear key-one DATA (keep salt/passphrase).
+    # Clear key-one DATA (keep salt/passphrase + keyring).
     rem = clear_key_sync("key-one", False)
-    ok(rem["records"] >= 1 and rem["manifest"] and not rem["salt"], "clear: removes records+manifest, keeps salt")
+    ok(rem["records"] >= 1 and rem["manifest"] and not rem["salt"] and not rem["keyring"], "clear: removes records+manifest, keeps salt+keyring")
     ok(client.get("/v1/web/sync/manifest", headers=H1).status_code == 404, "clear: manifest gone")
     ok(client.get(f"/v1/web/sync/rec/{'d' * 32}", headers=H1).status_code == 404, "clear: records gone")
     ok(client.get("/v1/web/sync/salt", headers=H1).json()["salt"] is not None, "clear: salt kept")
+    ok(client.get("/v1/web/sync/keyring", headers=H1).json()["keyring"] is not None, "clear: keyring kept (passphrase still works)")
     ok(client.get(f"/v1/web/sync/rec/{'e' * 32}", headers=H2).content == b"key2data", "clear: key-two unaffected")
-    # Reset key-one (remove salt too -> new passphrase next login).
+    # Reset key-one (remove salt + keyring too -> new passphrase next login).
     rem = clear_key_sync("key-one", True)
-    ok(rem["salt"], "reset: removes salt")
+    ok(rem["salt"] and rem["keyring"], "reset: removes salt + keyring")
     ok(client.get("/v1/web/sync/salt", headers=H1).json()["salt"] is None, "reset: salt gone")
+    ok(client.get("/v1/web/sync/keyring", headers=H1).json()["keyring"] is None, "reset: keyring gone")
     # Idempotent on a key with no data.
     rem = clear_key_sync("never-used-key", True)
-    ok(rem["records"] == 0 and not rem["manifest"] and not rem["salt"], "clear: idempotent on empty key")
+    ok(rem["records"] == 0 and not rem["manifest"] and not rem["salt"] and not rem["keyring"], "clear: idempotent on empty key")
 
     # ---- disabled feature -> 404 ----
     config.web.sync_enable = False
     ok(client.get("/v1/web/sync/status", headers=H1).status_code == 404, "disabled: 404")
     config.web.sync_enable = True
 
+    test_ban()
+
     print(f"\n{_pass} passed, {_fail} failed")
     sys.exit(1 if _fail else 0)
+
+
+def test_ban():
+    """A banned key must be rejected by the sync endpoints (real check_api_key,
+    no dependency override) until the ban is lifted — blocks E2EE login."""
+    from common.auth import AuthKeys, UserKey
+
+    auth.AUTH_KEYS = AuthKeys(
+        api_key="owner", admin_key="admin",
+        user_keys=[UserKey(key="good-key", user="good"), UserKey(key="bad-key", user="bad", banned=True)],
+    )
+    auth.DISABLE_AUTH = False
+    app = FastAPI()
+    app.include_router(sync_router)  # real check_api_key dependency
+    client = TestClient(app)
+    bad = {"x-api-key": "bad-key"}
+    ok(client.get("/v1/web/sync/status", headers=bad).status_code == 403, "ban: banned key rejected (403) on sync status")
+    ok(client.get("/v1/web/sync/salt", headers=bad).status_code == 403, "ban: banned key rejected on salt")
+    ok(client.put("/v1/web/sync/salt", json={"salt": base64.b64encode(os.urandom(16)).decode()}, headers=bad).status_code == 403, "ban: banned key cannot write")
+    r = client.get("/v1/web/sync/status", headers=bad)
+    ok("banned" in r.json()["detail"].lower(), "ban: clear ban message")
+    ok(client.get("/v1/web/sync/status", headers={"x-api-key": "good-key"}).status_code == 200, "ban: valid key allowed")
+    # Lifting the ban restores access (hot, no restart).
+    auth.AUTH_KEYS.user_keys[1].banned = False
+    ok(client.get("/v1/web/sync/status", headers=bad).status_code == 200, "ban: lifted ban allows login again")
 
 
 if __name__ == "__main__":

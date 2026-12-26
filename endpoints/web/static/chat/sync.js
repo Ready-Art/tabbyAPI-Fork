@@ -1,9 +1,10 @@
-// Optional E2EE server sync engine. Encrypts the full library + images with a
-// passphrase-derived key (crypto.js) and auto-syncs to the tabby server's
-// /v1/web/sync/* endpoints. The passphrase/key live only in memory for the
-// session; the server stores opaque ciphertext. Last-write-wins per record by
-// updatedAt; deletes are tombstones. Pure helpers (resolveSync/redactPrefs/
-// recordToken) are Node-tested in tests/test_sync.mjs.
+// Optional E2EE server sync engine (post-quantum hybrid). A random DEK encrypts
+// the full library + images (AES-256-GCM); the DEK is hybrid-wrapped under an
+// Argon2id passphrase KEK and ML-KEM-1024 (crypto.js). A passphrase is mandatory.
+// Auto-syncs to the tabby server's /v1/web/sync/* endpoints; the passphrase/keys
+// live only in memory for the session and the server stores opaque ciphertext.
+// Last-write-wins per record by updatedAt; deletes are tombstones. Pure helpers
+// (resolveSync/redactPrefs/recordToken) are Node-tested in tests/test_sync.mjs.
 
 import * as store from "./store.js";
 import * as C from "./crypto.js";
@@ -299,12 +300,18 @@ export function stop() {
   quotaFull = false;
 }
 
-// Derive the session key, fetch/create the public salt, verify the passphrase
-// against any existing manifest, and return the CryptoKey. Throws on a wrong
-// passphrase (GCM auth failure) WITHOUT touching local data.
+// Mandatory-passphrase hybrid unlock (post-quantum). Derives the Argon2id
+// passphrase KEK, fetches/creates the public salt + the encrypted keyring, and
+// recovers the random DEK that encrypts all records. A passphrase is REQUIRED —
+// there is no passphrase-less mode, and everything but the public salt hits the
+// server as ciphertext. Wrong passphrase -> GCM auth failure, no local data
+// touched. First login creates the DEK + ML-KEM-1024 keypair + hybrid wraps.
 export async function unlock(passphrase, apiClient) {
+  if (!passphrase || !String(passphrase).trim()) {
+    throw new Error("A passphrase is required for encrypted sync.");
+  }
   if (!C.cryptoAvailable()) throw new Error("Encrypted sync needs a secure context (HTTPS or localhost).");
-  let saltRes = await apiClient.getSalt();
+  const saltRes = await apiClient.getSalt();
   let salt;
   if (saltRes.salt) {
     salt = C.b64ToBytes(saltRes.salt);
@@ -312,18 +319,47 @@ export async function unlock(passphrase, apiClient) {
     salt = C.randomSalt();
     await apiClient.putSalt(C.bytesToB64(salt));
   }
-  const k = await C.deriveKey(passphrase, salt);
-  // Verify: if a manifest exists, it must decrypt with this key.
-  try {
-    const m = await apiClient.getManifest();
-    await C.decryptObj(k, C.b64ToBytes(m.data));
-  } catch (e) {
-    if (e.status === 404) { /* no data yet — passphrase sets the key */ }
-    else if (e.status) throw e;
-    else throw new Error("Wrong passphrase (could not decrypt your sync data).");
+  const kekPass = await C.deriveKey(passphrase, salt);
+  const krRes = await apiClient.getKeyring();
+  let dek;
+  if (krRes.keyring) {
+    // Existing keyring: decrypt under the passphrase KEK (GCM authenticates the
+    // passphrase), then unwrap the DEK.
+    let keyring;
+    try {
+      keyring = await C.decryptObj(kekPass, C.b64ToBytes(krRes.keyring));
+    } catch (e) {
+      if (e.status) throw e;
+      throw new Error("Wrong passphrase (could not decrypt your sync keyring).");
+    }
+    try {
+      dek = await C.unwrapKey(kekPass, C.b64ToBytes(keyring.wrap_pass));
+    } catch (e) {
+      if (e.status) throw e;
+      throw new Error("Wrong passphrase (could not unwrap your sync key).");
+    }
+  } else {
+    // First login: random DEK + ML-KEM-1024 keypair + hybrid wraps. The keyring
+    // is encrypted under the passphrase KEK (its wrap_sk/wrap_kem are themselves
+    // ciphertext); only public keys + wrapped blobs are inside.
+    dek = C.generateDek();
+    const kp = C.kemKeygen();
+    const enc = C.kemEncaps(kp.publicKey);
+    const kekKem = await C.importAesKey(await C.hkdfSha256(enc.sharedSecret, "readyart-sync-kem-kek"));
+    const keyring = {
+      v: 1,
+      kdf: "argon2id", kdfParams: C.ARGON2,
+      kem: C.KEM_NAME,
+      kem_pk: C.bytesToB64(kp.publicKey),
+      kem_ct: C.bytesToB64(enc.cipherText),
+      wrap_pass: C.bytesToB64(await C.wrapKey(kekPass, dek)),
+      wrap_kem: C.bytesToB64(await C.wrapKey(kekKem, dek)),
+      wrap_sk: C.bytesToB64(await C.wrapKey(kekPass, kp.secretKey)),
+    };
+    await apiClient.putKeyring(C.bytesToB64(await C.encryptObj(kekPass, keyring)));
   }
-  key = k;
-  return k;
+  key = await C.importAesKey(dek);
+  return key;
 }
 
 // Flush pending changes when the tab hides/closes (best-effort).

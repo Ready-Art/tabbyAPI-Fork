@@ -115,6 +115,12 @@ class ManifestPut(BaseModel):
     version: int = Field(..., ge=0)
 
 
+class KeyringPut(BaseModel):
+    # Encrypted keyring blob (base64): public ML-KEM key + hybrid DEK wraps,
+    # encrypted client-side under the Argon2id passphrase KEK. Opaque to server.
+    keyring: str = Field(..., min_length=1, max_length=65536)
+
+
 # ---------------------------------------------------------------- salt
 
 
@@ -145,6 +151,33 @@ async def sync_put_salt(data: SaltPut):
         if (root / "salt").exists():
             raise HTTPException(409, "Salt already set for this key.")
         await _atomic_write(root / "salt", data.salt.encode("utf8"))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- keyring
+
+
+@router.get("/v1/web/sync/keyring", dependencies=_DEPS)
+async def sync_get_keyring():
+    """Encrypted per-key keyring (base64). null when this key has none yet. The
+    blob is ciphertext (public ML-KEM key + hybrid DEK wraps encrypted under the
+    passphrase KEK); the server cannot read it."""
+    _sync_enabled()
+    raw = await _read_bytes(_root() / "keyring.enc")
+    return {"keyring": raw.decode("utf8") if raw else None}
+
+
+@router.put("/v1/web/sync/keyring", dependencies=_DEPS)
+async def sync_put_keyring(data: KeyringPut):
+    """Set the encrypted keyring ONCE (first device). 409 if already set — it
+    binds the passphrase + ML-KEM keypair to the data key and must stay stable."""
+    _sync_enabled()
+    root = _root()
+    lk = await _lock_for(_keyhash())
+    async with lk:
+        if (root / "keyring.enc").exists():
+            raise HTTPException(409, "Keyring already set for this key.")
+        await _atomic_write(root / "keyring.enc", data.keyring.encode("utf8"))
     return {"ok": True}
 
 
@@ -268,9 +301,11 @@ def clear_key_sync(key: str, include_salt: bool = False) -> dict:
     """Admin maintenance: delete a key's encrypted sync storage.
 
     include_salt=False ("clear data"): remove records + manifest but KEEP the
-    salt, so the user keeps their passphrase and re-syncs into an empty store.
-    include_salt=True ("reset"): also remove the salt — a forgotten-passphrase
-    reset; the next sync login sets a NEW passphrase (new salt, empty store).
+    salt + keyring, so the user keeps their passphrase and re-syncs (same DEK)
+    into an empty store.
+    include_salt=True ("reset"): also remove the salt AND keyring — a
+    forgotten-passphrase reset; the next sync login sets a NEW passphrase (new
+    salt + keyring + DEK, empty store).
 
     Operates on the TARGET key's sha256 directory (not the caller's). Sync
     helper; the admin endpoint runs it off the event loop. Idempotent.
@@ -279,7 +314,7 @@ def clear_key_sync(key: str, include_salt: bool = False) -> dict:
 
     kh = hashlib.sha256((key or "__noauth__").encode("utf8")).hexdigest()[:32]
     base = pathlib.Path(getattr(config.web, "sync_dir", "sync_store") or "sync_store") / kh
-    removed = {"records": 0, "manifest": False, "salt": False}
+    removed = {"records": 0, "manifest": False, "salt": False, "keyring": False}
     if not base.exists():
         return removed
     rd = base / "rec"
@@ -296,6 +331,10 @@ def clear_key_sync(key: str, include_salt: bool = False) -> dict:
         if p.exists():
             p.unlink()
             removed["salt"] = True
+        kr = base / "keyring.enc"
+        if kr.exists():
+            kr.unlink()
+            removed["keyring"] = True
     try:
         if base.exists() and not any(base.iterdir()):
             base.rmdir()

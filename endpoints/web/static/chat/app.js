@@ -590,17 +590,18 @@ async function enterCustomOnly(url, key, model, opts = {}) {
   refreshCustomModels();
 }
 
-// Encrypted-sync login: API key + passphrase. The passphrase derives an AES
-// key in-browser (sync.unlock); the server stores only ciphertext. Reuses the
-// local (same-origin) or custom (remote URL) login path for the chat session,
-// then starts the auto-sync engine. The passphrase is NEVER stored — on a new
-// session the login card asks for it again (boot passes the saved flag back).
+// Encrypted-sync login: API key + a MANDATORY passphrase. Argon2id derives a
+// passphrase KEK in-browser; a random DEK (hybrid-wrapped under the passphrase
+// and ML-KEM-1024) encrypts all data — everything but the public salt hits the
+// server as ciphertext (sync.unlock). No passphrase-less mode. Reuses the local
+// (same-origin) or custom (remote URL) login path for the chat session, then
+// starts auto-sync. The passphrase is NEVER stored — a new session asks again.
 async function enterSync(url, key, passphrase) {
   url = (url || "").trim();
   key = (key || "").trim();
   passphrase = passphrase || "";
   if (!key) return showLogin(store.rememberedKeys(), "Enter your API key.");
-  if (!passphrase) return showLogin(store.rememberedKeys(), "Enter a sync passphrase.");
+  if (!passphrase.trim()) return showLogin(store.rememberedKeys(), "A passphrase is required — encrypted sync cannot run without one.");
   if (!CRYPTO.cryptoAvailable()) return showLogin(store.rememberedKeys(), "Encrypted sync needs a secure context (HTTPS or localhost).");
   const cross = !!url;
   const normBase = cross ? api.normalizeBase(url) : "";
@@ -695,49 +696,71 @@ function showLogin(remembered, error, syncResume = null) {
     .join("");
   ov.innerHTML = `
     <div class="login-card">
-      <h1 class="brand">ReadyArt Chat</h1>
-      <p class="login-warning"><strong>⚠ By default this chat lives ONLY in this browser, on this device. Nothing is saved on the server, and your data will NOT survive here indefinitely — clearing browser data, switching browser, or using another device will lose your chats, characters, lorebooks and knowledge. Export regularly (⚙ → Advanced → Data → Backup everything), or enable 🔐 Encrypted sync below to keep an end-to-end-encrypted copy on the server.</strong></p>
-      <p class="dim">Sign in with your API key. Roleplay and assistant chats, characters and lorebooks are stored
-      <strong>only in this browser</strong>, private to your key — unless you opt into 🔐 Encrypted sync.</p>
+      <div class="login-head">
+        <h1 class="brand">ReadyArt Chat</h1>
+        <p class="login-tag">Roleplay &amp; assistant chat — private by default.</p>
+      </div>
+      <p class="login-note">🔒 Your chats stay in this browser. Turn on <strong>Encrypted sync</strong> for a post-quantum-encrypted copy on the server that follows you across devices.</p>
       ${error ? `<div class="msg bad">${h(error)}</div>` : ""}
-      <div class="login-config">
-        <button class="secondary" id="login-load-config" type="button">📂 Load config file</button>
-        <p class="dim small">Load a ReadyArt chat config (saved via ⚙ → Advanced → Data → <strong>Save config</strong>) to restore your login and image/embeddings/rerank/TTS backend settings on this device and sign in automatically. The file contains your API keys — keep it private.</p>
+      <div class="login-modes" role="tablist">
+        <button type="button" class="login-mode" data-mode="server">🔑<span>Server</span></button>
+        <button type="button" class="login-mode" data-mode="sync">🔐<span>Encrypted sync</span></button>
+        <button type="button" class="login-mode" data-mode="bnet">🌐<span>BeaverNet</span></button>
+        <button type="button" class="login-mode" data-mode="custom">🔌<span>Custom API</span></button>
       </div>
-      ${list ? `<div class="key-list">${list}</div>` : ""}
-      <form id="login-form" autocomplete="off">
-        <label for="login-label">Label (optional)</label>
-        <input id="login-label" maxlength="40" placeholder="e.g. my key">
-        <label for="login-key">API key</label>
-        <input id="login-key" type="password" required placeholder="paste your API key">
-        <label class="check"><input type="checkbox" id="login-remember"> Remember on this device</label>
-        <button class="primary" type="submit">Enter</button>
-      </form>
-      <div class="login-bnet">
-        <p class="dim small">Or chat publicly via <strong>BeaverNet</strong> — no server account needed (LLM chat only).</p>
-        <input id="login-bnkey" type="password" placeholder="BeaverNet key (bn-…) — optional, empty = anonymous">
-        <button class="secondary" id="login-bnet" type="button">Continue with BeaverNet</button>
-      </div>
-      <div class="login-custom">
-        <p class="dim small">Or connect to your own <strong>TabbyAPI / OpenAI-compatible server</strong> — chat goes straight from this browser to that URL (text chat; image generation, MCP tools, TTS and embeddings need the built-in server).</p>
+
+      <section class="login-pane" data-pane="server">
+        <p class="login-desc">Sign in to your TabbyAPI server with an API key. Chats, characters and lorebooks are stored privately in this browser.</p>
+        ${list ? `<div class="key-list">${list}</div>` : ""}
+        <form id="login-form" autocomplete="off">
+          <label for="login-key">API key</label>
+          <input id="login-key" type="password" required placeholder="paste your API key">
+          <label for="login-label">Label (optional)</label>
+          <input id="login-label" maxlength="40" placeholder="e.g. my key">
+          <label class="check"><input type="checkbox" id="login-remember"> Remember on this device</label>
+          <button class="primary login-go" type="submit">Enter chat →</button>
+        </form>
+      </section>
+
+      <section class="login-pane" data-pane="sync" hidden>
+        <p class="login-desc">Save &amp; auto-sync your full library to the server, <strong>end-to-end encrypted</strong> (Argon2id + ML-KEM-1024 + AES-256-GCM). A passphrase is <strong>required</strong>; the server never sees it. <strong>Lose it and the cloud data is unrecoverable.</strong> Needs HTTPS.</p>
+        ${syncResume ? `<p class="login-resume">Resume encrypted sync — enter your passphrase.</p>` : ""}
+        <input id="login-sync-url" placeholder="Server URL — blank = this server" spellcheck="false" autocomplete="off" value="${syncResume ? h(syncResume.syncUrl || "") : ""}">
+        <input id="login-sync-key" type="password" placeholder="API key" autocomplete="off" value="${syncResume ? h(syncResume.key || "") : ""}">
+        <input id="login-sync-pass" type="password" placeholder="Passphrase (required)" autocomplete="off" required>
+        <div id="login-sync-strength" class="dim small"></div>
+        <button class="primary login-go" id="login-sync" type="button">🔐 Enter encrypted sync</button>
+      </section>
+
+      <section class="login-pane" data-pane="bnet" hidden>
+        <p class="login-desc">Chat publicly via <strong>BeaverNet</strong> — no server account needed (LLM chat only).</p>
+        <input id="login-bnkey" type="password" placeholder="BeaverNet key (bn-…) — empty = anonymous">
+        <button class="primary login-go" id="login-bnet" type="button">Continue with BeaverNet →</button>
+      </section>
+
+      <section class="login-pane" data-pane="custom" hidden>
+        <p class="login-desc">Connect to your own <strong>TabbyAPI / OpenAI-compatible server</strong> — chat goes straight from this browser to that URL.</p>
         ${customList ? `<div class="key-list">${customList}</div>` : ""}
         <input id="login-cu-url" placeholder="Server URL — https://your-host/v1" spellcheck="false" autocomplete="off">
         <input id="login-cu-key" type="password" placeholder="API key" autocomplete="off">
         <input id="login-cu-model" placeholder="Model (optional — first listed if blank)" spellcheck="false" autocomplete="off">
         <label class="check"><input type="checkbox" id="login-cu-remember"> Remember on this device</label>
-        <button class="secondary" id="login-custom" type="button">Connect to server</button>
+        <button class="primary login-go" id="login-custom" type="button">Connect to server →</button>
+      </section>
+
+      <div class="login-foot">
+        <button class="secondary small" id="login-load-config" type="button">📂 Load config file</button>
+        ${S.info ? `<span class="dim small">No key? <a href="/">Get one</a>.${S.info.auth_enabled === false ? " Auth disabled — any key works." : ""}</span>` : ""}
       </div>
-      <div class="login-sync">
-        <p class="dim small">🔐 <strong>Encrypted sync</strong> — save/load your chats on the TabbyAPI server, <strong>end-to-end encrypted</strong>. A passphrase encrypts everything in this browser; the server stores only ciphertext and never sees your data or passphrase. Auto-syncs your full library + images. <strong>Lose the passphrase and the cloud data is unrecoverable.</strong> Requires HTTPS (or localhost).</p>
-        ${syncResume ? `<p class="dim small"><strong>Resume encrypted sync</strong> — enter your passphrase to continue.</p>` : ""}
-        <input id="login-sync-url" placeholder="Server URL — blank = this server; https://host for a remote TabbyAPI" spellcheck="false" autocomplete="off" value="${syncResume ? h(syncResume.syncUrl || "") : ""}">
-        <input id="login-sync-key" type="password" placeholder="API key" autocomplete="off" value="${syncResume ? h(syncResume.key || "") : ""}">
-        <input id="login-sync-pass" type="password" placeholder="Sync passphrase (encrypts your data)" autocomplete="off">
-        <button class="secondary" id="login-sync" type="button">🔐 Enter encrypted sync</button>
-      </div>
-      ${S.info ? `<p class="dim small">No key? <a href="/">Get one on the landing page</a>.
-      ${S.info.auth_enabled === false ? "Auth is disabled on this server — any key works." : ""}</p>` : ""}
     </div>`;
+  const modeBtns = ov.querySelectorAll(".login-mode");
+  const panes = ov.querySelectorAll(".login-pane");
+  const setLoginMode = (m) => {
+    modeBtns.forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
+    panes.forEach((p) => { p.hidden = p.dataset.pane !== m; });
+  };
+  modeBtns.forEach((b) => b.addEventListener("click", () => setLoginMode(b.dataset.mode)));
+  setLoginMode(syncResume ? "sync" : "server");
   ov.querySelector("#login-bnet").addEventListener("click", () => {
     enterBnetOnly(ov.querySelector("#login-bnkey").value);
   });
@@ -764,7 +787,18 @@ function showLogin(remembered, error, syncResume = null) {
       ov.querySelector("#login-sync-pass").value
     );
   });
-  if (syncResume) ov.querySelector("#login-sync-pass").focus();
+  const syncPass = ov.querySelector("#login-sync-pass");
+  const syncStrength = ov.querySelector("#login-sync-strength");
+  const updStrength = () => {
+    const s = CRYPTO.passphraseStrength(syncPass.value);
+    if (!syncPass.value) { syncStrength.textContent = ""; return; }
+    syncStrength.textContent = `Passphrase strength: ${s.label} (~${s.bits} bits)` +
+      (s.ok ? "" : " — use a longer, high-entropy passphrase (post-quantum offline guessing favors length).");
+    syncStrength.style.color = s.label === "strong" ? "var(--ok, #6c6)" : s.label === "good" ? "" : "var(--bad, #e66)";
+  };
+  syncPass.addEventListener("input", updStrength);
+  updStrength();
+  if (syncResume) syncPass.focus();
   ov.querySelectorAll(".custom-pick").forEach((b) =>
     b.addEventListener("click", () => {
       const c = customs[parseInt(b.dataset.i, 10)];
@@ -5053,7 +5087,7 @@ function panelAdvanced() {
       <button class="secondary small" id="sync-pause">${SYNC.isPaused() ? "Resume" : "Pause"}</button>
       <button class="secondary small" id="sync-stop">Sign out of sync</button>
     </div>
-    <p class="dim small">Your full library + images auto-sync to the server, end-to-end encrypted with your passphrase (last-write-wins per record). The server stores only ciphertext — it cannot read your data. Simultaneous edits on two devices resolve to the newer change.</p>
+    <p class="dim small">Your full library + images auto-sync to the server, end-to-end encrypted (last-write-wins per record). Post-quantum hybrid: a random AES-256-GCM data key is wrapped under your Argon2id passphrase <em>and</em> ML-KEM-1024. The server stores only ciphertext — it cannot read your data. A passphrase is required every session. Simultaneous edits resolve to the newer change.</p>
     ` : `
     <p class="dim small">Optional: keep an end-to-end-encrypted copy of your chats on the TabbyAPI server and auto-sync across devices. Sign out, then use the <strong>🔐 Encrypted sync</strong> login (API key + passphrase) to enable it. Your passphrase never leaves this browser.</p>
     `}
