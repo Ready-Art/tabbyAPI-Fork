@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/web/static/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/web/static/icons/icon-180.png">
 <script src="/web/static/theme.js?v=20261219d"></script>
-<link rel="stylesheet" href="/web/static/chat.css?v=20261226j">
+<link rel="stylesheet" href="/web/static/chat.css?v=20261226k">
 </head>
 <body class="chat-body">
 
@@ -95,6 +95,13 @@
     </main>
 
     <aside id="panel">
+      <div id="panel-resize" title="Drag to resize the panel"></div>
+      <div id="panel-tools">
+        <span id="panel-grip" title="Drag to move (popped out)">⠿</span>
+        <span class="spacer"></span>
+        <button id="panel-min" class="icon-btn" title="Collapse / expand the panel" aria-label="Collapse panel">▾</button>
+        <button id="panel-pop" class="icon-btn" title="Pop out into a floating window / dock back" aria-label="Pop out panel">⧉</button>
+      </div>
       <nav id="panel-tabs"></nav>
       <div id="panel-body"></div>
     </aside>
@@ -105,7 +112,7 @@
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261226j"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261226k"></script>
 <script src="/web/static/register-sw.js?v=20261219d" defer></script>
 </body>
 </html>

@@ -2755,6 +2755,101 @@ async function runSubagent(sub, args, signal, round, maxRounds) {
   return (finalText || "").trim() || "(subagent returned no text)";
 }
 
+// ---------------------------------------------------------------- file mutations
+// Open-Terminal has no dedicated delete/rename tools, so the Files browser uses
+// run_command (mv / rm / mkdir) with shell-quoted paths; write_file makes files.
+
+async function fileRunCommand(cmd) {
+  const srv = fileServer();
+  if (!srv) throw new Error("Select an MCP server first.");
+  const res = await api.mcpCall(srv.url, srv.headers, "run_command", { command: cmd });
+  if (res.isError) throw new Error(A.toolResultText(res.content).slice(0, 300));
+  const parsed = A.parseCommandResult(res.content);
+  if (parsed.exitCode != null && parsed.exitCode !== 0) {
+    throw new Error((parsed.stderr || parsed.stdout || "command failed").trim().slice(0, 300));
+  }
+  return parsed;
+}
+
+function refreshCurrentDir() {
+  const f = S.files;
+  void loadFileDir(f.dir ? f.dir.dir : (f.path || "."));
+}
+
+// Small name-input modal shared by rename / new-file / new-folder.
+function fileNameDialog(title, initial, onSave) {
+  const { root, close } = modal(
+    `<h3>${h(title)}</h3>
+     <label>Name</label>
+     <input id="fn-name" class="mono" value="${h(initial)}" spellcheck="false" autocomplete="off">
+     <div class="msg" id="fn-msg"></div>
+     <div class="modal-actions"><span class="spacer"></span>
+       <button class="secondary" data-close>Cancel</button>
+       <button class="primary" id="fn-save">Save</button></div>`
+  );
+  const inp = root.querySelector("#fn-name");
+  inp.focus(); inp.select();
+  const submit = async () => {
+    const v = inp.value.trim();
+    const msg = root.querySelector("#fn-msg");
+    if (!v || v === "." || v === ".." || /[\/\\]/.test(v)) {
+      msg.textContent = "Enter a single name (no slashes)."; msg.className = "msg bad"; return;
+    }
+    const btn = root.querySelector("#fn-save"); btn.disabled = true;
+    try { await onSave(v); close(); }
+    catch (e) { msg.textContent = api.featureNotice(e); msg.className = "msg bad"; btn.disabled = false; }
+  };
+  root.querySelector("#fn-save").addEventListener("click", submit);
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+}
+
+function renameFileEntry(path, name, type) {
+  fileNameDialog(`Rename ${type === "directory" ? "folder" : "file"}`, name, async (newName) => {
+    if (newName === name) return;
+    const newPath = A.joinPath(A.parentPath(path), newName);
+    await fileRunCommand(A.fileRenameCommand(path, newPath));
+    toast(`Renamed to ${newName}.`, "ok");
+    refreshCurrentDir();
+  });
+}
+
+async function deleteFileEntry(path, name, type) {
+  const isDir = type === "directory";
+  const ok = await confirmDlg(
+    `Delete ${isDir ? "folder" : "file"}`,
+    `<p>Delete <strong>${h(name)}</strong>${isDir ? " and everything inside it" : ""}? This cannot be undone.</p>`,
+    "Delete"
+  );
+  if (!ok) return;
+  try {
+    await fileRunCommand(A.fileDeleteCommand(path, isDir));
+    toast(`Deleted ${name}.`, "ok");
+    refreshCurrentDir();
+  } catch (e) { toast(api.featureNotice(e), "bad", 6000); }
+}
+
+function newFileEntry() {
+  fileNameDialog("New file", "", async (name) => {
+    const f = S.files;
+    const path = A.joinPath(f.dir ? f.dir.dir : (f.path || "."), name);
+    const srv = fileServer();
+    const res = await api.mcpCall(srv.url, srv.headers, "write_file", { path, content: "" });
+    if (res.isError) throw new Error(A.toolResultText(res.content).slice(0, 300));
+    toast(`Created ${name}.`, "ok");
+    refreshCurrentDir();
+  });
+}
+
+function newFolderEntry() {
+  fileNameDialog("New folder", "", async (name) => {
+    const f = S.files;
+    const path = A.joinPath(f.dir ? f.dir.dir : (f.path || "."), name);
+    await fileRunCommand(A.makeDirCommand(path));
+    toast(`Created ${name}/.`, "ok");
+    refreshCurrentDir();
+  });
+}
+
 // ---------------------------------------------------------------- terminal panel
 // Interactive Open-Terminal shell over the MCP bridge (manage_terminal
 // create/view/update/delete), polled ~1/s. Mirrors the Files panel pattern.
@@ -4428,6 +4523,106 @@ function renderPanel() {
   syncTerminalPoll();
 }
 
+// ---------------------------------------------------------------- panel resize / pop-out
+// The right panel can be resized (drag its left edge), collapsed, or popped out
+// into a floating window that is moved by dragging its toolbar. Width, popped
+// state and floating position persist per browser (localStorage).
+const LS_PANEL_W = "rpchat.panel.w", LS_PANEL_POP = "rpchat.panel.pop", LS_PANEL_POS = "rpchat.panel.pos";
+const PANEL_MIN_W = 280, PANEL_MAX_W = 900;
+
+function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* blocked */ } }
+
+function applyPanelWidth(w) {
+  const cw = Math.max(PANEL_MIN_W, Math.min(PANEL_MAX_W, Math.round(w)));
+  $("layout").style.setProperty("--panel-w", cw + "px");
+  return cw;
+}
+
+function setPanelPopped(pop, persist = true) {
+  const panel = $("panel"), layout = $("layout");
+  panel.classList.toggle("floating", pop);
+  layout.classList.toggle("panel-popped", pop);
+  const btn = $("panel-pop");
+  if (btn) { btn.textContent = pop ? "⧉" : "⧉"; btn.title = pop ? "Dock the panel back" : "Pop out into a floating window"; btn.classList.toggle("active", pop); }
+  if (pop) {
+    let pos = null; try { pos = JSON.parse(lsGet(LS_PANEL_POS) || "null"); } catch { /* ignore */ }
+    const w = panel.offsetWidth || 380;
+    const x = pos && Number.isFinite(pos.x) ? pos.x : Math.max(20, window.innerWidth - w - 40);
+    const y = pos && Number.isFinite(pos.y) ? pos.y : 80;
+    placePanel(x, y);
+  }
+  if (persist) lsSet(LS_PANEL_POP, pop ? "1" : "0");
+}
+
+function placePanel(x, y) {
+  const panel = $("panel");
+  const w = panel.offsetWidth || 380, h = panel.offsetHeight || 400;
+  const cx = Math.max(0, Math.min(window.innerWidth - 60, x));
+  const cy = Math.max(0, Math.min(window.innerHeight - 40, y));
+  panel.style.left = cx + "px";
+  panel.style.top = cy + "px";
+  lsSet(LS_PANEL_POS, JSON.stringify({ x: cx, y: cy }));
+}
+
+function initPanelControls() {
+  const panel = $("panel"), layout = $("layout");
+  applyPanelWidth(parseInt(lsGet(LS_PANEL_W) || "350", 10) || 350);
+  setPanelPopped(lsGet(LS_PANEL_POP) === "1", false);
+
+  // Resize by dragging the left-edge grip (docked or floating).
+  const grip = $("panel-resize");
+  grip.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const startX = e.clientX, startW = panel.getBoundingClientRect().width;
+    grip.classList.add("active"); document.body.classList.add("panel-resizing");
+    const move = (ev) => applyPanelWidth(startW + (startX - ev.clientX));
+    const up = () => {
+      document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up);
+      grip.classList.remove("active"); document.body.classList.remove("panel-resizing");
+      lsSet(LS_PANEL_W, String(parseInt(getComputedStyle(layout).getPropertyValue("--panel-w"), 10) || 350));
+    };
+    document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
+  });
+
+  // Pop out / dock.
+  $("panel-pop").addEventListener("click", () => {
+    setPanelPopped(!panel.classList.contains("floating"));
+  });
+
+  // Collapse / expand ("reduce").
+  $("panel-min").addEventListener("click", () => {
+    const min = panel.classList.toggle("minimized");
+    $("panel-min").textContent = min ? "▸" : "▾";
+    $("panel-min").title = min ? "Expand the panel" : "Collapse the panel";
+  });
+
+  // Move the floating window by dragging its toolbar (grip).
+  $("panel-tools").addEventListener("mousedown", (e) => {
+    if (!panel.classList.contains("floating")) return;
+    if (e.target.closest("button")) return;
+    e.preventDefault();
+    const rect = panel.getBoundingClientRect();
+    const dx = e.clientX - rect.left, dy = e.clientY - rect.top;
+    document.body.classList.add("panel-dragging");
+    const move = (ev) => {
+      panel.style.left = Math.max(0, Math.min(window.innerWidth - 60, ev.clientX - dx)) + "px";
+      panel.style.top = Math.max(0, Math.min(window.innerHeight - 40, ev.clientY - dy)) + "px";
+    };
+    const up = () => {
+      document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up);
+      document.body.classList.remove("panel-dragging");
+      lsSet(LS_PANEL_POS, JSON.stringify({ x: parseInt(panel.style.left, 10) || 0, y: parseInt(panel.style.top, 10) || 0 }));
+    };
+    document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
+  });
+
+  // Keep the floating window on-screen when the viewport shrinks.
+  window.addEventListener("resize", () => {
+    if (panel.classList.contains("floating")) placePanel(parseInt(panel.style.left, 10) || 0, parseInt(panel.style.top, 10) || 0);
+  });
+}
+
 // Agentic "Agent" tab — one cohesive setup surface: endpoint/model, persona,
 // tools + delegation, knowledge and compaction. Reuses the Provider/System
 // markup (and their bindPanel handlers) so nothing is wired twice.
@@ -4884,6 +5079,9 @@ function panelFiles() {
   }
   if (!f.serverId || !servers.some((s) => s.id === f.serverId)) f.serverId = servers[0].id;
   const srv = fileServer();
+  const sup = A.fileToolSupport((S.mcpTools[srv.id] || {}).tools || []);
+  const canMutate = sup.run;   // rename / delete / mkdir via run_command
+  const canWrite = sup.write;  // new empty file via write_file
   const opts = servers.map((s) => `<option value="${s.id}" ${s.id === f.serverId ? "selected" : ""}>${h(s.name)}</option>`).join("");
   const curPath = f.file ? f.file.path : f.dir ? f.dir.dir : f.path;
   let body;
@@ -4894,18 +5092,25 @@ function panelFiles() {
     const rows = f.dir.entries.map((e) => {
       const icon = e.type === "directory" ? "📁" : A.isImagePath(e.name) ? "🖼" : "📄";
       const full = A.joinPath(f.dir.dir, e.name);
+      const acts = canMutate
+        ? `<span class="file-acts">
+            <button class="icon-btn file-rename" data-path="${h(full)}" data-name="${h(e.name)}" data-type="${e.type}" title="Rename / move">✎</button>
+            <button class="icon-btn file-del" data-path="${h(full)}" data-name="${h(e.name)}" data-type="${e.type}" title="Delete">🗑</button>
+          </span>`
+        : "";
       return `<div class="file-row" data-path="${h(full)}" data-type="${e.type}" title="${h(full)}">
         <span class="file-icon">${icon}</span>
         <span class="file-name">${h(e.name)}${e.type === "directory" ? "/" : ""}</span>
         <span class="file-size dim small">${e.type === "directory" ? "" : h(A.fmtSize(e.size))}</span>
         <span class="file-date dim small">${e.modified ? h(fmtTime(e.modified * 1000)) : ""}</span>
+        ${acts}
       </div>`;
     }).join("");
     body = fileCrumbsHtml(f.dir.dir) + (rows || `<div class="empty">(empty directory)</div>`);
   } else body = `<div class="empty">Press Go to list the server's working directory.</div>`;
   return `
     <h4>Files</h4>
-    <p class="dim small">Browse and view files on the MCP server (Open-Terminal <span class="mono">list_files</span> / <span class="mono">read_file</span>). Read-only — the assistant's <span class="mono">display_file</span> calls open here automatically.</p>
+    <p class="dim small">Browse and manage files on the MCP server (Open-Terminal). View files, and rename/delete${canMutate ? "" : " (needs the server's run_command tool)"}; the assistant's <span class="mono">display_file</span> calls open here automatically.</p>
     <label>MCP server</label>
     <select id="files-server">${opts}</select>
     <div class="file-pathrow">
@@ -4915,6 +5120,10 @@ function panelFiles() {
       <button class="icon-btn" id="files-home" title="Server home (working directory)">⌂</button>
       <button class="icon-btn" id="files-refresh" title="Refresh">⟳</button>
     </div>
+    ${f.dir && (canMutate || canWrite) ? `<div class="file-actions">
+      ${canWrite ? `<button class="secondary small" id="files-newfile">+ New file</button>` : ""}
+      ${canMutate ? `<button class="secondary small" id="files-newfolder">+ New folder</button>` : ""}
+    </div>` : ""}
     ${isAgentMode() && S.recentFiles.length ? `<details class="recent-files" open><summary>🕘 Recent files (${S.recentFiles.length})</summary><div class="recent-list">${S.recentFiles.map((x) => {
       const srv = S.mcpServers.find((s) => s.id === x.serverId);
       return `<div class="recent-file" data-server="${h(x.serverId)}" data-path="${h(x.path)}" title="${h(x.path)}${srv ? " · " + h(srv.name) : ""}"><span class="file-icon">${A.isImagePath(x.path) ? "🖼" : "📄"}</span><span class="recent-name mono">${h(x.path)}</span></div>`;
@@ -6489,6 +6698,16 @@ function bindPanel(body) {
     if (row.dataset.type === "directory") void loadFileDir(p);
     else void openFilePath(p);
   }));
+  body.querySelectorAll(".file-rename").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    renameFileEntry(b.dataset.path, b.dataset.name, b.dataset.type);
+  }));
+  body.querySelectorAll(".file-del").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    deleteFileEntry(b.dataset.path, b.dataset.name, b.dataset.type);
+  }));
+  on("files-newfile", () => newFileEntry());
+  on("files-newfolder", () => newFolderEntry());
   body.querySelectorAll(".recent-file").forEach((row) => row.addEventListener("click", () => {
     openInFiles(row.dataset.server, row.dataset.path);
   }));
@@ -8879,6 +9098,7 @@ function openVoteModal() {
 // ---------------------------------------------------------------- wiring
 
 function wire() {
+  initPanelControls();
   document.querySelectorAll("#mode-switch button").forEach((b) =>
     b.addEventListener("click", () => setMode(b.dataset.mode))
   );

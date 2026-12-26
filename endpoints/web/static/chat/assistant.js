@@ -249,7 +249,27 @@ export const FILE_PAGE_LINES = 2000;
 
 export function fileToolSupport(tools) {
   const names = new Set((Array.isArray(tools) ? tools : []).map((t) => t && t.name).filter(Boolean));
-  return { list: names.has("list_files"), read: names.has("read_file"), display: names.has("display_file") };
+  return {
+    list: names.has("list_files"), read: names.has("read_file"), display: names.has("display_file"),
+    write: names.has("write_file"), run: names.has("run_command"),
+  };
+}
+
+// POSIX single-quote shell escaping (safe for arbitrary paths in run_command).
+export function shellQuote(s) {
+  return "'" + String(s == null ? "" : s).replace(/'/g, "'\\''") + "'";
+}
+
+// run_command strings for file-browser mutations (Open-Terminal has no dedicated
+// delete/rename tools). `--` guards against leading-dash names.
+export function fileDeleteCommand(path, isDir) {
+  return (isDir ? "rm -r -- " : "rm -- ") + shellQuote(path);
+}
+export function fileRenameCommand(oldPath, newPath) {
+  return "mv -- " + shellQuote(oldPath) + " " + shellQuote(newPath);
+}
+export function makeDirCommand(path) {
+  return "mkdir -- " + shellQuote(path);
 }
 
 // ---------------------------------------------------------------- tool readability

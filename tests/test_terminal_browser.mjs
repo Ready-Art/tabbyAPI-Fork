@@ -4,6 +4,7 @@
 
 import * as TERM from "../endpoints/web/static/chat/terminal.js";
 import * as BRW from "../endpoints/web/static/chat/browser.js";
+import * as A from "../endpoints/web/static/chat/assistant.js";
 
 let pass = 0, fail = 0;
 function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:", label); } }
@@ -58,6 +59,22 @@ const txt = (obj) => [{ type: "text", text: JSON.stringify(obj) }];
   const shot = BRW.browserScreenshot([{ type: "image", data: "QUJD", mimeType: "image/png" }]);
   ok(shot === "data:image/png;base64,QUJD", "browser screenshot: data URL");
   ok(BRW.browserScreenshot([{ type: "text", text: "no image" }]) === null, "browser screenshot: no image → null");
+}
+
+// ---------------------------------------------------------------- file browser mutations
+
+{
+  const sup = A.fileToolSupport([{ name: "list_files" }, { name: "read_file" }, { name: "run_command" }, { name: "write_file" }]);
+  ok(sup.list && sup.read && sup.run && sup.write, "fileToolSupport detects run/write");
+  ok(!A.fileToolSupport([{ name: "list_files" }]).run, "fileToolSupport: no run_command → run false");
+  ok(A.shellQuote("plain") === "'plain'", "shellQuote plain");
+  ok(A.shellQuote("a b") === "'a b'", "shellQuote spaces");
+  ok(A.shellQuote("it's") === "'it'\\''s'", "shellQuote embedded single quote");
+  ok(A.fileDeleteCommand("/x/y.txt", false) === "rm -- '/x/y.txt'", "delete file command");
+  ok(A.fileDeleteCommand("/x/dir", true) === "rm -r -- '/x/dir'", "delete dir command recursive");
+  ok(A.fileRenameCommand("/x/a.txt", "/x/b.txt") === "mv -- '/x/a.txt' '/x/b.txt'", "rename command");
+  ok(A.makeDirCommand("/x/new") === "mkdir -- '/x/new'", "mkdir command");
+  ok(A.fileDeleteCommand("a'b", false).includes("'\\''"), "delete quotes dangerous name");
 }
 
 console.log(`\nTerminal + Browser: ${pass} passed, ${fail} failed`);
