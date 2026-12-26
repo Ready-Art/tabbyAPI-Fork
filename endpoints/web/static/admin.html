@@ -6,12 +6,18 @@
 <title>Admin console · TabbyAPI</title>
 <script src="/web/static/theme.js?v=20261219d"></script>
 <link rel="stylesheet" href="/web/static/style.css?v=20261219e">
+<link rel="stylesheet" href="/web/static/admin.css?v=20261226d">
 </head>
 <body>
-<div class="wrap">
-  <header class="page">
-    <h1>Admin console</h1>
-    <span class="tagline">Registration approval · API keys · usage</span>
+<div class="admin-wrap">
+  <header class="admin-top">
+    <div class="admin-brand">
+      <span class="admin-logo" aria-hidden="true">▦</span>
+      <div class="admin-titles">
+        <h1>Admin console</h1>
+        <span class="tagline">Registration approval · API keys · usage</span>
+      </div>
+    </div>
     <span class="spacer"></span>
     <select class="theme-select" data-theme-select aria-label="Color theme" title="Color theme"></select>
     <a class="admin-link" href="/">← Landing page</a>
@@ -19,35 +25,62 @@
   </header>
 
   <!-- Login -->
-  <div class="card" id="login-card" style="max-width:460px">
-    <h2>Admin login</h2>
-    <p class="small dim">Enter the server's admin key (from api_tokens.yml). The key is kept
-    in this tab's session storage only and sent as a header — no cookies are used.</p>
-    <form id="login-form" autocomplete="off">
-      <label for="admin-key">Admin key</label>
-      <input id="admin-key" type="password" autocomplete="off" required>
-      <button type="submit" id="login-btn">Log in</button>
-      <div class="msg" id="login-msg"></div>
-    </form>
+  <div id="login-card" class="login-shell">
+    <div class="acard login-card">
+      <div class="login-ico" aria-hidden="true">🔐</div>
+      <h2>Admin login</h2>
+      <p class="small dim">Enter the server's admin key (from <span class="mono">api_tokens.yml</span>).
+      The key is kept in this tab's session storage only and sent as a header — no cookies are used.</p>
+      <form id="login-form" autocomplete="off">
+        <label for="admin-key">Admin key</label>
+        <input id="admin-key" type="password" autocomplete="off" required placeholder="paste the admin key">
+        <button type="submit" id="login-btn" class="block">Log in</button>
+        <div class="msg" id="login-msg"></div>
+      </form>
+    </div>
   </div>
 
   <!-- Console -->
   <div id="console" hidden>
-    <div class="card" id="panel-model">
-      <h2>Model switching <span class="dim small" id="model-current"></span></h2>
-      <p class="small dim">Switch at any time, no limits — in-flight requests are aborted and the
-      new model loads on the fly (no server restart). A failed load rolls back automatically.
-      Community votes are shown below; you can cancel them or override with an immediate switch.</p>
+    <div class="stat-grid">
+      <div class="acard stat">
+        <span class="stat-ico warn" aria-hidden="true">📥</span>
+        <div><div class="stat-label">Pending</div><div class="stat-big" id="stat-pending">–</div><div class="stat-sub">registration requests</div></div>
+      </div>
+      <div class="acard stat">
+        <span class="stat-ico ok" aria-hidden="true">🔑</span>
+        <div><div class="stat-label">User keys</div><div class="stat-big" id="stat-keys">–</div><div class="stat-sub">issued API keys</div></div>
+      </div>
+      <div class="acard stat">
+        <span class="stat-ico bad" aria-hidden="true">⛔</span>
+        <div><div class="stat-label">Banned</div><div class="stat-big" id="stat-banned">–</div><div class="stat-sub">keys blocked</div></div>
+      </div>
+      <div class="acard stat">
+        <span class="stat-ico acc" aria-hidden="true">🧠</span>
+        <div><div class="stat-label">Serving</div><div class="stat-big stat-model" id="stat-model">–</div><div class="stat-sub">current model</div></div>
+      </div>
+    </div>
+
+    <div class="acard" id="panel-model">
+      <div class="acard-head">
+        <span class="acard-ico" aria-hidden="true">🔀</span>
+        <div>
+          <h2>Model switching <span class="dim small" id="model-current"></span></h2>
+          <p class="small dim">Switch at any time, no limits — in-flight requests are aborted and the
+          new model loads on the fly (no server restart). A failed load rolls back automatically.
+          Community votes are shown below; you can cancel them or override with an immediate switch.</p>
+        </div>
+      </div>
       <div class="search-row">
         <select id="model-select" aria-label="Model to load"></select>
         <button type="button" id="model-switch-btn">Switch now</button>
         <button type="button" class="secondary small" id="vote-cancel-btn" hidden>Cancel vote</button>
       </div>
-      <div class="small dim" id="vote-admin-status" style="margin-top:8px"></div>
+      <div class="vote-status small" id="vote-admin-status"></div>
       <div class="msg" id="model-msg"></div>
-      <details id="model-cfg-wrap" style="margin-top:10px">
-        <summary class="small">Per-model load configs <span class="dim" id="model-cfg-count"></span></summary>
-        <p class="small dim" style="margin:6px 0">Switches load the server config first, then the model's
+      <details class="cfg" id="model-cfg-wrap">
+        <summary>Per-model load configs <span class="dim" id="model-cfg-count"></span></summary>
+        <p class="small dim" style="margin:10px 0">Switches load the server config first, then the model's
         <code>tabby_config.yml</code> overrides on top (saved in the model's directory). Community votes require
         a saved config; admin switches don't. ⚙ = configured. To disable speculative drafting for a model, set
         <code>draft_mode: null</code> and <code>draft_model_name: null</code> under <code>draft_model:</code>.</p>
@@ -56,33 +89,38 @@
           <button type="button" class="secondary small" id="model-cfg-load">Load config</button>
           <button type="button" class="secondary small" id="model-cfg-baseline">Start from server config</button>
         </div>
-        <textarea id="model-cfg-yaml" rows="14" spellcheck="false" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:8px" placeholder="model:&#10;  cache_size: 32768&#10;  gpu_split: [22, 22, 22, 22]&#10;draft_model:&#10;  draft_mode: null&#10;  draft_model_name: null"></textarea>
-        <div class="search-row" style="margin-top:6px">
+        <textarea id="model-cfg-yaml" rows="14" spellcheck="false" style="width:100%;margin-top:10px" placeholder="model:&#10;  cache_size: 32768&#10;  gpu_split: [22, 22, 22, 22]&#10;draft_model:&#10;  draft_mode: null&#10;  draft_model_name: null"></textarea>
+        <div class="search-row" style="margin-top:8px">
           <button type="button" id="model-cfg-save">Save config</button>
           <button type="button" class="secondary small" id="model-cfg-remove">Remove config</button>
         </div>
-        <div class="small dim" id="model-cfg-summary" style="margin-top:6px"></div>
-        <div class="msg" id="model-cfg-msg"></div>
+        <div class="small dim" id="model-cfg-summary" style="margin:8px 0 12px"></div>
+        <div class="msg" id="model-cfg-msg" style="margin-bottom:12px"></div>
       </details>
     </div>
 
-    <div class="tabs">
-      <button type="button" id="tab-reg" class="active">Registrations</button>
-      <button type="button" id="tab-keys">API keys &amp; usage</button>
+    <div class="tabs aseg" role="tablist">
+      <button type="button" id="tab-reg" class="active">📥 Registrations</button>
+      <button type="button" id="tab-keys">🔑 API keys &amp; usage</button>
     </div>
 
-    <div class="card" id="panel-reg">
-      <h2>Key registration requests</h2>
-      <p class="small dim">Approving creates a <strong>text-only</strong> user key (embeddings,
-      rerank, vision, TTS, ComfyUI and MCP access stay off until granted on the Keys tab). The requester
-      collects the key once with their claim token.</p>
-      <div class="search-row">
-        <input id="reg-search" type="search" placeholder="Search user, contact, IP, status…" autocomplete="off">
-        <span class="dim small" id="reg-count"></span>
-        <button type="button" class="secondary small" id="reg-refresh">Refresh</button>
+    <div class="acard" id="panel-reg">
+      <div class="acard-head">
+        <span class="acard-ico" aria-hidden="true">📥</span>
+        <div>
+          <h2>Key registration requests</h2>
+          <p class="small dim">Approving creates a <strong>text-only</strong> user key (embeddings,
+          rerank, vision, TTS, ComfyUI and MCP access stay off until granted on the Keys tab). The requester
+          collects the key once with their claim token.</p>
+        </div>
       </div>
-      <div class="table-scroll" style="margin-top:10px">
-        <table>
+      <div class="toolbar">
+        <input id="reg-search" type="search" placeholder="Search user, contact, IP, status…" autocomplete="off">
+        <span class="count" id="reg-count"></span>
+        <button type="button" class="secondary small" id="reg-refresh">↻ Refresh</button>
+      </div>
+      <div class="table-scroll">
+        <table class="atable">
           <thead><tr>
             <th>User</th><th>Contact</th><th>IP</th><th>Submitted</th><th>Status</th><th>Note</th><th>Actions</th>
           </tr></thead>
@@ -92,56 +130,70 @@
       <div class="msg" id="reg-msg"></div>
     </div>
 
-    <div class="card" id="panel-keys" hidden>
-      <h2>User API keys</h2>
-      <p class="small dim" id="expiry-note"></p>
-      <div class="search-row">
-        <input id="keys-search" type="search" placeholder="Search user, key, IP…" autocomplete="off">
-        <span class="dim small" id="keys-count"></span>
-        <button type="button" class="secondary small" id="keys-refresh">Refresh</button>
+    <div class="acard" id="panel-keys" hidden>
+      <div class="acard-head">
+        <span class="acard-ico" aria-hidden="true">🔑</span>
+        <div>
+          <h2>User API keys</h2>
+          <p class="small dim" id="expiry-note"></p>
+        </div>
       </div>
-      <div class="table-scroll" style="margin-top:10px">
-        <table>
+      <div class="toolbar">
+        <input id="keys-search" type="search" placeholder="Search user, key, IP…" autocomplete="off">
+        <span class="count" id="keys-count"></span>
+        <button type="button" class="secondary small" id="keys-refresh">↻ Refresh</button>
+      </div>
+      <div class="table-scroll">
+        <table class="atable">
           <thead><tr>
-            <th>User</th><th>Registrant IP</th><th>Key</th><th>Requests</th><th>Last used</th>
+            <th>User</th><th>Key</th><th>Usage</th>
             <th>Embed</th><th>Rerank</th><th>Vision</th><th>TTS</th><th>Comfy</th><th>MCP</th><th>Actions</th>
           </tr></thead>
           <tbody id="keys-tbody"></tbody>
         </table>
       </div>
-      <h3>Per-key abuse limits</h3>
-      <p class="small dim">0 = unlimited. Empty field = use the server default.
-      Token budgets count <strong>uncached</strong> input tokens only (cache hits are free).
-      The registrant IP is immutable and shown read-only above.</p>
-      <form id="limits-form" autocomplete="off" style="max-width:640px">
-        <label for="limits-key">Key</label>
-        <select id="limits-key"></select>
-        <div class="grid cols3" id="limits-fields"></div>
-        <button type="submit">Save limits</button>
-        <div class="msg" id="limits-msg"></div>
-      </form>
-      <h3>Add a key manually</h3>
-      <form id="addkey-form" autocomplete="off" style="max-width:460px">
-        <label for="addkey-user">User identifier</label>
-        <input id="addkey-user" maxlength="64" required>
-        <button type="submit">Add key</button>
-        <div class="msg" id="keys-msg"></div>
-      </form>
+
+      <div class="form-grid">
+        <div class="subcard">
+          <h3>Per-key abuse limits</h3>
+          <p class="small dim">0 = unlimited. Empty field = use the server default.
+          Token budgets count <strong>uncached</strong> input tokens only (cache hits are free).
+          The registrant IP is immutable and shown read-only above.</p>
+          <form id="limits-form" autocomplete="off">
+            <label for="limits-key">Key</label>
+            <select id="limits-key"></select>
+            <div class="limits-grid" id="limits-fields"></div>
+            <button type="submit">Save limits</button>
+            <div class="msg" id="limits-msg"></div>
+          </form>
+        </div>
+        <div class="subcard">
+          <h3>Add a key manually</h3>
+          <p class="small dim">Creates a text-only key for the given identifier. Copy it once and share it
+          only with its owner.</p>
+          <form id="addkey-form" autocomplete="off">
+            <label for="addkey-user">User identifier</label>
+            <input id="addkey-user" maxlength="64" required placeholder="username / org / email">
+            <button type="submit">Add key</button>
+            <div class="msg" id="keys-msg"></div>
+          </form>
+        </div>
+      </div>
     </div>
   </div>
 
-  <footer class="page"><span class="dim">Admin actions are logged server-side. Keys are secrets — share them only with their owner.</span></footer>
+  <footer class="admin-foot">Admin actions are logged server-side. Keys are secrets — share them only with their owner.</footer>
 </div>
 
-<dialog id="mcp-urls-dialog" style="max-width:560px;padding:16px;border:1px solid #8884;border-radius:8px">
-  <h3 style="margin-top:0">MCP URLs — <span id="mcp-urls-user"></span></h3>
+<dialog id="mcp-urls-dialog">
+  <h3>MCP URLs — <span id="mcp-urls-user"></span></h3>
   <p class="small dim">One entry per line: exact URL (<code>http://host:port/path</code>),
   origin (<code>http://host:port</code>), hostname, IP, or CIDR. Empty = this key inherits
   the server's global MCP boundary only. A non-empty list narrows it (intersection with
   the server's <code>mcp.allowed_urls</code>). Effective immediately.</p>
-  <textarea id="mcp-urls-text" rows="8" spellcheck="false" style="width:100%;font-family:monospace;font-size:12.5px" placeholder="http://10.0.0.50:8001/mcp&#10;mcp.example.com&#10;10.0.0.0/24"></textarea>
+  <textarea id="mcp-urls-text" rows="8" spellcheck="false" style="width:100%" placeholder="http://10.0.0.50:8001/mcp&#10;mcp.example.com&#10;10.0.0.0/24"></textarea>
   <div class="msg" id="mcp-urls-msg"></div>
-  <div class="search-row" style="margin-top:8px">
+  <div class="search-row" style="margin-top:10px">
     <button type="button" id="mcp-urls-save">Save</button>
     <button type="button" class="secondary small" id="mcp-urls-clear">Clear</button>
     <span class="spacer"></span>
@@ -149,6 +201,6 @@
   </div>
 </dialog>
 
-<script src="/web/static/admin.js?v=20261221a"></script>
+<script src="/web/static/admin.js?v=20261226d"></script>
 </body>
 </html>

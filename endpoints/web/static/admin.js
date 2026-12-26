@@ -121,11 +121,17 @@ function renderRegs() {
   const all = (lastRegsData.registrations || []).slice().sort((a, b) => b.created - a.created);
   const regs = all.filter((r) => matches(q, [r.user, r.contact, r.ip, r.status, r.note]));
   $("reg-count").textContent = q ? `${regs.length} of ${all.length}` : `${all.length} total`;
+  const sp = $("stat-pending");
+  if (sp) sp.textContent = String(all.filter((r) => r.status === "pending").length);
   tbody.textContent = "";
   if (!regs.length) {
     const tr = el("tr");
-    const td = el("td", "dim", q ? "No matches." : "No registration requests.");
+    const td = el("td");
     td.colSpan = 7;
+    const box = el("div", "empty-state");
+    box.appendChild(el("span", "empty-ico", q ? "🔍" : "📭"));
+    box.appendChild(el("span", null, q ? "No matches." : "No registration requests."));
+    td.appendChild(box);
     tr.appendChild(td);
     tbody.appendChild(tr);
   }
@@ -142,7 +148,8 @@ function renderRegs() {
       tr.appendChild(el("td", "dim small", r.note || ""));
       const act = el("td");
       if (r.status === "pending") {
-        const ok = el("button", "small", "Approve");
+        const ok = el("button", "small", "✓ Approve");
+        ok.title = "Approve — creates a text-only key the requester can claim";
         ok.onclick = async () => {
           ok.disabled = true;
           try {
@@ -151,7 +158,8 @@ function renderRegs() {
             refreshRegs(); refreshKeys();
           } catch (e) { setMsg(msg, e.message, false); ok.disabled = false; }
         };
-        const no = el("button", "secondary small", "Deny");
+        const no = el("button", "secondary small", "✕ Deny");
+        no.title = "Deny this request (optional note)";
         no.onclick = async () => {
           const note = window.prompt("Optional denial note (shown to you, not the requester):", "") || "";
           no.disabled = true;
@@ -196,39 +204,61 @@ function renderKeys() {
   const all = lastKeysData.keys || [];
   const keys = all.filter((k) => matches(q, [k.user, k.key, k.ip]));
   $("keys-count").textContent = q ? `${keys.length} of ${all.length}` : `${all.length} total`;
+  const sk = $("stat-keys"); if (sk) sk.textContent = String(all.length);
+  const sb = $("stat-banned"); if (sb) sb.textContent = String(all.filter((k) => k.banned).length);
   tbody.textContent = "";
   if (!keys.length) {
     const tr = el("tr");
-    const td = el("td", "dim", q ? "No matches." : "No user keys.");
-    td.colSpan = 12;
+    const td = el("td");
+    td.colSpan = 10;
+    const box = el("div", "empty-state");
+    box.appendChild(el("span", "empty-ico", q ? "🔍" : "🔑"));
+    box.appendChild(el("span", null, q ? "No matches." : "No user keys."));
+    td.appendChild(box);
     tr.appendChild(td);
     tbody.appendChild(tr);
   }
   for (const k of keys) {
       const tr = el("tr");
-      tr.appendChild(el("td", null, k.user || "(unnamed)"));
-      const ipTd = el("td", "mono small", k.ip || "–");
-      ipTd.title = "Registrant IP — immutable";
-      tr.appendChild(ipTd);
+      if (k.banned) tr.classList.add("row-banned");
 
+      // User + immutable registrant IP + banned badge.
+      const userTd = el("td");
+      const nameRow = el("div", "cell-main", k.user || "(unnamed)");
+      if (k.banned) {
+        const bb = el("span", "badge bad", "banned");
+        bb.style.marginLeft = "6px";
+        nameRow.appendChild(bb);
+      }
+      userTd.appendChild(nameRow);
+      const ipSub = el("span", "cell-sub mono", k.ip || "–");
+      ipSub.title = "Registrant IP — immutable";
+      userTd.appendChild(ipSub);
+      tr.appendChild(userTd);
+
+      // Masked key with a reveal toggle.
       const keyTd = el("td", "mono small");
       const masked = k.key.slice(0, 4) + "…" + k.key.slice(-4);
       const span = el("span", null, masked);
-      const reveal = el("button", "secondary small", "show");
+      const reveal = el("button", "ghost small", "👁");
+      reveal.title = "Show key";
       reveal.onclick = () => {
-        if (span.textContent === masked) { span.textContent = k.key; reveal.textContent = "hide"; }
-        else { span.textContent = masked; reveal.textContent = "show"; }
+        if (span.textContent === masked) { span.textContent = k.key; reveal.textContent = "🙈"; reveal.title = "Hide key"; }
+        else { span.textContent = masked; reveal.textContent = "👁"; reveal.title = "Show key"; }
       };
       keyTd.appendChild(span);
       keyTd.appendChild(reveal);
       tr.appendChild(keyTd);
 
-      tr.appendChild(el("td", "num", String(k.requests || 0)));
-      const lastTd = el("td", "num");
-      lastTd.textContent = fmtAgo(k.last_used);
-      lastTd.title = fmtTime(k.last_used);
-      tr.appendChild(lastTd);
+      // Usage: request count + last-used.
+      const useTd = el("td", "num");
+      useTd.appendChild(el("div", "cell-main", String(k.requests || 0)));
+      const lastSub = el("span", "cell-sub", fmtAgo(k.last_used));
+      lastSub.title = fmtTime(k.last_used);
+      useTd.appendChild(lastSub);
+      tr.appendChild(useTd);
 
+      // Permission toggle switches.
       for (const [field, endpoint] of [
         ["allow_embeddings", "/v1/auth/keys/embeddings"],
         ["allow_rerank", "/v1/auth/keys/rerank"],
@@ -237,38 +267,43 @@ function renderKeys() {
         ["allow_comfyui", "/v1/auth/keys/comfyui"],
         ["allow_mcp", "/v1/auth/keys/mcp"],
       ]) {
-        const td = el("td");
-        const cb = el("input");
+        const td = el("td", "perm-cell");
+        const wrap = el("span", "perm-wrap");
+        const cb = el("input", "perm");
         cb.type = "checkbox";
         cb.checked = !!k[field];
-        cb.style.width = "auto";
+        cb.title = `${field.replace("allow_", "")} access for this key`;
         cb.onchange = async () => {
           try {
             await api(endpoint, { method: "POST", body: JSON.stringify({ key: k.key, allowed: cb.checked }) });
             setMsg(msg, `${k.user}: ${field.replace("allow_", "")} ${cb.checked ? "granted" : "revoked"}.`, true);
           } catch (e) { setMsg(msg, e.message, false); cb.checked = !cb.checked; }
         };
-        td.appendChild(cb);
+        wrap.appendChild(cb);
         if (field === "allow_mcp") {
           const n = (k.mcp_allowed_urls || []).length;
           const ub = el("button", "secondary small", n ? `URLs (${n})` : "URLs…");
           ub.title = "Per-key MCP URL allowlist — narrows the server's global mcp.allowed_urls boundary";
-          ub.style.marginLeft = "4px";
           ub.onclick = () => openMcpUrls(k, cb);
-          td.appendChild(ub);
+          wrap.appendChild(ub);
         }
+        td.appendChild(wrap);
         tr.appendChild(td);
       }
 
-      const act = el("td");
-      const ban = el("button", "secondary small", k.banned ? "Unban" : "Ban");
+      // Actions: ban/remove, then sync maintenance.
+      const act = el("td", "act-cell");
+      const grp = el("span", "act-group");
+      const ban = el("button", "secondary small", k.banned ? "✅ Unban" : "⛔ Ban");
+      ban.title = k.banned ? "Lift the ban — the key works again" : "Ban this key (blocks all use incl. sync)";
       ban.onclick = async () => {
         try {
           await api("/v1/auth/keys/ban", { method: "POST", body: JSON.stringify({ key: k.key, banned: !k.banned }) });
           refreshKeys();
         } catch (e) { setMsg(msg, e.message, false); }
       };
-      const rm = el("button", "danger small", "Remove");
+      const rm = el("button", "danger small", "🗑 Remove");
+      rm.title = "Permanently remove this key";
       rm.onclick = async () => {
         if (!window.confirm(`Remove key for ${k.user || "(unnamed)"}? This cannot be undone.`)) return;
         try {
@@ -277,9 +312,10 @@ function renderKeys() {
           refreshKeys();
         } catch (e) { setMsg(msg, e.message, false); }
       };
-      act.appendChild(ban);
-      act.appendChild(rm);
-      const cs = el("button", "secondary small", "Clear sync");
+      grp.appendChild(ban);
+      grp.appendChild(rm);
+      grp.appendChild(el("span", "act-sep"));
+      const cs = el("button", "secondary small", "🧹 Clear sync");
       cs.title = "Delete this key's encrypted sync data (records + manifest); keeps the passphrase";
       cs.onclick = async () => {
         if (!window.confirm(`Clear encrypted sync DATA for ${k.user || "(unnamed)"}? Their cloud chats are deleted but their passphrase still works. This cannot be undone.`)) return;
@@ -288,7 +324,7 @@ function renderKeys() {
           setMsg(msg, (r && r.detail) || "Sync data cleared.", true);
         } catch (e) { setMsg(msg, e.message, false); }
       };
-      const rs = el("button", "danger small", "Reset sync");
+      const rs = el("button", "danger small", "♻️ Reset sync");
       rs.title = "Delete data + salt so the user can set a NEW passphrase (forgotten-passphrase reset)";
       rs.onclick = async () => {
         if (!window.confirm(`RESET encrypted sync for ${k.user || "(unnamed)"}? Deletes cloud data AND the salt — they must set a NEW passphrase next login. Old data is unrecoverable. This cannot be undone.`)) return;
@@ -297,9 +333,9 @@ function renderKeys() {
           setMsg(msg, (r && r.detail) || "Sync reset.", true);
         } catch (e) { setMsg(msg, e.message, false); }
       };
-      act.appendChild(cs);
-      act.appendChild(rs);
-      if (k.banned) tr.style.opacity = "0.55";
+      grp.appendChild(cs);
+      grp.appendChild(rs);
+      act.appendChild(grp);
       tr.appendChild(act);
       tbody.appendChild(tr);
   }
@@ -444,6 +480,7 @@ function renderModelPanel() {
   const v = lastVote;
   if (!v) return;
   $("model-current").textContent = v.current_model ? `· now serving: ${v.current_model}` : "· no model loaded";
+  const sm = $("stat-model"); if (sm) sm.textContent = v.current_model || "none";
   const configured = new Set(v.configured || []);
   const sel = $("model-select");
   const prev = sel.value;
