@@ -12,10 +12,13 @@ import { breakthroughActive } from "./persona.js";
 import { cyoaTotals, gachaCardLines } from "./chargen.js";
 import { expandMacros } from "./macros.js";
 import { isekaiSystemBlock } from "./isekai.js";
+import { gamerSystemBlock } from "./gamer.js";
 
 // Ephemeral isekai state note (depth0) — the mutable reveal/identity/goal
 // state, never in the stable system prefix (see isekai.js for the contract).
 export { isekaiStateNote as isekaiNote } from "./isekai.js";
+// Ephemeral Gamer state note (depth0) — level/XP/skills/announcement.
+export { gamerStateNote as gamerNote } from "./gamer.js";
 
 export const DEFAULT_NARRATION = `<entry title="constraints">
 - **Role:** Narrator and NPC Controller.
@@ -207,6 +210,11 @@ export function buildSystem(chat, characters, persona, books, kbSystem = "", top
   // is an explicit re-prefill). The mutable reveal state rides isekaiNote.
   const ikBlock = isekaiSystemBlock(chat, persona, m);
   if (ikBlock) blocks.push(`## Isekai mode (text adventure)\n` + ikBlock);
+  // Optional Gamer System: the private game-interface layer (config + rules).
+  // Stable-prefix content; mutable progression rides gamerNote. Stacks with
+  // Isekai/CYOA/gacha — each block is independent.
+  const gmBlock = gamerSystemBlock(chat, persona, m);
+  if (gmBlock) blocks.push(`## Gamer System (the player's private interface)\n` + gmBlock);
   // Optional higher-power patron: stable CONFIG only (name/nature/role). Its
   // mutable demands ride the ephemeral depth-0 patronNote, never this prefix.
   const patron = chat.patron;

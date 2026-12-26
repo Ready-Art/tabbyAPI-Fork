@@ -844,6 +844,16 @@ ul.plain li { padding: 2px 0; }
 .rpg-log { max-height: 180px; overflow-y: auto; font-size: 12px; line-height: 1.5; opacity: .85; }
 .rpg-log div { padding: 2px 0; border-bottom: 1px dashed var(--border, #2a2f3a); }
 
+/* ---------- Gamer System notification boxes (display-only) ---------- */
+.system-box {
+  margin: 8px 0; padding: 8px 12px; border-radius: 8px;
+  border: 1px solid var(--accent); background: var(--bg2);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
+  font-size: 13.5px;
+}
+.system-box-head { display: block; font-weight: 700; font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: var(--accent); margin-bottom: 4px; }
+.system-box-body { white-space: pre-wrap; }
+
 /* ---------- Point-buy CYOA picker ---------- */
 .cyoa-origins { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .cyoa-origin {

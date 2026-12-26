@@ -11,6 +11,7 @@ import * as CG from "./chargen.js";
 import * as PR from "./presets.js";
 import * as D from "./dice.js";
 import * as IK from "./isekai.js";
+import * as GM from "./gamer.js";
 import * as A from "./assistant.js";
 import * as SUB from "./subagents.js";
 import * as TERM from "./terminal.js";
@@ -2083,6 +2084,14 @@ function renderAssistantHtml(content) {
     /(<strong class="spk"(?:\s+style="[^"]*")?>[^<]*<\/strong>(?:\s*<span class="emo-tag"[^>]*>[^<]*<\/span>)?)\s*:?\s*&quot;([\s\S]*?)&quot;/g,
     (match, head, body) => `${head}: <span class="dlg">&quot;${body}&quot;</span>`
   );
+  // Gamer System: [System: ...] notifications render as styled interface boxes
+  // (display-only — the raw text the model sees is untouched). The prompt rules
+  // forbid nested brackets inside a box, so the non-greedy match is safe.
+  if (S.chat && S.chat.gamer && S.chat.gamer.enabled) {
+    const sysName = h(S.chat.gamer.systemName || "The System");
+    html = html.replace(/\[System:\s*([\s\S]*?)\]/g,
+      (_, body) => `<div class="system-box"><span class="system-box-head">🔷 ${sysName}</span><div class="system-box-body">${body.trim()}</div></div>`);
+  }
   return html;
 }
 
@@ -2268,6 +2277,8 @@ function ctxStats() {
   used += P.estimateTokens(P.rpgStateNote(S.chat), S.chat.calib);
   // Ephemeral isekai state note (depth0, pure).
   used += P.estimateTokens(P.isekaiNote(S.chat), S.chat.calib);
+  // Ephemeral Gamer state note (depth0, pure).
+  used += P.estimateTokens(P.gamerNote(S.chat), S.chat.calib);
   // Ephemeral patron-quest note (depth0, pure).
   used += P.estimateTokens(P.patronNote(S.chat), S.chat.calib);
   const budget = P.contextBudget(S.info, S.chat, activeContextLen());
@@ -2325,7 +2336,7 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbN
   const slot = C.assistantReplyCount(chat) + 1;
   const personaNote = PB.breakthroughBlock(
     chat, chars, slot, (t) => P.macros(t, { persona: pers, characters: chars }));
-  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat), P.isekaiNote(chat), P.patronNote(chat)].filter(Boolean).join("\n\n");
+  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat), P.isekaiNote(chat), P.gamerNote(chat), P.patronNote(chat)].filter(Boolean).join("\n\n");
   if (extra) {
     const last = body.messages[body.messages.length - 1];
     if (last && last.role === "user" && typeof last.content === "string") {
@@ -3879,6 +3890,13 @@ async function generate() {
       }
     })();
   }
+  // Gamer System: this reply consumed the pending level-up announcement (its
+  // note rode the request). Clear it BEFORE the bookkeeping pass below, which
+  // may set a fresh one from this reply's XP.
+  if (!errored && !continued && asst && asst.content && chat.gamer && chat.gamer.pendingAnnounce) {
+    chat.gamer.pendingAnnounce = null;
+    void saveChat();
+  }
   // Opt-in RPG bookkeeping: one short post-reply pass updates the sheet from
   // what actually happened (best-effort, never blocks/breaks the reply).
   if (!errored && !continued && asst && asst.content && chat.rpg && chat.rpg.enabled) {
@@ -4057,11 +4075,19 @@ async function generateChoices(chat) {
     ? `Player's chaos gacha pull — ${gacha.cards.map((c) => `${c.name} (${(CG.GACHA_TIERS[c.tier] || {}).name || "?"} ${c.slot})`).join("; ")}.\n` +
       `Choices can leverage the rolled power/trait/item/companion or play into the rolled curse.\n`
     : "";
+  // Gamer System grounding: choices can train skills, chase quests or spend
+  // stat points, same as the CYOA/gacha grounding above.
+  const gamer = chat.gamer && chat.gamer.enabled ? chat.gamer : null;
+  const gamerBlock = gamer
+    ? `Player's Gamer System — skills: ${(gamer.skills || []).map((s) => `${s.name} Lv.${s.level}`).join(", ") || "none"}; active quests drive rewards.\n` +
+      `Choices can train a skill, pursue a quest objective, or spend stat points.\n`
+    : "";
   const user = `Story so far:\n${transcript}\n\n` +
     (universe ? `Universe: ${universe}\n` : "") + (scene ? `Scene: ${scene}\n` : "") +
     (present.length ? `Characters present: ${present.join(", ")}\n` : "") +
     cyoaBlock +
     gachaBlock +
+    gamerBlock +
     `Write 4 enticing, scene-specific next-action choices for the player — varied, vivid, and full of consequence.`;
   const req = {
     messages: [{ role: "system", content: sys }, { role: "user", content: user }],
@@ -4094,6 +4120,8 @@ async function generateRpgUpdate(chat, asst) {
     universe: (chat.universe || "").slice(0, 400),
     personaName: pers ? pers.name : "",
     transcript: sceneTranscript(chat, 1800),
+    // Gamer System: the skills ledger rides the same pass (no extra generation).
+    gamer: chat.gamer && chat.gamer.enabled ? { skills: chat.gamer.skills || [] } : undefined,
   };
   const req = {
     messages: CG.buildRpgUpdateMessages(ctx),
@@ -4158,7 +4186,24 @@ async function runRpgUpdate(chat, asst) {
     // The chat may have switched while the pass was in flight.
     if (S.chat !== chat || !chat.rpg || !chat.rpg.enabled) return;
     const res = CG.applyRpgUpdate(chat.rpg, upd, store.uid);
-    if (res.changed) {
+    let changed = res.changed;
+    // Gamer System: skill proficiency + the client-side level engine (XP →
+    // level, stat points, pending System announcement) ride this same pass.
+    const g = chat.gamer;
+    if (g && g.enabled) {
+      const sk = GM.applySkillUpdates(g, upd.skills, store.uid);
+      if (sk.changed) {
+        changed = true;
+        chat.rpg.log.unshift(...sk.entries);
+        if (chat.rpg.log.length > 60) chat.rpg.log.length = 60;
+      }
+      const ann = GM.applyXpLevel(g, chat.rpg);
+      if (ann) {
+        changed = true;
+        toast(`🔷 LEVEL UP ${ann.from} → ${ann.to} — +${ann.points} stat points. The System will announce it.`, "ok", 8000);
+      }
+    }
+    if (changed) {
       await saveChat();
       if (S.chat === chat) { renderPanel(); updateCtxMeter(); }
     }
@@ -4633,6 +4678,7 @@ async function continueStory(auto = false) {
       rpg: chat.rpg ? JSON.parse(JSON.stringify(chat.rpg)) : null,
       patron: chat.patron ? JSON.parse(JSON.stringify(chat.patron)) : null,
       isekai: chat.isekai ? JSON.parse(JSON.stringify(chat.isekai)) : null,
+      gamer: chat.gamer ? JSON.parse(JSON.stringify(chat.gamer)) : null,
       narrationMode: chat.narrationMode,
       narrationPrompt: chat.narrationPrompt,
       settings: JSON.parse(JSON.stringify(chat.settings)),
@@ -5051,7 +5097,7 @@ function logprobInspector(m) {
 // ---------------------------------------------------------------- right panel
 
 const PANEL_TABS = [
-  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["isekai", "Isekai"], ["samplers", "Samplers"], ["rules", "Rules"], ["macros", "Macros"],
+  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["isekai", "Isekai"], ["gamer", "Gamer"], ["samplers", "Samplers"], ["rules", "Rules"], ["macros", "Macros"],
   ["lore", "Lore"], ["knowledge", "Knowledge"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
@@ -5086,7 +5132,7 @@ function renderPanel() {
     return;
   }
   const renderers = {
-    scene: panelScene, cast: panelCast, rpg: panelRpg, isekai: panelIsekai, samplers: panelSamplers, rules: panelRules, macros: panelMacros,
+    scene: panelScene, cast: panelCast, rpg: panelRpg, isekai: panelIsekai, gamer: panelGamer, samplers: panelSamplers, rules: panelRules, macros: panelMacros,
     lore: panelLore, knowledge: panelKnowledge, images: panelImages, voice: panelVoice, provider: panelProvider,
     advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
     agent: panelAgent, subagents: panelSubagents, terminal: panelTerminal, browser: panelBrowser,
@@ -5897,6 +5943,145 @@ function panelIsekai() {
       : `<button class="secondary small" id="isekai-reveal">👁 Reveal the power now</button>`}
     <p class="dim small">Health, inventory, quests &amp; NPCs live in the RPG tab (auto-armed with an isekai sheet). The power reveal is also detected automatically after replies; the chaos roll commits as a binding fate event when you send an action.</p>`;
   return html;
+}
+
+function panelGamer() {
+  const g = S.chat.gamer;
+  const on = !!(g && g.enabled);
+  let html = `<h4>Gamer System</h4>
+    <label class="check"><input type="checkbox" id="gamer-enable" ${on ? "checked" : ""}> Reality runs on game rules (the Gamer)</label>
+    <p class="dim small">The classic Gamer system: a private interface only your persona can see — status screen, levels &amp; XP, stats, skills that grow with use, quests with rewards, and bracketed System notifications. The RPG engine bookkeeps it all; the client derives levels from XP and grants stat points. Stacks with Isekai, CYOA, gacha, patron and dice.</p>`;
+  if (!on) {
+    if (g) html += `<p class="dim small">The System is kept while disabled — re-enable to resume your progress.</p>`;
+    return html;
+  }
+  const r = S.chat.rpg;
+  const stats = (r && r.stats) || [];
+  const xp = (stats.find((s) => /^xp$/i.test(s.name)) || {}).cur || 0;
+  const sp = (stats.find((s) => /^stat points?$/i.test(s.name)) || {}).cur || 0;
+  const lv = GM.levelFromXp(xp);
+  const pct = lv.need > 0 ? Math.max(0, Math.min(100, Math.round((lv.into / lv.need) * 100))) : 0;
+  const toneOpts = GM.SYSTEM_TONES.map((t) => `<option value="${t}" ${g.tone === t ? "selected" : ""}>${t}</option>`).join("");
+  html += `
+    <div class="grid2">
+      <div><label>System name</label><input id="gamer-name" maxlength="80" value="${h(g.systemName || "The System")}"></div>
+      <div><label>System voice</label><select id="gamer-tone">${toneOpts}</select></div>
+    </div>
+    <label class="check"><input type="checkbox" id="gamer-private" ${g.privateHud ? "checked" : ""}> Private HUD (NPCs can't perceive the System)</label>
+    <h4>Level ${lv.level}</h4>
+    <div class="rpg-stat">
+      <div class="rpg-stat-head"><span>XP</span><span class="rpg-val">${lv.into} / ${lv.need}</span></div>
+      <div class="rpg-bar"><div style="width:${pct}%"></div></div>
+    </div>
+    <p class="dim small">Unspent stat points: <strong>${sp}</strong> — allocate them in-story ("put 2 into STR"). +${GM.POINTS_PER_LEVEL} points per level; the engine derives Level from XP.</p>
+    <button class="secondary small" id="gamer-status">📊 Status window</button>
+    <button class="secondary small" id="gamer-skills">✎ Edit skills</button>
+    <h4>Skills</h4>` +
+    ((g.skills && g.skills.length)
+      ? `<div class="rpg-chips">${g.skills.map((s) => `<span class="rpg-chip" title="${h(s.note || "")}">${h(s.name)} Lv.${s.level} · ${s.prof}/${s.profMax}</span>`).join("")}</div>`
+      : `<p class="dim small">None yet — skills are acquired through practice, observation or instruction, and grow with use.</p>`) +
+    `<h4>System log</h4>` +
+    ((g.log && g.log.length)
+      ? `<div class="rpg-log">${g.log.slice(0, 20).map((l) => `<div>${h(l.text)}</div>`).join("")}</div>`
+      : `<p class="dim small">No level-ups yet.</p>`) +
+    `<p class="dim small">HP/MP, stats, XP, quests &amp; inventory live in the RPG tab (a Gamer sheet is armed automatically when RPG mode is off; existing sheets gain the missing Gamer stats). Editing the System name/voice changes the stable prefix — one re-prefill.</p>`;
+  return html;
+}
+
+// The classic status screen — read-only, assembled from the RPG sheet + the
+// Gamer state. Pure presentation of what the engine already tracks.
+function statusWindow(chat) {
+  const g = chat.gamer;
+  const r = chat.rpg;
+  const pers = persona();
+  const stats = (r && r.stats) || [];
+  const xp = (stats.find((s) => /^xp$/i.test(s.name)) || {}).cur || 0;
+  const lv = GM.levelFromXp(xp);
+  const pools = stats.filter((s) => s.kind === "pool");
+  const counters = stats.filter((s) => s.kind !== "pool" && !/^xp$/i.test(s.name));
+  const quests = ((r && r.quests) || []).filter((q) => q.status === "active");
+  const inv = (r && r.inventory) || [];
+  const poolHtml = pools.map((s) => {
+    const pct = s.max > 0 ? Math.max(0, Math.min(100, Math.round((s.cur / s.max) * 100))) : 0;
+    const cls = pct <= 15 ? "crit" : pct <= 40 ? "low" : "";
+    return `<div class="rpg-stat"><div class="rpg-stat-head"><span>${h(s.name)}</span><span class="rpg-val">${s.cur} / ${s.max}</span></div><div class="rpg-bar ${cls}"><div style="width:${pct}%"></div></div></div>`;
+  }).join("");
+  const { root, close } = modal(
+    `<h3>📊 Status — ${h(pers ? pers.name : "the player")}</h3>
+     <div class="modal-body">
+      <p><strong>Level ${lv.level}</strong> · XP ${lv.into}/${lv.need}${g && g.systemName ? ` · ${h(g.systemName)}` : ""}</p>
+      ${poolHtml || '<p class="dim small">No pools.</p>'}
+      <div class="rpg-chips">${counters.map((s) => `<span class="rpg-chip" title="${h(s.meaning || "")}">${h(s.name)} ${s.cur}</span>`).join("") || '<span class="dim small">No stats.</span>'}</div>
+      <h4>Skills</h4>
+      ${g && g.skills && g.skills.length
+        ? `<div class="rpg-chips">${g.skills.map((s) => `<span class="rpg-chip" title="${h(s.note || "")}">${h(s.name)} Lv.${s.level} · ${s.prof}/${s.profMax}</span>`).join("")}</div>`
+        : `<p class="dim small">None.</p>`}
+      <h4>Active quests</h4>
+      ${quests.length ? quests.map((q) => `<div class="rpg-quest"><span class="rpg-qstatus ${q.status}">${q.status}</span><span>${h(q.title)}</span></div>`).join("") : `<p class="dim small">None.</p>`}
+      <h4>Inventory</h4>
+      ${inv.length ? `<div class="rpg-chips">${inv.map((it) => `<span class="rpg-chip" title="${h(it.note || "")}">${h(it.name)} ×${it.qty}</span>`).join("")}</div>` : `<p class="dim small">Empty.</p>`}
+     </div>
+     <div class="modal-actions"><button class="secondary" data-close>Close</button></div>`,
+    { wide: true }
+  );
+  void close;
+}
+
+// Skill ledger editor (Gamer tab): name/level/proficiency/note rows, the same
+// structured-list pattern as the RPG sheet editor.
+function gamerSkillEditor(chat) {
+  const g = chat.gamer;
+  const { root, close } = modal(
+    `<h3>Skills</h3>
+     <div class="modal-body">
+      <div id="ge-skills"></div>
+      <button class="secondary small" id="ge-skill-add">+ Add skill</button>
+      <p class="dim small">Proficiency fills toward the next level (100 × level). The engine grows skills from what actually happens in the story — edit here to correct or seed them.</p>
+     </div>
+     <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="ge-save">Save</button></div>`,
+    { wide: true }
+  );
+  const skills = JSON.parse(JSON.stringify(g.skills || []));
+  const renderAll = () => {
+    const box = root.querySelector("#ge-skills");
+    box.innerHTML = skills.map((s, i) => `
+      <div class="grid2 re-row">
+        <input data-i="${i}" data-f="name" value="${h(s.name)}" placeholder="Skill name">
+        <div class="ce-avatar-btns">
+          <input type="number" data-i="${i}" data-f="level" value="${s.level}" min="1" title="Level" style="flex:0 0 70px">
+          <input type="number" data-i="${i}" data-f="prof" value="${s.prof}" min="0" title="Proficiency" style="flex:1;min-width:0">
+          <input data-i="${i}" data-f="note" value="${h(s.note || "")}" placeholder="Note" style="flex:2;min-width:0">
+          <button class="icon-btn ge-del" data-i="${i}" title="Delete skill">✕</button>
+        </div>
+      </div>`).join("");
+    box.querySelectorAll("[data-i][data-f]").forEach((inp) => {
+      const i = parseInt(inp.dataset.i, 10);
+      inp.addEventListener("input", () => {
+        const f = inp.dataset.f;
+        if (f === "level" || f === "prof") skills[i][f] = parseFloat(inp.value) || 0;
+        else skills[i][f] = inp.value;
+      });
+    });
+    box.querySelectorAll(".ge-del").forEach((btn) => btn.addEventListener("click", () => {
+      skills.splice(parseInt(btn.dataset.i, 10), 1);
+      renderAll();
+    }));
+  };
+  renderAll();
+  root.querySelector("#ge-skill-add").addEventListener("click", () => {
+    skills.push({ id: store.uid(), name: "", level: 1, prof: 0, profMax: 100, note: "" });
+    renderAll();
+  });
+  root.querySelector("#ge-save").addEventListener("click", async () => {
+    g.skills = skills
+      .map((s) => ({ ...s, name: (s.name || "").trim(), level: Math.max(1, Math.round(s.level || 1)), prof: Math.max(0, Math.round(s.prof || 0)), profMax: GM.skillProfMax(s.level), note: (s.note || "").trim() }))
+      .filter((s) => s.name)
+      .slice(0, GM.MAX_SKILLS);
+    await saveChat();
+    close();
+    renderPanel();
+    toast("Skills saved.", "ok");
+  });
 }
 
 function panelWorldDetails() {
@@ -6981,6 +7166,42 @@ function bindPanel(body) {
   const ikGoal = body.querySelector("#isekai-goal");
   if (ikGoal) ikGoal.addEventListener("change", async () => {
     S.chat.isekai.goal = ikGoal.value.trim();
+    await saveChat();
+    updateCtxMeter();
+  });
+  on("gamer-enable", async () => {
+    const cb = body.querySelector("#gamer-enable");
+    if (!S.chat.gamer) {
+      S.chat.gamer = GM.defaultGamer();
+      // Arm the Gamer sheet when RPG is off; an existing sheet (RPG/Isekai)
+      // gains the missing Gamer stats instead — the integration path.
+      if (!S.chat.rpg || !S.chat.rpg.enabled) S.chat.rpg = GM.defaultGamerRpg(store.uid);
+      else GM.mergeGamerStats(S.chat.rpg, store.uid);
+    } else {
+      S.chat.gamer.enabled = cb.checked;
+      if (cb.checked && S.chat.rpg && S.chat.rpg.enabled) GM.mergeGamerStats(S.chat.rpg, store.uid);
+    }
+    await saveChat();
+    renderPanel();
+    updateCtxMeter();
+  });
+  on("gamer-status", () => statusWindow(S.chat));
+  on("gamer-skills", () => gamerSkillEditor(S.chat));
+  const gmName = body.querySelector("#gamer-name");
+  if (gmName) gmName.addEventListener("change", async () => {
+    S.chat.gamer.systemName = gmName.value.trim() || "The System";
+    await saveChat();
+    updateCtxMeter();
+  });
+  const gmTone = body.querySelector("#gamer-tone");
+  if (gmTone) gmTone.addEventListener("change", async () => {
+    S.chat.gamer.tone = gmTone.value;
+    await saveChat();
+    updateCtxMeter();
+  });
+  const gmPrivate = body.querySelector("#gamer-private");
+  if (gmPrivate) gmPrivate.addEventListener("change", async () => {
+    S.chat.gamer.privateHud = gmPrivate.checked;
     await saveChat();
     updateCtxMeter();
   });
@@ -9158,6 +9379,7 @@ function newChatDialog() {
      <p class="dim small">Sampling seed for this chat — every reply sends it to the server. Leave blank to draw a random one.</p>
      <label class="check"><input type="checkbox" id="nc-narr" checked> Narrator mode</label>
      <label class="check"><input type="checkbox" id="nc-isekai"> 🌀 Isekai mode — random world, hidden power, peril opening</label>
+     <label class="check"><input type="checkbox" id="nc-gamer"> 🎮 Gamer mode — the System: levels, XP, stats, skills, quests</label>
      <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="nc-create">Create</button></div>`,
     { wide: true }
   );
@@ -9170,6 +9392,7 @@ function newChatDialog() {
       if (!Number.isInteger(seed)) { toast("Seed must be a whole number.", "warn"); return; }
     }
     const wantIsekai = root.querySelector("#nc-isekai").checked;
+    const wantGamer = root.querySelector("#nc-gamer").checked;
     const chat = store.newChatRecord(S.ns, {
       title: root.querySelector("#nc-title").value.trim() || "New chat",
       characterIds,
@@ -9177,9 +9400,12 @@ function newChatDialog() {
       universe: root.querySelector("#nc-uni").value,
       narrationMode: root.querySelector("#nc-narr").checked,
       isekai: wantIsekai ? IK.defaultIsekai() : null,
-      rpg: wantIsekai ? IK.defaultIsekaiRpg(store.uid) : null,
+      gamer: wantGamer ? GM.defaultGamer() : null,
+      rpg: wantIsekai ? IK.defaultIsekaiRpg(store.uid) : wantGamer ? GM.defaultGamerRpg(store.uid) : null,
       settings: { maxTokens: maxTokensDefault(), ...(seed !== undefined ? { seed } : {}) },
     });
+    // Isekai + Gamer together: the isekai sheet gains the Gamer stats.
+    if (wantIsekai && wantGamer) GM.mergeGamerStats(chat.rpg, store.uid);
     const chars = characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
     const pers = S.personas.find((p) => p.id === chat.personaId) || null;
     chat.tags = TG.tagsForChat(chat, chars);
@@ -9195,8 +9421,10 @@ function newChatDialog() {
     S.chats.unshift(chat);
     close();
     if (wantIsekai) S.panelTab = "isekai";
+    else if (wantGamer) S.panelTab = "gamer";
     await openChat(chat.id);
     if (wantIsekai) toast(`🌀 Isekai armed — ${chat.isekai.world}, hidden power rolled. Press ⚡ Begin in the Isekai tab.`, "ok", 8000);
+    else if (wantGamer) toast("🎮 The System is online. Your status window awaits in the Gamer tab.", "ok", 8000);
   });
 }
 

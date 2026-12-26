@@ -1795,13 +1795,29 @@ export function buildRpgUpdateMessages(ctx) {
       ? ctx.npcs.map((n) => `- ${n.name} (${n.disposition || "neutral"})`).join("\n")
       : "(none)")
   );
+  // Gamer System: the skills ledger rides the same pass (no extra generation).
+  if (ctx.gamer) {
+    parts.push(
+      `SKILLS (Gamer System — proficiency grows with use):\n` +
+      ((ctx.gamer.skills && ctx.gamer.skills.length)
+        ? ctx.gamer.skills.map((s) => `- ${s.name} Lv.${s.level} (${s.prof}/${s.profMax})`).join("\n")
+        : "(none yet)")
+    );
+  }
   parts.push(`LATEST EXCHANGE (the only source of changes):\n${ctx.transcript}`);
+  const skillsField = ctx.gamer
+    ? `  "skills": [{"name": "skill name", "prof": 15, "isNew": true/false, "note": "how it was used/learned"}],\n`
+    : "";
+  const skillsRule = ctx.gamer
+    ? `- skills: report proficiency gains for skills actually used (prof is a signed delta, typically +5..+25 per meaningful use) and newly acquired skills (isNew true). The engine handles skill level-ups. Report XP as a stat delta; never set Level (the engine derives it).\n`
+    : "";
   const schema =
     `\nReturn ONLY a JSON object with exactly these fields:\n` +
     `{\n` +
     `  "stats": [{"name": "an EXISTING stat name, exactly", "delta": -12, "reason": "short cause, e.g. 'took a blade across the ribs'"}],\n` +
     `  "quests": [{"title": "quest name", "status": "active" | "done" | "failed", "update": "one-line progress note", "isNew": true/false}],\n` +
     `  "inventory": [{"name": "item name", "qty": 1, "note": "how it was gained/lost (qty is a signed delta; negative = used/lost)"}],\n` +
+    skillsField +
     `  "npcs": [{"name": "a named character in the exchange", "role": "who they are", "disposition": "one word: friendly, wary, hostile, neutral, …", "note": "what changed between them and the player"}]\n` +
     `}\n` +
     `Rules:\n` +
@@ -1809,6 +1825,7 @@ export function buildRpgUpdateMessages(ctx) {
     `- stats: use ONLY the existing stat names above. "delta" is a signed integer (damage/spending negative, healing/gains positive). Use "set" instead of "delta" only for a full restore or explicit reset. Keep deltas proportional to what happened — a scratch is -2, not -40.\n` +
     `- quests: report new quests the scene established (isNew true) and progress/completion/failure of existing ones. Do not re-report unchanged quests.\n` +
     `- inventory: only items actually gained, used or lost in the exchange.\n` +
+    skillsRule +
     `- npcs: only named characters who appear in the exchange and whose stance or role matters; never invent people who are not there.\n` +
     `- Never decide outcomes the scene has not shown; you bookkeep what happened, you do not narrate ahead.`;
   return [
@@ -1837,9 +1854,10 @@ export function parseRpgUpdate(text) {
         quests: salvageObjectArray(s, "quests"),
         inventory: salvageObjectArray(s, "inventory"),
         npcs: salvageObjectArray(s, "npcs"),
+        skills: salvageObjectArray(s, "skills"),
         partial: true,
       };
-      if (!obj.stats.length && !obj.quests.length && !obj.inventory.length && !obj.npcs.length) {
+      if (!obj.stats.length && !obj.quests.length && !obj.inventory.length && !obj.npcs.length && !obj.skills.length) {
         throw new Error("The reply was not valid JSON.");
       }
     }
@@ -1869,7 +1887,14 @@ export function parseRpgUpdate(text) {
     disposition: str(n && n.disposition, 60),
     note: str(n && n.note, 400),
   })).filter((n) => n.name);
-  return { stats, quests, inventory, npcs, partial: !!obj.partial };
+  // Optional Gamer System skills ledger (absent → [] — non-Gamer chats unchanged).
+  const skills = (Array.isArray(obj.skills) ? obj.skills : []).slice(0, 12).map((sk) => ({
+    name: str(sk && sk.name, 80),
+    prof: num(sk && sk.prof) ?? 0,
+    isNew: !!(sk && sk.isNew),
+    note: str(sk && sk.note, 300),
+  })).filter((sk) => sk.name && (sk.prof !== 0 || sk.isNew));
+  return { stats, quests, inventory, npcs, skills, partial: !!obj.partial };
 }
 
 // Apply a parsed update to the RPG state (mutates `rpg`). Pure game logic —

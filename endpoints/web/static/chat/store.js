@@ -652,6 +652,10 @@ export function newChatRecord(ns, fields) {
     // amnesia, chaosChance, identity, goal }. null = off. Health/inventory
     // bookkeeping composes with the RPG sheet (isekai.js defaultIsekaiRpg).
     isekai: fields.isekai || null,
+    // Optional Gamer/System mode: { enabled, systemName, tone, privateHud,
+    // skills, level, pendingAnnounce, log }. null = off. Progression composes
+    // with the RPG sheet (gamer.js defaultGamerRpg / mergeGamerStats).
+    gamer: fields.gamer || null,
     narrationMode: fields.narrationMode !== false,
     narrationPrompt: fields.narrationPrompt || "",
     systemOverride: "",
