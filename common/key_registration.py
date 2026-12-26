@@ -384,6 +384,34 @@ def deny(rid: str, note: str = "") -> dict:
     raise RegistrationError("Registration not found.", 404)
 
 
+def remove(rid: str) -> dict:
+    """Admin: delete a single registration record (any status) — e.g. spam.
+    Does NOT touch an already-issued user key; use the Keys tab for that."""
+    _load()
+    with _lock:
+        for i, r in enumerate(_registrations):
+            if r["id"] == rid:
+                _registrations.pop(i)
+                _persist()
+                xlogger.info(f"[registration] removed {rid} (user '{r.get('user')}')")
+                return {"id": rid, "removed": True}
+    raise RegistrationError("Registration not found.", 404)
+
+
+def clear_processed() -> dict:
+    """Admin: delete all non-pending records (approved/claimed/denied) in one
+    shot. Pending requests are kept so legitimate sign-ups are not lost."""
+    _load()
+    with _lock:
+        before = len(_registrations)
+        _registrations[:] = [r for r in _registrations if r["status"] == "pending"]
+        removed = before - len(_registrations)
+        if removed:
+            _persist()
+            xlogger.info(f"[registration] cleared {removed} processed record(s)")
+        return {"removed": removed}
+
+
 def prune(max_age_s: float = 30 * 86400):
     """Drop denied/claimed records older than max_age_s (default 30 days).
     Pending and approved-unclaimed records are never pruned."""

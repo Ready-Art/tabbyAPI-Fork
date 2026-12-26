@@ -186,6 +186,10 @@ class DenyRequest(BaseModel):
     note: str = Field("", max_length=200)
 
 
+class RemoveRequest(BaseModel):
+    id: str = Field(..., min_length=1, max_length=32)
+
+
 def _registration_enabled():
     _web_enabled()
     if not config.web.registration_enable:
@@ -294,6 +298,28 @@ async def admin_deny(data: DenyRequest):
         raise _reg_error(e) from e
 
 
+@router.post(
+    "/v1/web/admin/registrations/remove", dependencies=[Depends(check_admin_key)]
+)
+async def admin_remove_registration(data: RemoveRequest):
+    """Delete one registration record (any status) — e.g. spam. Does not revoke
+    an already-issued key; that is done on the Keys tab."""
+    _web_enabled()
+    try:
+        return reg.remove(data.id)
+    except reg.RegistrationError as e:
+        raise _reg_error(e) from e
+
+
+@router.post(
+    "/v1/web/admin/registrations/clear", dependencies=[Depends(check_admin_key)]
+)
+async def admin_clear_registrations():
+    """Delete all processed (non-pending) registration records at once."""
+    _web_enabled()
+    return reg.clear_processed()
+
+
 @router.get("/v1/web/admin/usage", dependencies=[Depends(check_admin_key)])
 async def admin_usage():
     """User keys joined with timestamped usage, effective abuse limits, current
@@ -317,6 +343,7 @@ async def admin_usage():
             "allow_mcp": uk.allow_mcp,
             "mcp_allowed_urls": uk.mcp_allowed_urls,
             "ip": uk.ip,
+            "ips": key_usage.ips_for_key(uk.key),
             "limits": key_limits.limits_for_key(uk.key),
             "window_usage": key_limits.usage_snapshot(uk.key),
             "last_used": u.get("last"),

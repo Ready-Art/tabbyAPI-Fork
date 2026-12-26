@@ -21,18 +21,24 @@ from common.logger import xlogger
 _USAGE_FILE = "key_usage.yml"
 
 _lock = threading.Lock()
-# key_id (sha256 prefix) -> {"first": unix, "last": unix, "count": int}
+# key_id (sha256 prefix) -> {"first": unix, "last": unix, "count": int,
+#                            "ips": {ip: {"first": unix, "last": unix, "count": int}}}
 _usage: Dict[str, dict] = {}
 _dirty = False
 _loaded = False
+
+# Keep only the most-recently-seen distinct IPs per key (admin history view).
+_MAX_IPS = 100
 
 
 def key_id(key: str) -> str:
     return hashlib.sha256(key.encode("utf8")).hexdigest()[:32]
 
 
-def record(key: Optional[str]):
-    """Record one authenticated use of a key. Cheap; called from the auth path."""
+def record(key: Optional[str], ip: Optional[str] = None):
+    """Record one authenticated use of a key (and the client IP, when known).
+    Cheap; called from the auth path. IP history is timestamped per distinct IP
+    and capped to the _MAX_IPS most recently seen."""
     global _dirty
     if not key:
         return
@@ -41,11 +47,37 @@ def record(key: Optional[str]):
     with _lock:
         rec = _usage.get(kid)
         if rec is None:
-            _usage[kid] = {"first": now, "last": now, "count": 1}
-        else:
-            rec["last"] = now
-            rec["count"] += 1
+            rec = {"first": now, "last": now, "count": 0, "ips": {}}
+            _usage[kid] = rec
+        rec["last"] = now
+        rec["count"] += 1
+        if ip and ip != "unknown":
+            ips = rec.setdefault("ips", {})
+            entry = ips.get(ip)
+            if entry is None:
+                ips[ip] = {"first": now, "last": now, "count": 1}
+            else:
+                entry["last"] = now
+                entry["count"] += 1
+            if len(ips) > _MAX_IPS:
+                oldest = sorted(ips, key=lambda x: ips[x]["last"])[:len(ips) - _MAX_IPS]
+                for old in oldest:
+                    del ips[old]
         _dirty = True
+
+
+def ips_for_key(key: str) -> List[dict]:
+    """Admin view: distinct IPs seen for a key, most-recent first, each with
+    first/last-seen timestamps and a use count. Never includes the raw key."""
+    with _lock:
+        rec = _usage.get(key_id(key))
+        ips = (rec or {}).get("ips") or {}
+        rows = [
+            {"ip": ip, "first": e.get("first"), "last": e.get("last"), "count": e.get("count", 0)}
+            for ip, e in ips.items()
+        ]
+    rows.sort(key=lambda r: r.get("last") or 0, reverse=True)
+    return rows
 
 
 def load():
@@ -58,10 +90,19 @@ def load():
         with _lock:
             for kid, rec in (data.get("usage") or {}).items():
                 if isinstance(rec, dict) and "last" in rec:
+                    ips = {}
+                    for ip, e in (rec.get("ips") or {}).items():
+                        if isinstance(e, dict) and "last" in e:
+                            ips[str(ip)] = {
+                                "first": float(e.get("first", e["last"])),
+                                "last": float(e["last"]),
+                                "count": int(e.get("count", 0)),
+                            }
                     _usage[str(kid)] = {
                         "first": float(rec.get("first", rec["last"])),
                         "last": float(rec["last"]),
                         "count": int(rec.get("count", 0)),
+                        "ips": ips,
                     }
     except FileNotFoundError:
         pass

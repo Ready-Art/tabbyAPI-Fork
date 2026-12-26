@@ -6,7 +6,7 @@
 <title>Admin console · TabbyAPI</title>
 <script src="/web/static/theme.js?v=20261219d"></script>
 <link rel="stylesheet" href="/web/static/style.css?v=20261219e">
-<link rel="stylesheet" href="/web/static/admin.css?v=20261226e">
+<link rel="stylesheet" href="/web/static/admin.css?v=20261226f">
 </head>
 <body>
 <div class="admin-wrap">
@@ -118,6 +118,7 @@
         <input id="reg-search" type="search" placeholder="Search user, contact, IP, status…" autocomplete="off">
         <span class="count" id="reg-count"></span>
         <button type="button" class="secondary small" id="reg-refresh">↻ Refresh</button>
+        <button type="button" class="danger small" id="reg-clear" title="Delete all approved/claimed/denied requests (pending kept)">🧹 Clear processed</button>
       </div>
       <div class="table-scroll">
         <table class="atable">
@@ -211,6 +212,22 @@
   </div>
 </dialog>
 
-<script src="/web/static/admin.js?v=20261226e"></script>
+<dialog id="ips-dialog">
+  <h3>Login IP history — <span id="ips-user"></span></h3>
+  <p class="small dim">Every distinct IP that has authenticated with this key, most recent first.
+  The registrant IP (shown in the table) is immutable; this is the full login history.</p>
+  <div class="table-scroll" style="max-height:50vh;overflow-y:auto">
+    <table class="atable">
+      <thead><tr><th>IP</th><th>Last seen</th><th>First seen</th><th>Uses</th></tr></thead>
+      <tbody id="ips-tbody"></tbody>
+    </table>
+  </div>
+  <div class="search-row" style="margin-top:14px">
+    <span class="spacer"></span>
+    <button type="button" class="secondary small" id="ips-close">Close</button>
+  </div>
+</dialog>
+
+<script src="/web/static/admin.js?v=20261226f"></script>
 </body>
 </html>

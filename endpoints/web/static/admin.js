@@ -170,7 +170,8 @@ function renderRegs() {
       st.appendChild(el("span", "badge " + cls, r.status));
       tr.appendChild(st);
       tr.appendChild(el("td", "dim small", r.note || ""));
-      const act = el("td");
+      const act = el("td", "act-cell");
+      const grp = el("span", "act-group");
       if (r.status === "pending") {
         const ok = el("button", "small", "✓ Approve");
         ok.title = "Approve — creates a text-only key the requester can claim";
@@ -193,11 +194,26 @@ function renderRegs() {
             refreshRegs();
           } catch (e) { setMsg(msg, e.message, false); no.disabled = false; }
         };
-        act.appendChild(ok);
-        act.appendChild(no);
-      } else {
-        act.appendChild(el("span", "dim small", "–"));
+        grp.appendChild(ok);
+        grp.appendChild(no);
       }
+      const del = el("button", "danger small", "🗑 Remove");
+      del.title = "Delete this registration entry (does not revoke an issued key)";
+      del.onclick = async () => {
+        const yes = await confirmAction({
+          title: `Remove registration for ${r.user || "(unnamed)"}?`,
+          body: `Deletes this ${r.status} request from the list. This cannot be undone. An already-issued key is not affected.`,
+          okLabel: "Remove",
+        });
+        if (!yes) return;
+        try {
+          await api("/v1/web/admin/registrations/remove", { method: "POST", body: JSON.stringify({ id: r.id }) });
+          setMsg(msg, `Removed registration for ${r.user}.`, true);
+          refreshRegs();
+        } catch (e) { setMsg(msg, e.message, false); }
+      };
+      grp.appendChild(del);
+      act.appendChild(grp);
       tr.appendChild(act);
       tbody.appendChild(tr);
   }
@@ -258,6 +274,11 @@ function renderKeys() {
       const ipSub = el("span", "cell-sub mono", k.ip || "–");
       ipSub.title = "Registrant IP — immutable";
       userTd.appendChild(ipSub);
+      const ips = k.ips || [];
+      const ipBtn = el("button", "secondary small", `🌐 IPs (${ips.length})`);
+      ipBtn.title = "Login IP history — every IP that has authenticated with this key";
+      ipBtn.onclick = () => openIps(k);
+      userTd.appendChild(ipBtn);
       tr.appendChild(userTd);
 
       // Masked key with a reveal toggle.
@@ -514,6 +535,36 @@ async function saveMcpUrls(clear) {
   }
 }
 
+/* ---------------------------------------------------------------- IP history */
+function openIps(k) {
+  $("ips-user").textContent = k.user || "(unnamed)";
+  const tbody = $("ips-tbody");
+  tbody.textContent = "";
+  const ips = k.ips || [];
+  if (!ips.length) {
+    const tr = el("tr");
+    const td = el("td");
+    td.colSpan = 4;
+    const box = el("div", "empty-state");
+    box.appendChild(el("span", "empty-ico", "🌐"));
+    box.appendChild(el("span", null, "No login IPs recorded yet."));
+    td.appendChild(box);
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+  for (const e of ips) {
+    const tr = el("tr");
+    tr.appendChild(el("td", "mono small", e.ip));
+    const last = el("td", "num", fmtTime(e.last));
+    last.title = fmtAgo(e.last);
+    tr.appendChild(last);
+    tr.appendChild(el("td", "num small dim", fmtTime(e.first)));
+    tr.appendChild(el("td", "num", String(e.count || 0)));
+    tbody.appendChild(tr);
+  }
+  $("ips-dialog").showModal();
+}
+
 /* ---------------------------------------------------------------- model switching */
 let lastVote = null;
 
@@ -676,6 +727,20 @@ $("limits-key").addEventListener("change", renderLimitFields);
 $("mcp-urls-save").addEventListener("click", () => saveMcpUrls(false));
 $("mcp-urls-clear").addEventListener("click", () => saveMcpUrls(true));
 $("mcp-urls-cancel").addEventListener("click", () => $("mcp-urls-dialog").close());
+$("ips-close").addEventListener("click", () => $("ips-dialog").close());
+$("reg-clear").addEventListener("click", async () => {
+  const yes = await confirmAction({
+    title: "Clear processed registrations?",
+    body: "Deletes all approved, claimed and denied requests. Pending requests are kept. This cannot be undone.",
+    okLabel: "Clear processed",
+  });
+  if (!yes) return;
+  try {
+    const r = await api("/v1/web/admin/registrations/clear", { method: "POST" });
+    setMsg($("reg-msg"), `Cleared ${(r && r.removed) || 0} processed request(s).`, true);
+    refreshRegs();
+  } catch (e) { setMsg($("reg-msg"), e.message, false); }
+});
 $("model-switch-btn").addEventListener("click", doModelSwitch);
 $("vote-cancel-btn").addEventListener("click", doVoteCancel);
 $("model-cfg-load").addEventListener("click", () => loadModelConfig(false));
