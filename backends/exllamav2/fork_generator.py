@@ -481,6 +481,15 @@ def _cache_fingerprint(pg, drafter):
     import json as _json
     cfg = getattr(getattr(pg, "model", None), "config", None)
     dcfg = getattr(drafter, "config", None)
+    # Head-group KV sharding (EXL2_TP_KV_GROUP) changes the PER-RANK K/V head count
+    # without touching cfg.num_key_value_heads, so the packed stripe width changes
+    # while every cfg-derived field above stays identical. Key on the mode and on the
+    # cache's actual narrowed head count, or a layout toggle restores wide stripes
+    # into a narrow cache.
+    _c = getattr(pg, "cache", None)
+    _lkv = getattr(_c, "layer_num_kv_heads", None)
+    if _lkv is None:
+        _lkv = getattr(getattr(_c, "_cache", None), "layer_num_kv_heads", None)
     d = {
         "layers": getattr(cfg, "num_hidden_layers", 0),
         "heads": getattr(cfg, "num_attention_heads", 0),
@@ -507,6 +516,8 @@ def _cache_fingerprint(pg, drafter):
         # Unified paged pool: mode + geometry change the K/V layout, so a toggle
         # or resize wipes restored lineages (one-time cold wipe, never corruption).
         "kv_pool": os.environ.get("EXL2_KV_POOL", ""),
+        "kv_group": os.environ.get("EXL2_TP_KV_GROUP", "1"),
+        "cache_kvh": int(_lkv[0]) if _lkv else 0,
         "pool_tokens": getattr(getattr(pg, "cache", None), "pool_tokens", 0),
         "pool_page": getattr(getattr(pg, "cache", None), "page_size", 0),
         "world": len(getattr(pg, "workers", {}) or {}) + 1,
