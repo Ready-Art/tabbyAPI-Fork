@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/web/static/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/web/static/icons/icon-180.png">
 <script src="/web/static/theme.js?v=20261219d"></script>
-<link rel="stylesheet" href="/web/static/chat.css?v=20261226m">
+<link rel="stylesheet" href="/web/static/chat.css?v=20261226n">
 <link rel="stylesheet" href="/web/static/chat/vendor/xterm.css?v=20261226l">
 </head>
 <body class="chat-body">
@@ -83,6 +83,7 @@
         <div class="composer-row">
           <button id="btn-attach" class="icon-btn" title="Attach image (vision)" aria-label="Attach image">📎</button>
           <button id="btn-dice" class="icon-btn" title="Roll dice (DnD check)" aria-label="Roll dice">🎲</button>
+          <button id="btn-macros" class="icon-btn" title="Macros & commands" aria-label="Macros and commands">⌘</button>
           <textarea id="input" rows="1" placeholder="Write your action or dialogue…"></textarea>
           <button id="btn-send" class="primary">Send</button>
         </div>
@@ -110,10 +111,24 @@
 </div>
 
 <div id="login-overlay" class="hidden"></div>
+<div id="side-chat" class="side-chat" hidden>
+  <div class="side-head">
+    <span class="side-head-title">💬 Side chat — about “<span id="side-title"></span>”</span>
+    <span class="spacer"></span>
+    <button class="icon-btn" id="side-clear" title="Clear side conversation" aria-label="Clear side conversation">🗑</button>
+    <button class="icon-btn" id="side-close" title="Close side chat" aria-label="Close side chat">✕</button>
+  </div>
+  <div id="side-messages" class="side-messages"></div>
+  <div class="side-inputrow">
+    <textarea id="side-input" rows="2" placeholder="Ask about this chat… (Enter to send)"></textarea>
+    <button class="primary small" id="side-ask">Ask</button>
+  </div>
+  <div class="dim small side-note">A separate Q&amp;A thread about this chat — the main conversation is not modified.</div>
+</div>
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261226m"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261226n"></script>
 <script src="/web/static/register-sw.js?v=20261219d" defer></script>
 </body>
 </html>

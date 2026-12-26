@@ -88,6 +88,20 @@ export function notation({ die, count, mod }) {
   return `${count}d${die}${mod > 0 ? "+" + mod : mod < 0 ? String(mod) : ""}`;
 }
 
+// Parse dice notation ("2d6+3", "d20", "1d20-2", "4d6") → {die,count,mod}, or
+// null when it isn't valid notation. More permissive than the tray (any die
+// 2..1000, count 1..100) so {{roll:…}} and /roll accept arbitrary dice. Pure.
+export function parseNotation(text) {
+  const m = /^\s*(\d*)\s*[dD]\s*(\d+)\s*(?:([+-])\s*(\d+))?\s*$/.exec(String(text == null ? "" : text));
+  if (!m) return null;
+  const count = m[1] ? parseInt(m[1], 10) : 1;
+  const die = parseInt(m[2], 10);
+  const mod = m[3] ? (m[3] === "-" ? -1 : 1) * parseInt(m[4], 10) : 0;
+  if (!Number.isFinite(die) || die < 2 || die > 1000) return null;
+  if (!Number.isFinite(count) || count < 1 || count > 100) return null;
+  return { die, count, mod: Math.max(-1000, Math.min(1000, mod)) };
+}
+
 // One-line result, e.g. "1d20+5 = 17 vs DC 15 — SUCCESS" / "2d6+3 = 9".
 export function summary(r, j, dc) {
   let s = `${notation(r)} = ${r.total}`;

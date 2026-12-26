@@ -527,6 +527,7 @@ export function defaultAssistantSettings() {
     useTools: true,
     toolRounds: 8,
     toolImagesToModel: false, // opt-in: tool-result images enter the prompt (vision)
+    macrosEnabled: false, // opt-in: expand {{…}} template macros in assistant messages/system
     kbSemantic: true,     // knowledge base (coding library): semantic retrieval
     kbRerank: false,
     kbThreshold: 0.5,
@@ -588,6 +589,18 @@ export function newAgenticChatRecord(ns, fields) {
     lastCompactTs: 0,
     lastCompactTokens: 0,
     turnsSinceCompact: 0,
+  };
+}
+
+// User-defined quick macro (per-user browser kv pref "macros"). Invoked as
+// /name in the composer; its body is expanded through the template engine and
+// sent as the user message. name is a command-style identifier (no slash).
+export function newMacroRecord(fields) {
+  return {
+    id: uid(),
+    name: String(fields.name || "").trim().replace(/^\/+/, ""),
+    body: String(fields.body || ""),
+    createdAt: Date.now(),
   };
 }
 

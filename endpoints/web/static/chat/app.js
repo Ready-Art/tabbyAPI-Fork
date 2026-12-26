@@ -14,6 +14,8 @@ import * as A from "./assistant.js";
 import * as SUB from "./subagents.js";
 import * as TERM from "./terminal.js";
 import * as OT from "./openterminal.js";
+import * as MC from "./macros.js";
+import * as CMD from "./commands.js";
 import * as BRW from "./browser.js";
 import * as K from "./knowledge.js";
 import * as T from "./transcript.js";
@@ -41,6 +43,10 @@ const S = {
   mcpServers: [], // user-provided MCP servers (browser-only kv pref)
   mcpTools: {}, // serverId -> {tools, ts, error} runtime cache (not persisted)
   subagents: [], // Agentic mode: delegatable specialists (browser-only kv pref)
+  userMacros: [], // user-defined quick macros [{id,name,body}] (browser-only kv pref)
+  // /btw side chat — a separate Q&A conversation ABOUT the current chat. Ephemeral
+  // runtime state; never writes into the main chat's history (cache stays intact).
+  sideChat: { open: false, chatId: null, title: "", messages: [], busy: false, error: "" },
   // Files panel (assistant file viewer over MCP list_files/read_file).
   // Runtime-only state; seq guards against out-of-order responses.
   files: { serverId: null, path: ".", dir: null, file: null, loading: false, error: "", shown: A.FILE_PAGE_LINES, mdPreview: true, editing: false, seq: 0 },
@@ -1005,6 +1011,7 @@ async function loadData() {
   S.mcpServers = (await store.getPref(S.ns, "mcpServers", [])) || [];
   S.mcpTools = {};
   S.subagents = (await store.getPref(S.ns, "subagents", [])) || [];
+  S.userMacros = (await store.getPref(S.ns, "macros", [])) || [];
   const savedMode = await store.getPref(S.ns, "chatMode", "roleplay");
   S.mode = savedMode === "assistant" || savedMode === "agentic" ? savedMode : "roleplay";
   S.panelTab = defaultPanelTab();
@@ -2373,11 +2380,229 @@ async function runLore(chat, chars, pers, pendingText) {
   }
 }
 
+// ---------------------------------------------------------------- macros & commands
+// Template-macro context for a chat. lastMessages is the history BEFORE the
+// message being composed; input is the raw user text (for {{input}}).
+function macroCtx(chat, chars, pers, text) {
+  return {
+    persona: pers, characters: chars, chat,
+    input: text || "",
+    model: (S.info && S.info.model) || (chat && chat.settings && chat.settings.model) || "",
+    lastMessages: (chat && chat.messages) || [],
+    now: Date.now(),
+  };
+}
+
+// Full (dynamic) expansion for an outgoing user message — frozen into history.
+function expandUserText(chat, text, chars, pers) {
+  return MC.expandMacros(text, macroCtx(chat, chars, pers, text), { dynamic: true });
+}
+
+async function saveUserMacros() {
+  await store.setPref(S.ns, "macros", S.userMacros);
+}
+
+// Handle a slash command. Returns true when fully handled (the caller clears the
+// input and stops); false when it replaced the input (macro body / roll action)
+// and normal send should continue with the new value.
+async function runCommand(raw) {
+  const chat = S.chat;
+  const resolved = CMD.resolveCommand(raw, S.userMacros);
+  if (!resolved) return false;
+  const chars = cast(), pers = persona();
+  if (resolved.type === "unknown") {
+    toast(`Unknown command /${resolved.name} — try /help.`, "warn");
+    return true;
+  }
+  if (resolved.type === "macro") {
+    const body = MC.expandMacros(resolved.macro.body || "", macroCtx(chat, chars, pers, resolved.arg), { dynamic: true });
+    if (!body.trim()) { toast(`Macro /${resolved.name} is empty.`, "warn"); return true; }
+    $("input").value = body;
+    autoGrow();
+    return false;
+  }
+  switch (resolved.name) {
+    case "btw":
+      openSideChat(resolved.arg);
+      return true;
+    case "help":
+      showMacrosHelp();
+      return true;
+    case "sys":
+      chat.systemOverride = resolved.arg;
+      await saveChat();
+      if (S.panelTab === "system") renderPanel();
+      toast(resolved.arg ? "System override set (editable in the System tab)." : "System override cleared.", "ok");
+      return true;
+    case "continue":
+      await continueReply();
+      return true;
+    case "regen":
+      await regenerate();
+      return true;
+    case "roll": {
+      if (isAgentMode()) { toast("Dice rolls are a roleplay feature — switch to Roleplay mode.", "warn"); return true; }
+      const { notation, dc } = CMD.parseRollArg(resolved.arg);
+      const n = D.parseNotation(notation);
+      if (!n) { toast("Usage: /roll 1d20+5 [dc 15]", "warn"); return true; }
+      const r = D.roll(n);
+      const j = D.judge(r, dc);
+      S.pendingRoll = { chatId: chat.id, roll: r, judge: j, dc, attempt: "" };
+      $("input").value = `I roll ${D.notation(n)}.`;
+      autoGrow();
+      renderPendingRoll();
+      return false;
+    }
+  }
+  return false;
+}
+
+function showMacrosHelp() {
+  const cmds = CMD.BUILTIN_COMMANDS.map((c) => `<li><span class="mono">/${h(c.name)}${c.args ? " " + h(c.args) : ""}</span> — ${h(c.desc)}</li>`).join("");
+  const macros = MC.MACRO_REFERENCE.map(([n, kind, desc]) => `<li><span class="mono">${h(n)}</span> <span class="dim small">(${kind})</span> — ${h(desc)}</li>`).join("");
+  const user = S.userMacros.length
+    ? S.userMacros.map((m) => `<li><span class="mono">/${h(m.name)}</span> — ${h((m.body || "").slice(0, 80))}</li>`).join("")
+    : "<li class='dim'>none yet — add them in the Macros panel</li>";
+  modal(
+    `<h3>Commands & macros</h3>
+     <h4>Slash commands</h4><ul class="plain small">${cmds}</ul>
+     <h4>Your macros</h4><ul class="plain small">${user}</ul>
+     <h4>Template macros</h4>
+     <p class="dim small">Static macros expand everywhere; dynamic macros expand in your messages (and stay literal in the cached system prefix to protect the prompt cache).</p>
+     <ul class="plain small">${macros}</ul>
+     <div class="modal-actions"><button class="secondary" data-close>Close</button></div>`,
+    { wide: true }
+  );
+}
+
+// Composer ⌘ picker: click a macro/command to insert it into the input.
+function showMacroPicker() {
+  const user = S.userMacros.map((m) =>
+    `<button class="macro-pick" data-cmd="/${h(m.name)}"><span class="mono">/${h(m.name)}</span><span class="dim small">${h((m.body || "").slice(0, 60))}</span></button>`).join("");
+  const cmds = CMD.BUILTIN_COMMANDS.map((c) =>
+    `<button class="macro-pick" data-cmd="/${h(c.name)}"><span class="mono">/${h(c.name)}${c.args ? " " + h(c.args) : ""}</span><span class="dim small">${h(c.desc)}</span></button>`).join("");
+  const { root, close } = modal(
+    `<h3>Macros & commands</h3>
+     <p class="dim small">Click to insert into the composer, then Send. Manage your macros in the Macros panel.</p>
+     <h4>Your macros</h4>
+     <div class="macro-pick-list">${user || '<div class="empty">No macros yet.</div>'}</div>
+     <h4>Commands</h4>
+     <div class="macro-pick-list">${cmds}</div>
+     <div class="modal-actions"><button class="secondary" id="macro-manage">Manage macros</button><span class="spacer"></span><button class="secondary" data-close>Close</button></div>`,
+    { wide: true }
+  );
+  root.querySelectorAll(".macro-pick").forEach((b) => b.addEventListener("click", () => {
+    const inp = $("input");
+    inp.value = b.dataset.cmd + " ";
+    autoGrow();
+    close();
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+  }));
+  root.querySelector("#macro-manage").addEventListener("click", () => {
+    close();
+    S.panelTab = "macros";
+    $("panel").classList.add("open");
+    renderPanel();
+  });
+}
+
+// ---------------------------------------------------------------- /btw side chat
+// A separate Q&A conversation ABOUT the current chat. The main chat's transcript
+// is injected as reference context; the side chat keeps its own message list and
+// never writes into the main chat (its prompt cache/history stay untouched).
+const SIDE_CONTEXT_CHARS = 24000; // ~6k tokens of transcript context
+
+function sideMainChat() {
+  return S.chats.find((c) => c.id === S.sideChat.chatId) || S.chat;
+}
+
+function boundTranscript(text) {
+  if (text.length <= SIDE_CONTEXT_CHARS) return text;
+  return "[… earlier transcript trimmed to fit …]\n" + text.slice(text.length - SIDE_CONTEXT_CHARS);
+}
+
+function buildSideMessages() {
+  const main = sideMainChat();
+  const transcript = main ? T.chatToText(main) : "(no chat)";
+  const sys =
+    "You are a helpful assistant in a SIDE conversation about the chat whose transcript is below. " +
+    "The user is asking questions ABOUT this chat — its story, characters, events, motives, choices, tone, continuity, etc. " +
+    "Answer accurately and concisely from the transcript; if something is not in the transcript, say so rather than inventing it. " +
+    "Do NOT continue the story, roleplay, or write new scenes — just answer the user's questions. Reference characters and events by name.\n\n" +
+    "=== CHAT TRANSCRIPT ===\n" + boundTranscript(transcript) + "\n=== END TRANSCRIPT ===";
+  const msgs = [{ role: "system", content: sys }];
+  for (const m of S.sideChat.messages) msgs.push({ role: m.role, content: m.content });
+  return msgs;
+}
+
+function openSideChat(question) {
+  if (!S.chat) { toast("Open a chat first.", "warn"); return; }
+  S.sideChat = { open: true, chatId: S.chat.id, title: S.chat.title, messages: [], busy: false, error: "" };
+  $("side-chat").hidden = false;
+  renderSideChat();
+  if (question && question.trim()) {
+    $("side-input").value = question.trim();
+    void askSideChat();
+  } else {
+    $("side-input").focus();
+  }
+}
+
+function closeSideChat() {
+  S.sideChat.open = false;
+  $("side-chat").hidden = true;
+}
+
+function renderSideChat() {
+  const sc = S.sideChat;
+  $("side-title").textContent = sc.title || "chat";
+  const box = $("side-messages");
+  box.innerHTML = sc.messages.length
+    ? sc.messages.map((m) => m.role === "user"
+        ? `<div class="side-msg user"><div class="side-who">You</div><div class="side-body">${h(m.content)}</div></div>`
+        : `<div class="side-msg assistant"><div class="side-who">Assistant</div><div class="side-body md">${mdAssistant(m.content || "")}</div></div>`).join("")
+    : `<div class="empty">Ask anything about this chat — characters, plot, motives, continuity. The main conversation is untouched.</div>`;
+  if (sc.busy) box.innerHTML += `<div class="side-msg assistant"><div class="side-who">Assistant</div><div class="side-body dim">…thinking</div></div>`;
+  if (sc.error) box.innerHTML += `<div class="cast-warning">${h(sc.error)}</div>`;
+  box.scrollTop = box.scrollHeight;
+  $("side-ask").disabled = sc.busy;
+}
+
+async function askSideChat() {
+  const sc = S.sideChat;
+  if (sc.busy) return;
+  const inp = $("side-input");
+  const q = inp.value.trim();
+  if (!q) return;
+  inp.value = "";
+  sc.messages.push({ role: "user", content: q });
+  sc.busy = true; sc.error = "";
+  renderSideChat();
+  try {
+    const resp = await chatOnceAuto({ messages: buildSideMessages(), max_tokens: genMaxTokens(1024), temperature: 0.4 });
+    const reply = resp && resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
+    sc.messages.push({ role: "assistant", content: (reply || "").trim() || "(no answer returned)" });
+  } catch (e) {
+    sc.error = api.featureNotice(e);
+  }
+  sc.busy = false;
+  renderSideChat();
+  $("side-input").focus();
+}
+
 async function send() {
   if (S.streaming) return;
   if (!S.chat) { toast("Create a chat first.", "warn"); return; }
+  // Slash commands / quick macros (intercepted for both modes). A handled command
+  // stops the send; a macro/roll replaces the input and falls through to send it.
+  const rawCmd = $("input").value.trim();
+  if (rawCmd.startsWith("/")) {
+    const handled = await runCommand(rawCmd);
+    if (handled) { $("input").value = ""; autoGrow(); return; }
+  }
   if (isAgentMode()) return sendAssistant();
-  const text = $("input").value.trim();
+  let text = $("input").value.trim();
   let pending = S.pendingRoll && S.pendingRoll.chatId === S.chat.id ? S.pendingRoll : null;
   if (!text && !S.attachments.length && !pending) return;
   if (S.attachments.length && !S.feat.vision) {
@@ -2393,6 +2618,9 @@ async function send() {
     pending = { chatId: chat.id, ...D.autoRoll(ds), attempt: "" };
   }
   const chars = cast(), pers = persona();
+  // Expand template macros in the outgoing message (dynamic allowed — the result
+  // freezes into history, so the cached system prefix is untouched).
+  text = expandUserText(chat, text, chars, pers);
   // The roll commits as a permanent dice event right AFTER the action it
   // judges (append-only; the message carries its own narrator directive).
   const diceMsg = pending
@@ -2434,11 +2662,16 @@ async function send() {
 
 async function sendAssistant() {
   const chat = S.chat;
-  const text = $("input").value.trim();
+  let text = $("input").value.trim();
   if (!text && !S.attachments.length) return;
   if (S.attachments.length && !S.feat.vision) {
     toast("No vision model is loaded on this server — remove the attachments.", "bad");
     return;
+  }
+  // Assistant/Agentic macro expansion is opt-in (settings.macrosEnabled, default
+  // off) so the assistant's behavior is unchanged unless the user enables it.
+  if (chat.settings.macrosEnabled && text) {
+    text = expandUserText(chat, text, cast(), persona());
   }
   const { used, budget } = ctxStats();
   if (used + P.estimateTokens(text, chat.calib) > budget * 0.98) {
@@ -4689,20 +4922,20 @@ function logprobInspector(m) {
 // ---------------------------------------------------------------- right panel
 
 const PANEL_TABS = [
-  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["samplers", "Samplers"], ["rules", "Rules"],
+  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["samplers", "Samplers"], ["rules", "Rules"], ["macros", "Macros"],
   ["lore", "Lore"], ["knowledge", "Knowledge"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
 const ASSISTANT_PANEL_TABS = [
   ["system", "System"], ["knowledge", "Knowledge"], ["tools", "Tools"], ["files", "Files"], ["terminal", "Terminal"],
-  ["browser", "Browser"], ["samplers", "Samplers"], ["provider", "Provider"], ["advanced", "Advanced"],
+  ["browser", "Browser"], ["macros", "Macros"], ["samplers", "Samplers"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
 // Agentic workspace: one cohesive "Agent" setup tab (endpoint + persona + tools
 // + knowledge + rounds), a Subagents manager, then the shared tool/file panels.
 const AGENTIC_PANEL_TABS = [
   ["agent", "Agent"], ["subagents", "Subagents"], ["tools", "Tools"], ["knowledge", "Knowledge"],
-  ["files", "Files"], ["terminal", "Terminal"], ["browser", "Browser"], ["samplers", "Samplers"], ["advanced", "Advanced"],
+  ["files", "Files"], ["terminal", "Terminal"], ["browser", "Browser"], ["macros", "Macros"], ["samplers", "Samplers"], ["advanced", "Advanced"],
 ];
 
 function renderPanel() {
@@ -4724,7 +4957,7 @@ function renderPanel() {
     return;
   }
   const renderers = {
-    scene: panelScene, cast: panelCast, rpg: panelRpg, samplers: panelSamplers, rules: panelRules,
+    scene: panelScene, cast: panelCast, rpg: panelRpg, samplers: panelSamplers, rules: panelRules, macros: panelMacros,
     lore: panelLore, knowledge: panelKnowledge, images: panelImages, voice: panelVoice, provider: panelProvider,
     advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
     agent: panelAgent, subagents: panelSubagents, terminal: panelTerminal, browser: panelBrowser,
@@ -5811,6 +6044,38 @@ function panelRules() {
     <p class="dim small">Regex find/replace applied when rendering messages in this browser only — never sent to the server.</p>`;
 }
 
+function panelMacros() {
+  const s = S.chat.settings;
+  const agent = isAgentMode();
+  const rows = S.userMacros.map((m, i) =>
+    `<div class="macro-row">
+       <input class="macro-name mono" data-macro-name="${i}" value="${h(m.name)}" placeholder="name" maxlength="40" spellcheck="false">
+       <textarea class="macro-body" data-macro-body="${i}" rows="2" placeholder="Body — sent as your message when you type /${h(m.name)} (template macros allowed)">${h(m.body)}</textarea>
+       <button class="icon-btn macro-del" data-i="${i}" title="Delete macro">🗑</button>
+     </div>`).join("");
+  const cmds = CMD.BUILTIN_COMMANDS.map((c) =>
+    `<li><span class="mono">/${h(c.name)}${c.args ? " " + h(c.args) : ""}</span> <span class="dim small">— ${h(c.desc)}</span></li>`).join("");
+  const ref = MC.MACRO_REFERENCE.map(([n, kind, desc]) =>
+    `<li><span class="mono">${h(n)}</span> <span class="dim small">(${kind}) — ${h(desc)}</span></li>`).join("");
+  return `
+    <h4>Macros</h4>
+    <p class="dim small">Type <span class="mono">/command</span> in the composer, or define your own quick macros below. Template <span class="mono">{{…}}</span> macros expand in your messages.</p>
+    ${agent ? `<label class="check"><input type="checkbox" data-set="macrosEnabled" ${s.macrosEnabled ? "checked" : ""}> Expand template macros in this assistant chat</label>
+    <p class="dim small">Off by default. When on, <span class="mono">{{…}}</span> macros expand in your messages and (static ones) in the system prompt.</p>` : ""}
+    <h4>Your quick macros</h4>
+    ${rows || '<div class="empty">No macros yet. Add one below, then run it with /name.</div>'}
+    <div class="macro-add">
+      <input id="macro-new-name" class="mono" placeholder="new macro name (e.g. greet)" maxlength="40" spellcheck="false">
+      <textarea id="macro-new-body" rows="2" placeholder="Body, e.g. Hello {{char}}! It is {{time}}."></textarea>
+      <button class="secondary small" id="macro-add">+ Add macro</button>
+    </div>
+    <h4>Slash commands</h4>
+    <ul class="plain small">${cmds}</ul>
+    <h4>Template macros</h4>
+    <p class="dim small"><strong>Static</strong> macros expand everywhere (cards, system, messages). <strong>Dynamic</strong> macros (time/random/roll/…) expand in your messages and freeze into history; they stay literal in the cached system prefix so the prompt cache is never re-prefilled.</p>
+    <ul class="plain small">${ref}</ul>`;
+}
+
 function panelLore() {
   const s = S.chat.settings;
   const attached = new Set(S.chat.bookIds || []);
@@ -6595,6 +6860,33 @@ function bindPanel(body) {
   body.querySelectorAll(".disp-del").forEach((b) => b.addEventListener("click", async () => {
     S.chat.settings.displayRules.splice(parseInt(b.dataset.i, 10), 1); await saveChat(); renderPanel();
   }));
+  // Macros panel: edit name/body in place (no re-render, keeps focus), add/delete.
+  body.querySelectorAll("[data-macro-name]").forEach((inp) => inp.addEventListener("change", async () => {
+    const i = parseInt(inp.dataset.macroName, 10);
+    const m = S.userMacros[i]; if (!m) return;
+    const name = inp.value.trim().replace(/^\/+/, "");
+    if (!CMD.validMacroName(name)) { toast("Macro name: letters/digits/_/-, starting with a letter.", "warn"); inp.value = m.name; return; }
+    if (S.userMacros.some((x, j) => j !== i && x.name.toLowerCase() === name.toLowerCase())) { toast("A macro with that name exists.", "warn"); inp.value = m.name; return; }
+    m.name = name; await saveUserMacros();
+  }));
+  body.querySelectorAll("[data-macro-body]").forEach((ta) => ta.addEventListener("input", async () => {
+    const i = parseInt(ta.dataset.macroBody, 10);
+    const m = S.userMacros[i]; if (!m) return;
+    m.body = ta.value; await saveUserMacros();
+  }));
+  body.querySelectorAll(".macro-del").forEach((b) => b.addEventListener("click", async () => {
+    S.userMacros.splice(parseInt(b.dataset.i, 10), 1); await saveUserMacros(); renderPanel();
+  }));
+  on("macro-add", async () => {
+    const nameEl = body.querySelector("#macro-new-name"), bodyEl = body.querySelector("#macro-new-body");
+    const name = (nameEl.value || "").trim().replace(/^\/+/, "");
+    if (!CMD.validMacroName(name)) { toast("Macro name: letters/digits/_/-, starting with a letter.", "warn"); return; }
+    if (CMD.BUILTIN_COMMANDS.some((c) => c.name === name.toLowerCase())) { toast("That name is a built-in command.", "warn"); return; }
+    if (S.userMacros.some((m) => m.name.toLowerCase() === name.toLowerCase())) { toast("A macro with that name exists.", "warn"); return; }
+    S.userMacros.push(store.newMacroRecord({ name, body: bodyEl.value || "" }));
+    await saveUserMacros(); renderPanel();
+    toast(`Macro /${name} added.`, "ok");
+  });
   // Images
   on("img-scene", () => imageDialog("scene", null, null));
   on("img-bg", () => imageDialog("background", null, null));
@@ -7843,7 +8135,7 @@ async function scenarioDialog() {
       if (openingText && openingText.trim()) {
         chat.messages.push({
           id: store.uid(), role: "assistant", kind: "normal", name: primary ? primary.name : "",
-          content: P.macros(openingText, { persona: pers, characters: chars }), ts: Date.now(),
+          content: P.macros(openingText, { persona: pers, characters: chars, now: Date.now() }, { dynamic: true }), ts: Date.now(),
         });
       }
       await store.put("chats", chat);
@@ -8661,7 +8953,7 @@ function newChatDialog() {
       if (c.firstMessage && c.firstMessage.trim()) {
         chat.messages.push({
           id: store.uid(), role: "assistant", kind: "normal", name: c.name,
-          content: P.macros(c.firstMessage, { persona: pers, characters: chars }), ts: Date.now(),
+          content: P.macros(c.firstMessage, { persona: pers, characters: chars, now: Date.now() }, { dynamic: true }), ts: Date.now(),
         });
       }
     }
@@ -9402,6 +9694,13 @@ function wire() {
   });
   $("btn-attach").addEventListener("click", attachImage);
   $("btn-dice").addEventListener("click", toggleDiceTray);
+  $("btn-macros").addEventListener("click", showMacroPicker);
+  $("side-ask").addEventListener("click", () => askSideChat());
+  $("side-close").addEventListener("click", closeSideChat);
+  $("side-clear").addEventListener("click", () => { S.sideChat.messages = []; S.sideChat.error = ""; renderSideChat(); });
+  $("side-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); askSideChat(); }
+  });
   $("reply-as").addEventListener("change", async (e) => {
     if (!S.chat) return;
     S.chat.settings.replyAs = e.target.value;

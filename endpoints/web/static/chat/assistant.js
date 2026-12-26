@@ -14,6 +14,7 @@
 // agent loop) get synthetic "(cancelled)" results so the prompt stays valid.
 
 import { uid } from "./store.js";
+import { expandMacros } from "./macros.js";
 
 export { defaultAssistantSettings } from "./store.js";
 
@@ -64,7 +65,11 @@ export function assistantSystem(chat, kbSystem = "") {
 }
 
 export function buildAssistantMessages(chat, kbSystem = "") {
-  const msgs = [{ role: "system", content: assistantSystem(chat, kbSystem) }];
+  let sys = assistantSystem(chat, kbSystem);
+  // Opt-in (settings.macrosEnabled, default off): expand STATIC template macros
+  // in the system prompt. Dynamic macros stay literal here to protect the cache.
+  if ((chat.settings || {}).macrosEnabled) sys = expandMacros(sys, { chat }, {});
+  const msgs = [{ role: "system", content: sys }];
   for (const m of chat.messages || []) {
     if (m.kind === "summary") {
       msgs.push({ role: "user", content: m.content || "" });

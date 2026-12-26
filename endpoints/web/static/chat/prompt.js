@@ -10,6 +10,7 @@ import { get, put } from "./store.js";
 import * as api from "./api.js";
 import { breakthroughActive } from "./persona.js";
 import { cyoaTotals, gachaCardLines } from "./chargen.js";
+import { expandMacros } from "./macros.js";
 
 export const DEFAULT_NARRATION = `<entry title="constraints">
 - **Role:** Narrator and NPC Controller.
@@ -36,16 +37,13 @@ export const EMOTION_ICON = {
   mischievous: "😈",
 };
 
-export function macros(text, { persona, characters }) {
-  if (!text) return "";
-  const userName = persona ? persona.name : "User";
-  const charName = characters && characters.length ? characters[0].name : "Character";
-  return String(text)
-    .replaceAll("{{user}}", userName)
-    .replaceAll("{{User}}", userName)
-    .replaceAll("{{char}}", charName)
-    .replaceAll("{{Char}}", charName)
-    .replaceAll("{{persona}}", persona ? persona.description || "" : "");
+// Template macros delegate to the registry engine (chat/macros.js). Default is
+// STATIC-only expansion — safe for the cached system prefix (character cards,
+// universe, constant lore). Non-cached positions (the outgoing user message,
+// first message / activated lore at insertion) pass opts.dynamic:true so time/
+// random/roll/etc. expand and freeze into history without touching the cache.
+export function macros(text, ctx, opts) {
+  return expandMacros(text, ctx || {}, opts || {});
 }
 
 function characterBlock(c, persona, chars) {
@@ -408,7 +406,9 @@ export function cosine(a, b) {
 }
 
 export function loreMessage(act, persona, characters) {
-  const content = macros(act.entry.content, { persona, characters });
+  // Activated lore is frozen into history at insertion (append-only), so dynamic
+  // macros expand here once without disturbing the cached system prefix.
+  const content = macros(act.entry.content, { persona, characters, now: Date.now() }, { dynamic: true });
   return {
     id: "lore-" + act.uid + "-" + Date.now(),
     role: "user",
