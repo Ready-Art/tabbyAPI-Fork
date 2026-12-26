@@ -53,6 +53,30 @@ function fmtAgo(ts) {
   return Math.floor(s / 86400) + " d ago";
 }
 
+/* Styled confirmation dialog for destructive key actions. Resolves true only
+   on an explicit Confirm click; Cancel / Esc / backdrop resolve false, so a
+   stray click or keystroke can never fire the action. */
+let confirmResolve = null;
+function confirmAction(opts) {
+  return new Promise((resolve) => {
+    $("confirm-title").textContent = opts.title || "Are you sure?";
+    $("confirm-body").textContent = opts.body || "";
+    const ok = $("confirm-ok");
+    ok.textContent = opts.okLabel || "Confirm";
+    ok.className = opts.danger === false ? "" : "danger";
+    confirmResolve = resolve;
+    $("confirm-dialog").showModal();
+    $("confirm-cancel").focus();
+  });
+}
+function settleConfirm(val) {
+  $("confirm-dialog").close();
+  if (confirmResolve) { const r = confirmResolve; confirmResolve = null; r(val); }
+}
+$("confirm-ok").addEventListener("click", () => settleConfirm(true));
+$("confirm-cancel").addEventListener("click", () => settleConfirm(false));
+$("confirm-dialog").addEventListener("cancel", () => { if (confirmResolve) { const r = confirmResolve; confirmResolve = null; r(false); } });
+
 /* ---------------------------------------------------------------- login */
 function logout() {
   sessionStorage.removeItem(KEY_STORAGE);
@@ -297,6 +321,15 @@ function renderKeys() {
       const ban = el("button", "secondary small", k.banned ? "✅ Unban" : "⛔ Ban");
       ban.title = k.banned ? "Lift the ban — the key works again" : "Ban this key (blocks all use incl. sync)";
       ban.onclick = async () => {
+        const yes = await confirmAction({
+          title: `${k.banned ? "Unban" : "Ban"} ${k.user || "(unnamed)"}?`,
+          body: k.banned
+            ? "Lift the ban — this key will work again immediately."
+            : "This blocks the key from all use (including encrypted sync) until you unban it.",
+          okLabel: k.banned ? "Unban" : "Ban",
+          danger: !k.banned,
+        });
+        if (!yes) return;
         try {
           await api("/v1/auth/keys/ban", { method: "POST", body: JSON.stringify({ key: k.key, banned: !k.banned }) });
           refreshKeys();
@@ -305,7 +338,12 @@ function renderKeys() {
       const rm = el("button", "danger small", "🗑 Remove");
       rm.title = "Permanently remove this key";
       rm.onclick = async () => {
-        if (!window.confirm(`Remove key for ${k.user || "(unnamed)"}? This cannot be undone.`)) return;
+        const yes = await confirmAction({
+          title: `Remove key for ${k.user || "(unnamed)"}?`,
+          body: "This permanently deletes the API key. This cannot be undone.",
+          okLabel: "Remove",
+        });
+        if (!yes) return;
         try {
           await api("/v1/auth/keys/remove", { method: "POST", body: JSON.stringify({ key: k.key }) });
           setMsg(msg, "Key removed.", true);
@@ -318,7 +356,12 @@ function renderKeys() {
       const cs = el("button", "secondary small", "🧹 Clear sync");
       cs.title = "Delete this key's encrypted sync data (records + manifest); keeps the passphrase";
       cs.onclick = async () => {
-        if (!window.confirm(`Clear encrypted sync DATA for ${k.user || "(unnamed)"}? Their cloud chats are deleted but their passphrase still works. This cannot be undone.`)) return;
+        const yes = await confirmAction({
+          title: `Clear sync data for ${k.user || "(unnamed)"}?`,
+          body: "Deletes their cloud chats (records + manifest) but keeps their passphrase. This cannot be undone.",
+          okLabel: "Clear sync",
+        });
+        if (!yes) return;
         try {
           const r = await api("/v1/auth/keys/sync-clear", { method: "POST", body: JSON.stringify({ key: k.key }) });
           setMsg(msg, (r && r.detail) || "Sync data cleared.", true);
@@ -327,7 +370,12 @@ function renderKeys() {
       const rs = el("button", "danger small", "♻️ Reset sync");
       rs.title = "Delete data + salt so the user can set a NEW passphrase (forgotten-passphrase reset)";
       rs.onclick = async () => {
-        if (!window.confirm(`RESET encrypted sync for ${k.user || "(unnamed)"}? Deletes cloud data AND the salt — they must set a NEW passphrase next login. Old data is unrecoverable. This cannot be undone.`)) return;
+        const yes = await confirmAction({
+          title: `RESET sync for ${k.user || "(unnamed)"}?`,
+          body: "Deletes cloud data AND the salt — they must set a NEW passphrase next login. Old data is unrecoverable. This cannot be undone.",
+          okLabel: "Reset sync",
+        });
+        if (!yes) return;
         try {
           const r = await api("/v1/auth/keys/sync-reset", { method: "POST", body: JSON.stringify({ key: k.key }) });
           setMsg(msg, (r && r.detail) || "Sync reset.", true);

@@ -6,7 +6,7 @@
 <title>Admin console · TabbyAPI</title>
 <script src="/web/static/theme.js?v=20261219d"></script>
 <link rel="stylesheet" href="/web/static/style.css?v=20261219e">
-<link rel="stylesheet" href="/web/static/admin.css?v=20261226d">
+<link rel="stylesheet" href="/web/static/admin.css?v=20261226e">
 </head>
 <body>
 <div class="admin-wrap">
@@ -201,6 +201,16 @@
   </div>
 </dialog>
 
-<script src="/web/static/admin.js?v=20261226d"></script>
+<dialog id="confirm-dialog">
+  <h3 id="confirm-title">Are you sure?</h3>
+  <p class="small dim" id="confirm-body"></p>
+  <div class="search-row" style="margin-top:16px">
+    <button type="button" class="danger" id="confirm-ok">Confirm</button>
+    <span class="spacer"></span>
+    <button type="button" class="secondary small" id="confirm-cancel">Cancel</button>
+  </div>
+</dialog>
+
+<script src="/web/static/admin.js?v=20261226e"></script>
 </body>
 </html>
