@@ -31,9 +31,10 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(s.enabled === true, "enabled by default");
   ok(s.rounds === SUB.DEFAULT_SUBAGENT_ROUNDS, "default rounds");
   ok(typeof s.id === "string" && s.id.length > 0, "has id");
-  const a = SUB.newSubagentRecord({ mode: "agentic", endpoint: "custom", rounds: 99 });
+  const a = SUB.newSubagentRecord({ mode: "agentic", endpoint: "custom", rounds: 999 });
   ok(a.mode === "agentic" && a.endpoint === "custom", "agentic/custom respected");
   ok(a.rounds === SUB.MAX_SUBAGENT_ROUNDS, "rounds clamped to max");
+  ok(SUB.MAX_SUBAGENT_ROUNDS >= 200, "subagent round ceiling is high (>=200)");
   const b = SUB.newSubagentRecord({ mode: "bogus", endpoint: "bogus", rounds: -5 });
   ok(b.mode === "single" && b.endpoint === "bnet", "invalid mode/endpoint fall back");
   ok(b.rounds === 0, "negative rounds clamp to 0");
@@ -90,6 +91,20 @@ function ok(cond, label) { if (cond) pass++; else { fail++; console.error("FAIL:
   ok(SUB.subagentById(subs, "nope") === null, "subagentById missing → null");
   const lbl = SUB.subagentLabel("subagent__code_reviewer");
   ok(lbl.label.includes("Delegate") && lbl.icon === "🤖", "delegation card label");
+}
+
+// ---------------------------------------------------------------- coding example
+
+{
+  const f = SUB.codingExampleFields();
+  ok(f.mode === "agentic", "coding example is agentic");
+  ok(f.endpoint === "bnet", "coding example defaults to BeaverNet");
+  ok(f.systemPrompt === SUB.CODING_SUBAGENT_SYSTEM, "coding example uses the coding system prompt");
+  ok(/verify/i.test(SUB.CODING_SUBAGENT_SYSTEM) && /run_command/.test(SUB.CODING_SUBAGENT_SYSTEM), "coding prompt covers verify + tools");
+  const rec = SUB.newSubagentRecord(f);
+  ok(rec.name === "Coding specialist" && rec.enabled === true, "coding example record ready to use");
+  const { tools } = SUB.subagentToolDefs([rec]);
+  ok(tools.length === 1 && tools[0].function.name === "subagent__coding-specialist", "coding example injects a delegate tool");
 }
 
 console.log(`\nSubagents: ${pass} passed, ${fail} failed`);

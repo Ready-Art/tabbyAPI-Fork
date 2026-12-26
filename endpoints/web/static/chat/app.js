@@ -2680,7 +2680,7 @@ function subagentEndpoint(sub) {
   }
   return {
     base: api.BNET_BASE,
-    key: (S.bnet && S.bnet.key) || "",
+    key: sub.key || (S.bnet && S.bnet.key) || "",
     model: (sub.model || bnetModel() || "beaverlite").trim() || "beaverlite",
     beaver: true,
   };
@@ -4167,7 +4167,10 @@ function panelSubagents() {
     <h4>Subagents</h4>
     <p class="dim small">Specialist agents the main model can delegate to. Each enabled subagent becomes a tool (<span class="mono">subagent__name</span>) the model calls with a task; the browser runs it on its endpoint and returns the answer. <strong>Single-shot</strong> = one reply; <strong>Agentic</strong> = its own MCP tool loop. Configs live only in this browser.</p>
     ${rows || '<div class="empty">No subagents yet — add a specialist to let the agent delegate.</div>'}
-    <button class="secondary small" id="sub-add">+ Add subagent</button>`;
+    <div class="row wrap">
+      <button class="secondary small" id="sub-add">+ Add subagent</button>
+      <button class="secondary small" id="sub-example-coding" title="Add a ready-made agentic coding specialist (edit it afterwards)">💻 Coding specialist example</button>
+    </div>`;
 }
 
 function subagentRow(sub) {
@@ -4208,15 +4211,22 @@ function subagentDialog(existing) {
      </div>
      <label>Endpoint</label>
      <select id="sub-endpoint">
-       <option value="bnet" ${sub.endpoint !== "custom" ? "selected" : ""}>BeaverNet (uses your BeaverNet key)</option>
+       <option value="bnet" ${sub.endpoint !== "custom" ? "selected" : ""}>BeaverNet</option>
        <option value="custom" ${sub.endpoint === "custom" ? "selected" : ""}>Custom OpenAI server</option>
      </select>
+     <div id="sub-bnet-wrap" ${sub.endpoint === "custom" ? "hidden" : ""}>
+       <label>BeaverNet API key (bn-…)</label>
+       <input id="sub-bnkey" type="password" value="${h(sub.endpoint !== "custom" ? (sub.key || (S.bnet && S.bnet.key) || "") : "")}" placeholder="blank = your logged-in BeaverNet key">
+       <label>Model (auto-detected from BeaverNet)</label>
+       <select id="sub-bnmodel"><option value="beaverlite">Automatic (beaverlite)</option></select>
+       <div class="row"><button class="secondary small" id="sub-bnrefresh" type="button">↻ Refresh models</button><span class="dim small" id="sub-bnstatus"></span></div>
+     </div>
      <div id="sub-custom-wrap" ${sub.endpoint === "custom" ? "" : "hidden"}>
        <label>Base URL</label><input id="sub-url" value="${h(sub.url)}" placeholder="https://your-host/v1">
-       <label>API key</label><input id="sub-key" type="password" value="${h(sub.key)}" placeholder="your API key">
+       <label>API key</label><input id="sub-key" type="password" value="${h(sub.endpoint === "custom" ? sub.key : "")}" placeholder="your API key">
      </div>
-     <label>Model${sub.endpoint === "custom" ? "" : " (optional — blank = your BeaverNet model)"}</label>
-     <input id="sub-model" value="${h(sub.model)}" placeholder="${sub.endpoint === "custom" ? "model id" : "blank = BeaverNet default"}">
+     <label id="sub-model-label">${sub.endpoint === "custom" ? "Model" : "Custom model or pool (optional — overrides the dropdown)"}</label>
+     <input id="sub-model" value="${h(sub.model)}" placeholder="${sub.endpoint === "custom" ? "model id" : "provider/model or @pool"}">
      <div class="msg" id="sub-status"></div>
      <div class="modal-actions">
        <span class="spacer"></span>
@@ -4227,8 +4237,59 @@ function subagentDialog(existing) {
   );
   const modeSel = root.querySelector("#sub-mode");
   const epSel = root.querySelector("#sub-endpoint");
+  const bnKeyInp = root.querySelector("#sub-bnkey");
+  const bnModelSel = root.querySelector("#sub-bnmodel");
+  const bnStatus = root.querySelector("#sub-bnstatus");
+  const modelLabel = root.querySelector("#sub-model-label");
   modeSel.addEventListener("change", () => { root.querySelector("#sub-rounds-wrap").hidden = modeSel.value !== "agentic"; });
-  epSel.addEventListener("change", () => { root.querySelector("#sub-custom-wrap").hidden = epSel.value !== "custom"; });
+  // Auto-detect BeaverNet models for the entered key (or the logged-in one).
+  let bnLoading = false;
+  async function loadBnModels() {
+    if (bnLoading) return;
+    bnLoading = true;
+    bnStatus.textContent = "Loading models…";
+    const key = bnKeyInp.value.trim() || (S.bnet && S.bnet.key) || "";
+    const prev = bnModelSel.value;
+    try {
+      const list = await api.bnetModels(key);
+      const seen = new Set();
+      const opts = [];
+      for (const m of list || []) {
+        if (!m || !m.id || seen.has(m.id) || m.is_alias) continue;
+        seen.add(m.id);
+        opts.push(m);
+      }
+      opts.sort((a, z) => (a.is_pool ? 0 : 1) - (z.is_pool ? 0 : 1) || String(a.id).localeCompare(String(z.id)));
+      bnModelSel.textContent = "";
+      const auto = document.createElement("option");
+      auto.value = "beaverlite"; auto.textContent = "Automatic (beaverlite)";
+      bnModelSel.appendChild(auto);
+      for (const m of opts) {
+        const o = document.createElement("option");
+        o.value = m.id;
+        const cl = m.limits && m.limits.context_length;
+        o.textContent = m.id + (m.is_pool ? " (pool)" : "") + (cl ? " — ctx " + cl : "");
+        bnModelSel.appendChild(o);
+      }
+      const want = (existing && existing.endpoint !== "custom" && existing.model) ? existing.model : prev;
+      if (want && [...bnModelSel.options].some((o) => o.value === want)) bnModelSel.value = want;
+      bnStatus.textContent = `${opts.length} models`;
+    } catch (e) {
+      bnStatus.textContent = "Model list failed: " + api.featureNotice(e);
+    }
+    bnLoading = false;
+  }
+  function syncEndpoint() {
+    const custom = epSel.value === "custom";
+    root.querySelector("#sub-custom-wrap").hidden = !custom;
+    root.querySelector("#sub-bnet-wrap").hidden = custom;
+    modelLabel.textContent = custom ? "Model" : "Custom model or pool (optional — overrides the dropdown)";
+    if (!custom) loadBnModels();
+  }
+  epSel.addEventListener("change", syncEndpoint);
+  root.querySelector("#sub-bnrefresh").addEventListener("click", loadBnModels);
+  bnKeyInp.addEventListener("change", loadBnModels);
+  if (sub.endpoint !== "custom") loadBnModels();
   root.querySelector("#sub-save").addEventListener("click", async () => {
     const name = root.querySelector("#sub-name").value.trim() || "Subagent";
     const endpoint = epSel.value;
@@ -4238,6 +4299,10 @@ function subagentDialog(existing) {
       st.textContent = "Custom endpoint needs an http or https base URL."; st.className = "msg bad";
       return;
     }
+    const override = root.querySelector("#sub-model").value.trim();
+    const model = endpoint === "custom"
+      ? override
+      : (override || (bnModelSel.value !== "beaverlite" ? bnModelSel.value : ""));
     const fields = {
       name,
       description: root.querySelector("#sub-desc").value.trim(),
@@ -4246,8 +4311,8 @@ function subagentDialog(existing) {
       rounds: parseInt(root.querySelector("#sub-rounds").value, 10),
       endpoint,
       url,
-      key: root.querySelector("#sub-key").value.trim(),
-      model: root.querySelector("#sub-model").value.trim(),
+      key: endpoint === "custom" ? root.querySelector("#sub-key").value.trim() : bnKeyInp.value.trim(),
+      model,
     };
     if (existing) Object.assign(existing, fields, { rounds: SUB.newSubagentRecord(fields).rounds });
     else S.subagents.push(SUB.newSubagentRecord(fields));
@@ -5966,6 +6031,13 @@ function bindPanel(body) {
   on("agent-goto-subs", () => { S.panelTab = "subagents"; renderPanel(); });
   on("agent-goto-tools", () => { S.panelTab = "tools"; renderPanel(); });
   on("sub-add", () => subagentDialog(null));
+  on("sub-example-coding", async () => {
+    const rec = SUB.newSubagentRecord(SUB.codingExampleFields());
+    S.subagents.push(rec);
+    await saveSubagents();
+    renderPanel();
+    toast("Coding specialist added (agentic, BeaverNet) — edit it to set a model or your own endpoint.", "ok", 6000);
+  });
   body.querySelectorAll(".sub-edit").forEach((b) => b.addEventListener("click", () =>
     subagentDialog(S.subagents.find((s) => s.id === b.dataset.id))));
   body.querySelectorAll(".sub-del").forEach((b) => b.addEventListener("click", async () => {

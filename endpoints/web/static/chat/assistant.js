@@ -52,7 +52,7 @@ export const CODING_ASSISTANT_SYSTEM =
 
 export const TOOL_RESULT_CAP = 16000;
 export const DEFAULT_TOOL_ROUNDS = 8;
-export const MAX_TOOL_ROUNDS = 24;
+export const MAX_TOOL_ROUNDS = 200;
 
 // ---------------------------------------------------------------- prompt
 

@@ -68,7 +68,7 @@
       <div id="agentic-bar" hidden>
         <button id="ab-endpoint" class="ab-chip" title="Chat endpoint — open the Agent setup"></button>
         <label class="check ab-tools" title="Use MCP tools + subagents in this run"><input type="checkbox" id="ab-tools"> Tools</label>
-        <span class="ab-rounds" title="Max tool rounds per reply">Rounds <input id="ab-rounds" type="number" min="0" max="24"></span>
+        <span class="ab-rounds" title="Max tool rounds per reply">Rounds <input id="ab-rounds" type="number" min="0" max="200"></span>
         <button id="ab-subs" class="ab-chip" title="Manage subagents"></button>
         <span class="spacer"></span>
         <button id="ab-stop" class="secondary small" hidden>⏹ Stop</button>
@@ -105,7 +105,7 @@
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261226h"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261226i"></script>
 <script src="/web/static/register-sw.js?v=20261219d" defer></script>
 </body>
 </html>

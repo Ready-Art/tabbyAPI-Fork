@@ -10,7 +10,7 @@ import { serverSlug } from "./assistant.js";
 
 export const SUBAGENT_PREFIX = "subagent__";
 export const DEFAULT_SUBAGENT_ROUNDS = 6;
-export const MAX_SUBAGENT_ROUNDS = 16;
+export const MAX_SUBAGENT_ROUNDS = 200;
 
 export const DEFAULT_SUBAGENT_SYSTEM =
   "You are a focused specialist subagent working on a task delegated by an orchestrating agent. " +
@@ -19,6 +19,34 @@ export const DEFAULT_SUBAGENT_SYSTEM =
   "(findings, code, decisions, or recommendations). State assumptions briefly, show important code as " +
   "fenced blocks with a language tag, and say plainly when something is uncertain or failed. " +
   "When tools are available, use them to verify rather than guessing. Never fabricate results.";
+
+// A ready-made coding specialist example (agentic: uses the MCP tools to
+// inspect → edit → run → verify). Offered as a one-click starting point.
+export const CODING_SUBAGENT_SYSTEM =
+  "You are a coding specialist subagent. You work inside the user's sandbox through MCP tools " +
+  "(run_command, read_file, write_file, replace_file_content, grep_search, glob_search, list_files; " +
+  "names may carry the MCP server's prefix).\n\n" +
+  "Workflow:\n" +
+  "1. Inspect before changing: list and read the relevant files and check the project layout, language " +
+  "and test setup with small commands before editing.\n" +
+  "2. Make minimal, targeted edits; re-read a file before editing when unsure of its current content.\n" +
+  "3. Verify every change: run the project's tests, linter or the code itself and read the real output. " +
+  "Never claim success without seeing it pass.\n" +
+  "4. On failure, diagnose from the actual error, fix forward and re-verify.\n\n" +
+  "Return a concise, self-contained report the orchestrator can act on: what you changed (paths), the " +
+  "verification result, and any remaining issues. Show important code as fenced blocks with a language " +
+  "tag. Never fabricate file contents or command output. Destructive operations need explicit confirmation.";
+
+export function codingExampleFields() {
+  return {
+    name: "Coding specialist",
+    description: "Writes, edits and verifies code in the sandbox via the MCP tools (inspect → edit → run → verify).",
+    systemPrompt: CODING_SUBAGENT_SYSTEM,
+    mode: "agentic",
+    endpoint: "bnet",
+    rounds: 10,
+  };
+}
 
 export function newSubagentRecord(fields = {}) {
   const rounds = Number(fields.rounds);
