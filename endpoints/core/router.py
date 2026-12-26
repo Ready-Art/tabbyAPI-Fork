@@ -11,7 +11,7 @@ from common.auth import (
     check_admin_key, check_api_key, get_key_permission,
     list_user_keys, add_user_key, remove_user_key, set_user_key_banned, reload_auth_keys,
     set_user_key_embeddings, set_user_key_rerank, set_user_key_vision, set_user_key_limits,
-    set_user_key_tts, set_user_key_comfyui, set_user_key_mcp,
+    set_user_key_tts, set_user_key_comfyui, set_user_key_mcp, set_user_key_sync_quota,
 )
 from common.downloader import hf_repo_download
 from common.model import check_embeddings_container, check_model_container
@@ -25,6 +25,7 @@ from endpoints.core.types.auth import AuthPermissionResponse
 from endpoints.core.types.keys import (
     KeyAddRequest, KeyRemoveRequest, KeyBanRequest, KeyEmbeddingsRequest, KeyRerankRequest,
     KeyVisionRequest, KeyTtsRequest, KeyComfyuiRequest, KeyMcpRequest, KeyLimitsRequest,
+    KeySyncQuotaRequest,
     KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
 )
 from endpoints.core.types.download import DownloadRequest, DownloadResponse
@@ -642,6 +643,17 @@ async def keys_limits(data: KeyLimitsRequest) -> KeyOpResponse:
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return KeyOpResponse(success=ok, detail="" if ok else "key not found or no valid fields")
+
+
+@router.post("/v1/auth/keys/sync-quota", dependencies=[Depends(check_admin_key)])
+async def keys_sync_quota(data: KeySyncQuotaRequest) -> KeyOpResponse:
+    """Set a key's encrypted-sync storage quota in MB (0 = unlimited; null =
+    config web.sync_default_quota_mb default, 1 GB). Effective immediately."""
+    try:
+        ok = set_user_key_sync_quota(data.key, data.quota_mb)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return KeyOpResponse(success=ok, detail="" if ok else "key not found")
 
 
 @router.post("/v1/auth/reload", dependencies=[Depends(check_admin_key)])

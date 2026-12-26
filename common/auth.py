@@ -109,6 +109,9 @@ class UserKey(BaseModel):
     rate_per_min: Optional[int] = None
     rate_per_hour: Optional[int] = None
     ip: Optional[str] = None
+    # Encrypted-sync storage quota in MB (None = config web.sync_default_quota_mb,
+    # 0 = unlimited). Enforced by /v1/web/sync/* PUTs; set via /v1/auth/keys/sync-quota.
+    sync_quota_mb: Optional[int] = None
 
 
 class AuthKeys(BaseModel):
@@ -403,6 +406,31 @@ def set_user_key_limits(key: str, limits: dict) -> bool:
         for uk in AUTH_KEYS.user_keys:
             if uk.key == key:
                 uk = uk.model_copy(update=updates)
+                found = True
+            new_list.append(uk)
+        if not found:
+            return False
+        AUTH_KEYS.user_keys = new_list
+        _persist_keys()
+    return True
+
+
+def set_user_key_sync_quota(key: str, quota_mb: Optional[int]) -> bool:
+    """Set a key's encrypted-sync storage quota in MB (None clears -> config
+    web.sync_default_quota_mb applies; 0 = unlimited). Never touches the key's
+    ip/identity/permissions. Persists; hot-effective. Returns False if not found."""
+    if AUTH_KEYS is None:
+        return False
+    if quota_mb is not None:
+        quota_mb = int(quota_mb)
+        if quota_mb < 0:
+            raise ValueError("sync_quota_mb must be >= 0 (0 = unlimited)")
+    with _key_lock:
+        found = False
+        new_list = []
+        for uk in AUTH_KEYS.user_keys:
+            if uk.key == key:
+                uk = uk.model_copy(update={"sync_quota_mb": quota_mb})
                 found = True
             new_list.append(uk)
         if not found:

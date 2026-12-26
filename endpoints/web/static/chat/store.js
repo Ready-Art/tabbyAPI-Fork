@@ -175,6 +175,14 @@ export function setSessionCustom(url, key, model, ns) {
   catch { /* storage blocked */ }
 }
 
+// Encrypted-sync session FLAG (no passphrase — it is re-entered each session).
+// syncUrl "" = same-origin (built-in); else the remote TabbyAPI URL. The API
+// key rides along exactly as in the local/custom session modes.
+export function setSessionSync(url, key, ns, label, model) {
+  try { sessionStorage.setItem(SS_KEY, JSON.stringify({ syncActive: true, syncUrl: url || "", key: key || "", ns, label: label || "Encrypted sync", model: model || "" })); }
+  catch { /* storage blocked */ }
+}
+
 // Remembered custom servers (localStorage, explicit opt-in) — separate from
 // the local-key vault because they carry a URL + model alongside the key.
 const LS_CUSTOMS = "rpchat.customs.v1";

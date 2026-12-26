@@ -434,6 +434,8 @@ ul.plain li { padding: 2px 0; }
 .login-bnet { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
 /* Custom-API-only mode (browser-direct server login) */
 .login-custom { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+/* Optional E2EE server-sync login */
+.login-sync { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
 .key-row .custom-pick { flex: 1; text-align: left; }
 /* Active-endpoint indicator in the top bar (Local vs BeaverNet) */
 .endpoint-badge { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 10px; border: 1px solid var(--border); white-space: nowrap; }

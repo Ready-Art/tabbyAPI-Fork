@@ -1704,6 +1704,34 @@ class WebConfig(BaseConfigModel):
             "page and the /v1/web/* endpoints entirely."
         ),
     )
+    sync_enable: Optional[bool] = Field(
+        True,
+        description=(
+            "Enable the chat's optional end-to-end-encrypted server sync\n"
+            "(/v1/web/sync/*, default: True). The browser derives an AES key from a\n"
+            "user passphrase; the server stores only opaque ciphertext + a public\n"
+            "salt, never the passphrase or plaintext. Per-key storage quota applies\n"
+            "(sync_default_quota_mb; per-key override via /v1/auth/keys/sync-quota).\n"
+            "Requires web.enable. Set false to disable the sync endpoints (404)."
+        ),
+    )
+    sync_dir: Optional[str] = Field(
+        "sync_store",
+        description=(
+            "Directory for encrypted sync blobs (default: sync_store), relative to\n"
+            "the working directory. Each API key gets an isolated subdirectory named\n"
+            "by the sha256 of its key (the raw key is never stored)."
+        ),
+    )
+    sync_default_quota_mb: Optional[int] = Field(
+        1024,
+        ge=0,
+        description=(
+            "Default per-key encrypted-sync storage quota in MB (default: 1024 = 1 GB,\n"
+            "0 = unlimited). Overridable per key via POST /v1/auth/keys/sync-quota.\n"
+            "PUTs that would exceed the quota are rejected with 507."
+        ),
+    )
     title: Optional[str] = Field(
         "TabbyAPI",
         description="Landing page title shown in the header and browser tab (default: TabbyAPI).",

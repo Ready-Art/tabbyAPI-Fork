@@ -16,6 +16,8 @@ import * as T from "./transcript.js";
 import * as TG from "./tags.js";
 import { mdAssistant } from "./markdown.js";
 import { highlight } from "./highlight.js";
+import * as SYNC from "./sync.js";
+import * as CRYPTO from "./crypto.js";
 
 const $ = (id) => document.getElementById(id);
 const h = P.esc;
@@ -27,6 +29,8 @@ const S = {
   ns: null, key: null, keyLabel: "",
   bnetOnly: false, // public BeaverNet-only mode: LLM chat only, no TabbyAPI login
   customOnly: false, // Custom-API-only mode: browser-direct server login (URL + key)
+  syncActive: false, // optional E2EE server sync (sync.js); passphrase never stored
+  syncQuota: null, // {records, bytes, quota_mb} from /v1/web/sync/status (panel display)
   chats: [], characters: [], books: [], personas: [], knowledge: [],
   chat: null,
   mode: "roleplay", // "roleplay" | "assistant" (topbar switch; per-user pref)
@@ -505,6 +509,7 @@ async function boot() {
   }
   const sess = store.sessionKey();
   const remembered = store.rememberedKeys();
+  if (sess && sess.syncActive) return showLogin(remembered, null, sess);
   if (sess && sess.bnetOnly) return enterBnetOnly(sess.bnKey);
   if (sess && sess.customOnly) return enterCustomOnly(sess.cuUrl, sess.cuKey, sess.cuModel, { restore: true });
   if (sess && sess.key) return enter(sess.key, sess.label, false);
@@ -585,7 +590,91 @@ async function enterCustomOnly(url, key, model, opts = {}) {
   refreshCustomModels();
 }
 
-function showLogin(remembered, error) {
+// Encrypted-sync login: API key + passphrase. The passphrase derives an AES
+// key in-browser (sync.unlock); the server stores only ciphertext. Reuses the
+// local (same-origin) or custom (remote URL) login path for the chat session,
+// then starts the auto-sync engine. The passphrase is NEVER stored — on a new
+// session the login card asks for it again (boot passes the saved flag back).
+async function enterSync(url, key, passphrase) {
+  url = (url || "").trim();
+  key = (key || "").trim();
+  passphrase = passphrase || "";
+  if (!key) return showLogin(store.rememberedKeys(), "Enter your API key.");
+  if (!passphrase) return showLogin(store.rememberedKeys(), "Enter a sync passphrase.");
+  if (!CRYPTO.cryptoAvailable()) return showLogin(store.rememberedKeys(), "Encrypted sync needs a secure context (HTTPS or localhost).");
+  const cross = !!url;
+  const normBase = cross ? api.normalizeBase(url) : "";
+  const syncBase = cross ? normBase.replace(/\/v1$/, "") : "";
+  const client = api.syncApi(syncBase, key);
+  try {
+    if (cross) await api.extModels(normBase, key);
+    else { api.setKey(key); await api.validateKey(); }
+  } catch (e) {
+    api.setKey(null);
+    return showLogin(store.rememberedKeys(), api.featureNotice(e));
+  }
+  // Derive the key + verify the passphrase against any existing cloud data.
+  // A wrong passphrase throws here WITHOUT touching local data or logging in.
+  try {
+    await SYNC.unlock(passphrase, client);
+  } catch (e) {
+    return showLogin(store.rememberedKeys(), e.message || String(e));
+  }
+  if (cross) await enterCustomOnly(url, key, "", {});
+  else await enter(key, "Encrypted sync", false);
+  const ok = cross ? S.customOnly : !!S.key;
+  if (!ok) return; // the login path already surfaced the error
+  S.syncActive = true;
+  store.setSessionSync(url, key, S.ns, "Encrypted sync", cross ? (S.custom.model || "") : "");
+  await SYNC.start(client, S.ns);
+  SYNC.attachFlushHooks();
+  SYNC.onStatus(renderSyncStatus);
+  refreshSyncQuota();
+  toast("Encrypted sync active — your library auto-syncs to the server, end-to-end encrypted.", "ok", 7000);
+}
+
+// Leave sync mode but keep the chat session (local/custom). Drops the sync
+// session flag so a reload no longer prompts for the passphrase.
+function stopSync() {
+  SYNC.stop();
+  S.syncActive = false;
+  S.syncQuota = null;
+  if (S.customOnly) store.setSessionCustom(S.custom.url, S.custom.key, S.custom.model, S.ns);
+  else if (S.key) store.setSessionKey(S.keyLabel, S.key, S.ns);
+  renderPanel();
+  toast("Encrypted sync stopped. Your data stays in this browser.", "ok", 5000);
+}
+
+async function refreshSyncQuota() {
+  if (!S.syncActive) return;
+  try {
+    const client = api.syncApi(S.customOnly ? (S.custom.url || "").replace(/\/v1$/, "") : "", S.customOnly ? S.custom.key : S.key);
+    S.syncQuota = await client.status();
+  } catch { S.syncQuota = null; }
+  renderSyncStatus();
+}
+
+function syncStatusHtml() {
+  const st = SYNC.status();
+  const q = S.syncQuota;
+  const fmtBytes = (b) => b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.round(b / 1024) + " KB";
+  const quota = q && q.quota_mb > 0 ? `${fmtBytes(q.bytes || 0)} / ${q.quota_mb} MB` : (q ? `${fmtBytes(q.bytes || 0)} / unlimited` : "…");
+  const last = st.lastSync ? new Date(st.lastSync).toLocaleTimeString() : "never";
+  return `<div class="kv">
+    <div><span>Status</span><span>${st.paused ? "paused" : st.busy ? "syncing…" : "active"}</span></div>
+    <div><span>Records synced</span><span>${st.records}</span></div>
+    <div><span>Server storage</span><span>${quota}</span></div>
+    <div><span>Last sync</span><span>${last}</span></div>
+  </div>${st.lastError ? `<p class="msg bad small">${h(st.lastError)}</p>` : ""}`;
+}
+
+// Called by the sync engine on each cycle; refresh the panel status in place.
+function renderSyncStatus() {
+  const el = $("sync-status");
+  if (el) el.innerHTML = syncStatusHtml();
+}
+
+function showLogin(remembered, error, syncResume = null) {
   $("app").classList.add("hidden");
   const ov = $("login-overlay");
   ov.classList.remove("hidden");
@@ -607,9 +696,9 @@ function showLogin(remembered, error) {
   ov.innerHTML = `
     <div class="login-card">
       <h1 class="brand">ReadyArt Chat</h1>
-      <p class="login-warning"><strong>⚠ This chat lives ONLY in this browser, on this device. Nothing is saved on the server, and your data will NOT survive here indefinitely — clearing browser data, switching browser, or using another device will lose your chats, characters, lorebooks and knowledge. Export your data regularly so you don't lose it: ⚙ → Advanced → Data (Backup everything), and the Knowledge tab's “Export library”.</strong></p>
+      <p class="login-warning"><strong>⚠ By default this chat lives ONLY in this browser, on this device. Nothing is saved on the server, and your data will NOT survive here indefinitely — clearing browser data, switching browser, or using another device will lose your chats, characters, lorebooks and knowledge. Export regularly (⚙ → Advanced → Data → Backup everything), or enable 🔐 Encrypted sync below to keep an end-to-end-encrypted copy on the server.</strong></p>
       <p class="dim">Sign in with your API key. Roleplay and assistant chats, characters and lorebooks are stored
-      <strong>only in this browser</strong>, private to your key. Nothing is saved on the server.</p>
+      <strong>only in this browser</strong>, private to your key — unless you opt into 🔐 Encrypted sync.</p>
       ${error ? `<div class="msg bad">${h(error)}</div>` : ""}
       <div class="login-config">
         <button class="secondary" id="login-load-config" type="button">📂 Load config file</button>
@@ -638,6 +727,14 @@ function showLogin(remembered, error) {
         <label class="check"><input type="checkbox" id="login-cu-remember"> Remember on this device</label>
         <button class="secondary" id="login-custom" type="button">Connect to server</button>
       </div>
+      <div class="login-sync">
+        <p class="dim small">🔐 <strong>Encrypted sync</strong> — save/load your chats on the TabbyAPI server, <strong>end-to-end encrypted</strong>. A passphrase encrypts everything in this browser; the server stores only ciphertext and never sees your data or passphrase. Auto-syncs your full library + images. <strong>Lose the passphrase and the cloud data is unrecoverable.</strong> Requires HTTPS (or localhost).</p>
+        ${syncResume ? `<p class="dim small"><strong>Resume encrypted sync</strong> — enter your passphrase to continue.</p>` : ""}
+        <input id="login-sync-url" placeholder="Server URL — blank = this server; https://host for a remote TabbyAPI" spellcheck="false" autocomplete="off" value="${syncResume ? h(syncResume.syncUrl || "") : ""}">
+        <input id="login-sync-key" type="password" placeholder="API key" autocomplete="off" value="${syncResume ? h(syncResume.key || "") : ""}">
+        <input id="login-sync-pass" type="password" placeholder="Sync passphrase (encrypts your data)" autocomplete="off">
+        <button class="secondary" id="login-sync" type="button">🔐 Enter encrypted sync</button>
+      </div>
       ${S.info ? `<p class="dim small">No key? <a href="/">Get one on the landing page</a>.
       ${S.info.auth_enabled === false ? "Auth is disabled on this server — any key works." : ""}</p>` : ""}
     </div>`;
@@ -660,6 +757,14 @@ function showLogin(remembered, error) {
       { remember: ov.querySelector("#login-cu-remember").checked }
     );
   });
+  ov.querySelector("#login-sync").addEventListener("click", () => {
+    enterSync(
+      ov.querySelector("#login-sync-url").value,
+      ov.querySelector("#login-sync-key").value,
+      ov.querySelector("#login-sync-pass").value
+    );
+  });
+  if (syncResume) ov.querySelector("#login-sync-pass").focus();
   ov.querySelectorAll(".custom-pick").forEach((b) =>
     b.addEventListener("click", () => {
       const c = customs[parseInt(b.dataset.i, 10)];
@@ -1054,6 +1159,9 @@ async function loadChatConfigAndEnter(cfg, ov) {
 }
 
 function logout() {
+  SYNC.stop();
+  S.syncActive = false;
+  S.syncQuota = null;
   store.clearSessionKey();
   api.setKey(null);
   S.key = null;
@@ -4937,6 +5045,18 @@ function panelAdvanced() {
     </div>
     <p class="dim small"><strong>Backup everything</strong> saves ALL chats, characters, lorebooks, personas, generated images and settings (sampler presets, BeaverNet config, active chat) to one JSON file. <strong>Restore</strong> merges it into the current data or replaces everything. Your server API keys are never included.</p>
     <p class="dim small"><strong>Save config</strong> writes a small portable JSON with your login (server key / custom provider / BeaverNet) and the image, embeddings, rerank and TTS backend selections. Use <strong>📂 Load config file</strong> on the login page to sign in on another browser/device. ⚠ This file <strong>contains your API keys</strong> — store it privately.</p>
+    <h4>Encrypted server sync</h4>
+    ${S.syncActive ? `
+    <div id="sync-status">${syncStatusHtml()}</div>
+    <div class="row wrap">
+      <button class="primary small" id="sync-now">Sync now</button>
+      <button class="secondary small" id="sync-pause">${SYNC.isPaused() ? "Resume" : "Pause"}</button>
+      <button class="secondary small" id="sync-stop">Sign out of sync</button>
+    </div>
+    <p class="dim small">Your full library + images auto-sync to the server, end-to-end encrypted with your passphrase (last-write-wins per record). The server stores only ciphertext — it cannot read your data. Simultaneous edits on two devices resolve to the newer change.</p>
+    ` : `
+    <p class="dim small">Optional: keep an end-to-end-encrypted copy of your chats on the TabbyAPI server and auto-sync across devices. Sign out, then use the <strong>🔐 Encrypted sync</strong> login (API key + passphrase) to enable it. Your passphrase never leaves this browser.</p>
+    `}
     <h4>Key</h4>
     <div class="kv"><div><span>Signed in as</span><span>${h(S.keyLabel)}</span></div>
     <div><span>Storage namespace</span><span class="mono small">${h(S.ns.slice(0, 12))}…</span></div></div>
@@ -5481,6 +5601,11 @@ function bindPanel(body) {
   on("key-switch", () => { store.clearSessionKey(); showLogin(store.rememberedKeys()); });
   on("key-logout", logout);
   on("key-login-server", () => { store.clearSessionKey(); S.bnetOnly = false; S.customOnly = false; api.setKey(null); S.key = null; showLogin(store.rememberedKeys()); });
+  // Encrypted sync controls (Advanced panel).
+  on("sync-now", async () => { await SYNC.syncNow(); await refreshSyncQuota(); });
+  on("sync-pause", () => { if (SYNC.isPaused()) SYNC.resume(); else SYNC.pause(); renderPanel(); });
+  on("sync-stop", stopSync);
+  if (S.syncActive && S.panelTab === "advanced") refreshSyncQuota();
   // Assistant: system prompt reset + presets
   on("sys-reset", async () => { S.chat.systemPrompt = ""; await saveChat(); renderPanel(); });
   on("sys-preset-apply", async () => {

@@ -95,6 +95,18 @@ class KeyLimitsRequest(BaseModel):
     )
 
 
+class KeySyncQuotaRequest(BaseModel):
+    key: str
+    quota_mb: Optional[int] = Field(
+        default=None,
+        description=(
+            "Encrypted-sync storage quota in MB for this key. Integer >= 0 "
+            "(0 = unlimited); null clears the override (config "
+            "web.sync_default_quota_mb applies, default 1024 = 1 GB)."
+        ),
+    )
+
+
 class KeyInfo(BaseModel):
     key: str
     user: str
@@ -114,6 +126,7 @@ class KeyInfo(BaseModel):
     rate_per_sec: Optional[int] = None
     rate_per_min: Optional[int] = None
     rate_per_hour: Optional[int] = None
+    sync_quota_mb: Optional[int] = None
 
 
 class KeyListResponse(BaseModel):

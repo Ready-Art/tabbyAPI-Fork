@@ -58,6 +58,40 @@ export async function getLimits() {
   return resp.json();
 }
 
+// E2EE sync client factory (sync.js). base = "" for same-origin (built-in
+// /chat) or a server origin "https://host" for cross-origin (standalone site
+// syncing to a remote tabby). key = the API key (Bearer). The browser encrypts
+// everything; these calls carry only opaque ciphertext + the public salt.
+export function syncApi(base, key) {
+  const root = (base || "").replace(/\/+$/, "");
+  const hdrs = (json) => {
+    const h = {};
+    if (json) h["Content-Type"] = "application/json";
+    if (key) h["Authorization"] = "Bearer " + key;
+    return h;
+  };
+  async function req(path, opts = {}) {
+    const resp = await fetch(root + path, {
+      ...opts,
+      headers: { ...hdrs(opts.body !== undefined), ...(opts.headers || {}) },
+    });
+    if (!resp.ok) throw await parseError(resp);
+    return resp;
+  }
+  return {
+    async getSalt() { return (await req("/v1/web/sync/salt")).json(); },
+    async putSalt(salt) { return (await req("/v1/web/sync/salt", { method: "PUT", body: JSON.stringify({ salt }) })).json(); },
+    async getManifest() { return (await req("/v1/web/sync/manifest")).json(); },
+    async putManifest(data, version) { return (await req("/v1/web/sync/manifest", { method: "PUT", body: JSON.stringify({ data, version }) })).json(); },
+    async getRec(token) { return (await req("/v1/web/sync/rec/" + token)).arrayBuffer(); },
+    async putRec(token, bytes) {
+      return (await req("/v1/web/sync/rec/" + token, { method: "PUT", body: bytes, headers: { "Content-Type": "application/octet-stream" } })).json();
+    },
+    async deleteRec(token) { return (await req("/v1/web/sync/rec/" + token, { method: "DELETE" })).json(); },
+    async status() { return (await req("/v1/web/sync/status")).json(); },
+  };
+}
+
 // Community model-switch votes. State is public; the key (when set) only
 // adds the caller's cooldown/eligibility — polling never records usage.
 export async function getVote() {

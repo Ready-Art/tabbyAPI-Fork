@@ -33,6 +33,11 @@ from endpoints.web.mcp import router as _mcp_router
 
 router.include_router(_mcp_router)
 
+# Optional E2EE chat sync (per-key quota; web.sync_enable config).
+from endpoints.web.sync import router as _sync_router
+
+router.include_router(_sync_router)
+
 _STATIC_DIR = pathlib.Path(__file__).parent / "static"
 
 _CSP = (

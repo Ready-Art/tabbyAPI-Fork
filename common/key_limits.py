@@ -70,9 +70,26 @@ def _exempt(key: Optional[str]) -> bool:
     return key in (auth.AUTH_KEYS.api_key, auth.AUTH_KEYS.admin_key)
 
 
+def sync_quota_for_key(key: Optional[str]) -> int:
+    """Effective encrypted-sync storage quota (MB) for a key: the per-key
+    sync_quota_mb wins, else config web.sync_default_quota_mb (0 = unlimited).
+    Applies to every key, including the legacy owner keys (sync is opt-in per
+    user, not an abuse limit)."""
+    import common.auth as auth
+
+    default = int(getattr(config.web, "sync_default_quota_mb", 1024) or 0)
+    if key and auth.AUTH_KEYS is not None:
+        for u in auth.AUTH_KEYS.user_keys:
+            if u.key == key:
+                v = getattr(u, "sync_quota_mb", None)
+                return max(0, int(v)) if v is not None else default
+    return default
+
+
 def limits_for_key(key: Optional[str]) -> dict:
     """Effective limits for a key: per-key value wins, else config default."""
     out = {f: 0 for f in _LIMIT_FIELDS}
+    out["sync_quota_mb"] = sync_quota_for_key(key)
     if _exempt(key):
         return out
     import common.auth as auth
