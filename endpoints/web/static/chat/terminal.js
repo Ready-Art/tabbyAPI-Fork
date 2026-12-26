@@ -1,7 +1,8 @@
-// Open-Terminal interactive terminal — pure logic for the chat Terminal panel.
-// Parses manage_terminal results and renders raw PTY output (ANSI) to HTML.
-// The panel drives create/view/update/delete through the MCP bridge (polling);
-// this module has no DOM and is Node-testable.
+// Open-Terminal terminal helpers — pure, DOM-free, Node-testable.
+// The live Terminal panel now uses a real PTY over WebSocket rendered by
+// xterm.js (see openterminal.js + vendor/xterm.js). The manage_terminal MCP
+// parsers and the line-buffer ANSI→HTML renderer below are retained as general
+// utilities (and for tests); TERM_KEYS drives the panel's touch helper keys.
 
 import { mcpJson } from "./assistant.js";
 

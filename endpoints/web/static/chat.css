@@ -636,16 +636,21 @@ ul.plain li { padding: 2px 0; }
 /* Open-Terminal interactive terminal panel. */
 .term-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 .term-bar select { flex: 1; min-width: 120px; margin: 0; }
-.term-output {
-  background: #0c0c0c; color: #e5e5e5; border: 1px solid var(--border); border-radius: 8px;
-  padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px; line-height: 1.45; height: 340px; overflow: auto; margin: 8px 0;
-  white-space: pre-wrap; word-break: break-word;
+/* xterm.js mounts into .term-host; the fit addon sizes rows/cols to it. */
+.term-host {
+  background: #0c0c0c; border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px; height: 360px; margin: 8px 0; overflow: hidden;
 }
-.term-inputrow { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
-.term-inputrow input { flex: 1; margin: 0; }
+.term-host .terminal { height: 100%; }
+.term-status { font-size: 12px; margin-left: auto; white-space: nowrap; }
+.term-status.ok { color: var(--ok); }
+.term-status.bad { color: var(--bad); }
+.term-status.dim { color: var(--dim, #8a8f98); }
 .term-keys { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
 .term-keys button { margin: 0; }
+.mcp-kind { font-size: 10px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); vertical-align: middle; letter-spacing: .03em; }
+.mcp-kind.rest { color: #29b8db; }
+.mcp-kind.mcp { color: #bc3fbc; }
 
 /* Open-Terminal Browser viewer panel. */
 .br-urlrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }

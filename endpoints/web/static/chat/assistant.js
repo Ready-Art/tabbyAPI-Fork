@@ -556,11 +556,19 @@ export function newServerRecord(fields) {
   return {
     id: uid(),
     name: fields.name || "MCP server",
+    // "mcp" = generic MCP server via the tabby bridge; "rest" = Open-Terminal
+    // reached browser-direct over REST + WebSocket (one server, no MCP process).
+    kind: fields.kind === "rest" ? "rest" : "mcp",
     url: fields.url || "",
     headers: fields.headers || {},
     enabled: fields.enabled !== false,
     addedAt: Date.now(),
   };
+}
+
+// Whether a server is an Open-Terminal REST connection (browser-direct).
+export function isRestServer(srv) {
+  return !!srv && srv.kind === "rest";
 }
 
 // ---------------------------------------------------------------- code-edit diffs

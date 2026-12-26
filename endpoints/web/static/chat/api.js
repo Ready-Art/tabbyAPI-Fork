@@ -1,5 +1,7 @@
 // Roleplay Chat — same-origin API client. No external services, ever.
 
+import { openApiToTools, buildRequest, normalizeRestBase } from "./openterminal.js";
+
 let KEY = null;
 
 export function setKey(key) {
@@ -357,6 +359,90 @@ export async function mcpCall(url, headers, name, args, signal) {
     signal,
   });
   return resp.json(); // {content, isError}
+}
+
+// ---------------------------------------------------------------- Open-Terminal REST
+// Browser-direct calls to an Open-Terminal REST server (one server, default
+// :8000). Results mirror the MCP bridge shape ({content, isError}) so the agent
+// loop, Files panel and Browser panel parse them identically. REST tool errors
+// (HTTP 4xx/5xx) come back as isError; transport/CORS failures throw. The
+// operator must allow this origin via OPEN_TERMINAL_CORS_ALLOWED_ORIGINS for
+// REST calls (the terminal WebSocket needs no CORS). HTTPS pages require an
+// HTTPS Open-Terminal (mixed content).
+
+function otHeaders(key, json) {
+  const h = {};
+  if (json) h["Content-Type"] = "application/json";
+  if (key) h["Authorization"] = "Bearer " + key;
+  return h;
+}
+
+function otBytesToB64(bytes) {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(bin);
+}
+
+export async function otRequest(base, key, method, path, { query, body, signal } = {}) {
+  const b = normalizeRestBase(base);
+  if (!b) throw new ApiError(0, "Invalid Open-Terminal REST URL.");
+  const u = new URL(b + (String(path).startsWith("/") ? path : "/" + path));
+  for (const [k, v] of Object.entries(query || {})) {
+    if (v !== undefined && v !== null) u.searchParams.set(k, String(v));
+  }
+  const hasBody = body !== undefined && body !== null;
+  let resp;
+  try {
+    resp = await fetch(u.toString(), {
+      method,
+      headers: otHeaders(key, hasBody),
+      body: hasBody ? JSON.stringify(body) : undefined,
+      signal,
+    });
+  } catch (e) {
+    if (e && e.name === "AbortError") throw e;
+    throw new ApiError(0, "Cannot reach Open-Terminal (" + (e && e.message ? e.message : "network error") +
+      "). Check the REST URL; for REST calls the server must allow this origin (OPEN_TERMINAL_CORS_ALLOWED_ORIGINS), and an HTTPS page needs an HTTPS server.");
+  }
+  if (!resp.ok) {
+    let detail = resp.statusText || "HTTP " + resp.status;
+    try {
+      const j = await resp.json();
+      if (j && j.detail != null) detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+      else if (j && j.error != null) detail = typeof j.error === "string" ? j.error : JSON.stringify(j.error);
+    } catch { /* non-JSON error body */ }
+    return { content: [{ type: "text", text: detail }], isError: true };
+  }
+  const ct = (resp.headers.get("Content-Type") || "").toLowerCase();
+  if (ct.startsWith("image/")) {
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    return { content: [{ type: "image", mimeType: ct.split(";")[0].trim(), data: otBytesToB64(buf) }], isError: false };
+  }
+  // JSON and plain text both ride a text block (fastmcp serialized REST JSON
+  // the same way); mcpJson/parseFileRead/parseCommandResult parse it unchanged.
+  const text = await resp.text();
+  return { content: [{ type: "text", text }], isError: false };
+}
+
+// Discover tools from the OpenAPI spec. Returns {tools, ops}; throws on error.
+export async function otTools(base, key) {
+  const res = await otRequest(base, key, "GET", "/openapi.json");
+  const text = (res.content && res.content[0] && res.content[0].text) || "";
+  if (res.isError) throw new ApiError(0, text.slice(0, 300) || "Open-Terminal tool discovery failed.");
+  let spec;
+  try { spec = JSON.parse(text); } catch { throw new ApiError(0, "Open-Terminal did not return an OpenAPI spec at /openapi.json."); }
+  const { tools, ops } = openApiToTools(spec);
+  if (!tools.length) throw new ApiError(0, "Open-Terminal exposed no tools (empty OpenAPI spec).");
+  return { tools, ops };
+}
+
+// Execute one OpenAPI operation by tool name. ops comes from otTools.
+export async function otCall(base, key, ops, name, args, signal) {
+  const op = ops && ops[name];
+  if (!op) return { content: [{ type: "text", text: "Unknown Open-Terminal tool: " + name }], isError: true };
+  const req = buildRequest(op, args);
+  return otRequest(base, key, req.method, req.path, { query: req.query, body: req.body, signal });
 }
 
 // ---------------------------------------------------------------- aux models
