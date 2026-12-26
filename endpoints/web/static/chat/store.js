@@ -480,7 +480,9 @@ export function defaultChatSettings() {
     reasoningBudget: 0,
     logprobs: false,
     topLogprobs: 3,
-    emotions: true,
+    // OFF by default (user 2026-12-26): dynamic emotion tags were observed to
+    // invalidate the KV/prompt cache. Opt-in via the Cast tab.
+    emotions: false,
     replyAs: "auto",
     loreScanDepth: 4,
     loreSemantic: false,
