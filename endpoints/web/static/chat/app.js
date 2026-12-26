@@ -1765,6 +1765,7 @@ function renderAll() {
   $("btn-dice").hidden = asst;
   $("btn-gallery").hidden = asst;
   $("btn-files").hidden = !asst;
+  $("btn-macros").hidden = !!(S.chat && S.chat.settings.macrosCommandsEnabled === false);
   $("reply-as").hidden = asst;
   $("input").placeholder = asst
     ? "Ask anything — questions, code, agentic tasks…"
@@ -2596,8 +2597,11 @@ async function send() {
   if (!S.chat) { toast("Create a chat first.", "warn"); return; }
   // Slash commands / quick macros (intercepted for both modes). A handled command
   // stops the send; a macro/roll replaces the input and falls through to send it.
+  // Gated by the per-chat "Macros & commands" toggle (default on) so the whole
+  // layer can be disabled to isolate problems.
+  const macrosOn = !S.chat || S.chat.settings.macrosCommandsEnabled !== false;
   const rawCmd = $("input").value.trim();
-  if (rawCmd.startsWith("/")) {
+  if (macrosOn && rawCmd.startsWith("/")) {
     const handled = await runCommand(rawCmd);
     if (handled) { $("input").value = ""; autoGrow(); return; }
   }
@@ -2619,8 +2623,9 @@ async function send() {
   }
   const chars = cast(), pers = persona();
   // Expand template macros in the outgoing message (dynamic allowed — the result
-  // freezes into history, so the cached system prefix is untouched).
-  text = expandUserText(chat, text, chars, pers);
+  // freezes into history, so the cached system prefix is untouched). Skipped when
+  // the chat's "Macros & commands" toggle is off.
+  if (macrosOn) text = expandUserText(chat, text, chars, pers);
   // The roll commits as a permanent dice event right AFTER the action it
   // judges (append-only; the message carries its own narrator directive).
   const diceMsg = pending
@@ -2670,7 +2675,7 @@ async function sendAssistant() {
   }
   // Assistant/Agentic macro expansion is opt-in (settings.macrosEnabled, default
   // off) so the assistant's behavior is unchanged unless the user enables it.
-  if (chat.settings.macrosEnabled && text) {
+  if (chat.settings.macrosEnabled && chat.settings.macrosCommandsEnabled !== false && text) {
     text = expandUserText(chat, text, cast(), persona());
   }
   const { used, budget } = ctxStats();
@@ -6438,6 +6443,9 @@ function panelAdvanced() {
       ${["auto", "none", "minimal", "low", "medium", "high", "xhigh"].map((e) => `<option ${s.reasoningEffort === e ? "selected" : ""}>${e}</option>`).join("")}
     </select>
     <div class="grid2"><div><label>Reasoning budget tokens (0 = server default)</label><input type="number" data-set="reasoningBudget" data-num="1" min="0" value="${s.reasoningBudget || 0}"></div></div>
+    <h4>Macros & commands</h4>
+    <label class="check"><input type="checkbox" data-set="macrosCommandsEnabled" ${s.macrosCommandsEnabled !== false ? "checked" : ""}> Enable template macros, slash commands &amp; /btw side chat</label>
+    <p class="dim small">On by default. Turn off to disable <span class="mono">{{…}}</span> expansion, <span class="mono">/commands</span> and the ⌘ picker for this chat — the composer then sends your text exactly as typed (useful for isolating problems).</p>
     <h4>Logprobs</h4>
     <label class="check"><input type="checkbox" data-set="logprobs" ${s.logprobs ? "checked" : ""}> Collect token logprobs</label>
     <div class="grid2"><div><label>Top alternatives</label><input type="number" data-set="topLogprobs" data-num="1" min="1" max="5" value="${s.topLogprobs || 3}"></div></div>
