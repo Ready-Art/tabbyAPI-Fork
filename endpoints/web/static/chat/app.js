@@ -723,11 +723,13 @@ function showLogin(remembered, error, syncResume = null) {
       </section>
 
       <section class="login-pane" data-pane="sync" hidden>
-        <p class="login-desc">Save &amp; auto-sync your full library to the server, <strong>end-to-end encrypted</strong> (Argon2id + ML-KEM-1024 + AES-256-GCM). A passphrase is <strong>required</strong>; the server never sees it. <strong>Lose it and the cloud data is unrecoverable.</strong> Needs HTTPS.</p>
+        <p class="login-desc">Save &amp; auto-sync your full library to the server, <strong>end-to-end encrypted</strong> (Argon2id + ML-KEM-1024 + AES-256-GCM). Needs HTTPS.</p>
+        <p class="login-desc"><strong>You create the passphrase yourself</strong> — it is <strong>not generated or stored</strong> anywhere. The first time, choose a long, high-entropy phrase you will remember; you re-enter it on every device and each session, and the server never sees it. <strong>If you forget it, the cloud data is unrecoverable</strong> (an admin can reset it, which wipes the cloud copy).</p>
         ${syncResume ? `<p class="login-resume">Resume encrypted sync — enter your passphrase.</p>` : ""}
         <input id="login-sync-url" placeholder="Server URL — blank = this server" spellcheck="false" autocomplete="off" value="${syncResume ? h(syncResume.syncUrl || "") : ""}">
         <input id="login-sync-key" type="password" placeholder="API key" autocomplete="off" value="${syncResume ? h(syncResume.key || "") : ""}">
-        <input id="login-sync-pass" type="password" placeholder="Passphrase (required)" autocomplete="off" required>
+        <label for="login-sync-pass">Your passphrase — you choose it; remember it</label>
+        <input id="login-sync-pass" type="password" placeholder="Create a passphrase (first time) or enter yours" autocomplete="off" required>
         <div id="login-sync-strength" class="dim small"></div>
         <button class="primary login-go" id="login-sync" type="button">🔐 Enter encrypted sync</button>
       </section>
