@@ -295,11 +295,11 @@ function renderKeys() {
       keyTd.appendChild(reveal);
       tr.appendChild(keyTd);
 
-      // Usage: request count + last-used.
+      // Requests: lifetime authenticated-request count + last-used.
       const useTd = el("td", "num");
-      useTd.appendChild(el("div", "cell-main", String(k.requests || 0)));
+      useTd.appendChild(el("div", "cell-main", (k.requests || 0).toLocaleString()));
       const lastSub = el("span", "cell-sub", fmtAgo(k.last_used));
-      lastSub.title = fmtTime(k.last_used);
+      lastSub.title = "Last request: " + fmtTime(k.last_used);
       useTd.appendChild(lastSub);
       tr.appendChild(useTd);
 
