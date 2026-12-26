@@ -26,6 +26,7 @@ from endpoints.core.types.keys import (
     KeyAddRequest, KeyRemoveRequest, KeyBanRequest, KeyEmbeddingsRequest, KeyRerankRequest,
     KeyVisionRequest, KeyTtsRequest, KeyComfyuiRequest, KeyMcpRequest, KeyLimitsRequest,
     KeySyncQuotaRequest,
+    KeySyncClearRequest,
     KeyListResponse, KeyInfo, KeyAddResponse, KeyOpResponse,
 )
 from endpoints.core.types.download import DownloadRequest, DownloadResponse
@@ -654,6 +655,30 @@ async def keys_sync_quota(data: KeySyncQuotaRequest) -> KeyOpResponse:
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return KeyOpResponse(success=ok, detail="" if ok else "key not found")
+
+
+@router.post("/v1/auth/keys/sync-clear", dependencies=[Depends(check_admin_key)])
+async def keys_sync_clear(data: KeySyncClearRequest) -> KeyOpResponse:
+    """Clear a key's encrypted sync DATA (records + manifest) but keep its salt,
+    so the user keeps their passphrase and re-syncs into an empty store. Admin
+    maintenance / quota relief. Effective immediately; cannot be undone."""
+    import asyncio
+    from endpoints.web.sync import clear_key_sync
+
+    removed = await asyncio.to_thread(clear_key_sync, data.key, False)
+    return KeyOpResponse(success=True, detail=f"cleared {removed['records']} records (passphrase kept)")
+
+
+@router.post("/v1/auth/keys/sync-reset", dependencies=[Depends(check_admin_key)])
+async def keys_sync_reset(data: KeySyncClearRequest) -> KeyOpResponse:
+    """Reset a key's encrypted sync: delete data AND the salt so the user can set
+    a NEW passphrase (forgotten-passphrase reset). The old cloud data is
+    unrecoverable. Effective immediately; cannot be undone."""
+    import asyncio
+    from endpoints.web.sync import clear_key_sync
+
+    removed = await asyncio.to_thread(clear_key_sync, data.key, True)
+    return KeyOpResponse(success=True, detail=f"reset: cleared {removed['records']} records + salt (new passphrase required)")
 
 
 @router.post("/v1/auth/reload", dependencies=[Depends(check_admin_key)])

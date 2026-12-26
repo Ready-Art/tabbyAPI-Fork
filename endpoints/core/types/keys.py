@@ -107,6 +107,10 @@ class KeySyncQuotaRequest(BaseModel):
     )
 
 
+class KeySyncClearRequest(BaseModel):
+    key: str = Field(..., description="The API key whose encrypted sync storage to clear/reset.")
+
+
 class KeyInfo(BaseModel):
     key: str
     user: str

@@ -279,6 +279,26 @@ function renderKeys() {
       };
       act.appendChild(ban);
       act.appendChild(rm);
+      const cs = el("button", "secondary small", "Clear sync");
+      cs.title = "Delete this key's encrypted sync data (records + manifest); keeps the passphrase";
+      cs.onclick = async () => {
+        if (!window.confirm(`Clear encrypted sync DATA for ${k.user || "(unnamed)"}? Their cloud chats are deleted but their passphrase still works. This cannot be undone.`)) return;
+        try {
+          const r = await api("/v1/auth/keys/sync-clear", { method: "POST", body: JSON.stringify({ key: k.key }) });
+          setMsg(msg, (r && r.detail) || "Sync data cleared.", true);
+        } catch (e) { setMsg(msg, e.message, false); }
+      };
+      const rs = el("button", "danger small", "Reset sync");
+      rs.title = "Delete data + salt so the user can set a NEW passphrase (forgotten-passphrase reset)";
+      rs.onclick = async () => {
+        if (!window.confirm(`RESET encrypted sync for ${k.user || "(unnamed)"}? Deletes cloud data AND the salt — they must set a NEW passphrase next login. Old data is unrecoverable. This cannot be undone.`)) return;
+        try {
+          const r = await api("/v1/auth/keys/sync-reset", { method: "POST", body: JSON.stringify({ key: k.key }) });
+          setMsg(msg, (r && r.detail) || "Sync reset.", true);
+        } catch (e) { setMsg(msg, e.message, false); }
+      };
+      act.appendChild(cs);
+      act.appendChild(rs);
       if (k.banned) tr.style.opacity = "0.55";
       tr.appendChild(act);
       tbody.appendChild(tr);

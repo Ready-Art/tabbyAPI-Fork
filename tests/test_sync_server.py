@@ -51,9 +51,14 @@ def main():
         auth.current_api_key.set(x_api_key or "testkey")
         return x_api_key
 
+    async def fake_admin(x_admin_key: str = Header(None)):
+        auth.current_api_key.set("admin")
+        return x_admin_key
+
     app = FastAPI()
     app.include_router(sync_router)
     app.dependency_overrides[auth.check_api_key] = fake_auth
+    app.dependency_overrides[auth.check_admin_key] = fake_admin
     client = TestClient(app)
     H1 = {"x-api-key": "key-one"}
     H2 = {"x-api-key": "key-two"}
@@ -103,6 +108,26 @@ def main():
     ok(r["quota_mb"] == 1, "status: quota reported")
     ok(r["records"] == 1 and r["bytes"] == 5, "status: counts remaining record")
     ok(r["exists"] is True, "status: exists")
+
+    # ---- admin clear/reset (clear_key_sync helper, as the admin endpoints call it) ----
+    from endpoints.web.sync import clear_key_sync
+    # key-two gets its own salt + record (isolation check).
+    client.put("/v1/web/sync/salt", json={"salt": base64.b64encode(os.urandom(16)).decode()}, headers=H2)
+    client.put(f"/v1/web/sync/rec/{'e' * 32}", content=b"key2data", headers=H2)
+    # Clear key-one DATA (keep salt/passphrase).
+    rem = clear_key_sync("key-one", False)
+    ok(rem["records"] >= 1 and rem["manifest"] and not rem["salt"], "clear: removes records+manifest, keeps salt")
+    ok(client.get("/v1/web/sync/manifest", headers=H1).status_code == 404, "clear: manifest gone")
+    ok(client.get(f"/v1/web/sync/rec/{'d' * 32}", headers=H1).status_code == 404, "clear: records gone")
+    ok(client.get("/v1/web/sync/salt", headers=H1).json()["salt"] is not None, "clear: salt kept")
+    ok(client.get(f"/v1/web/sync/rec/{'e' * 32}", headers=H2).content == b"key2data", "clear: key-two unaffected")
+    # Reset key-one (remove salt too -> new passphrase next login).
+    rem = clear_key_sync("key-one", True)
+    ok(rem["salt"], "reset: removes salt")
+    ok(client.get("/v1/web/sync/salt", headers=H1).json()["salt"] is None, "reset: salt gone")
+    # Idempotent on a key with no data.
+    rem = clear_key_sync("never-used-key", True)
+    ok(rem["records"] == 0 and not rem["manifest"] and not rem["salt"], "clear: idempotent on empty key")
 
     # ---- disabled feature -> 404 ----
     config.web.sync_enable = False

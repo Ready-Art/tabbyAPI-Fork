@@ -259,3 +259,46 @@ async def sync_status():
         "bytes": total,
         "quota_mb": sync_quota_for_key(auth.current_api_key.get()),
     }
+
+
+# ---------------------------------------------------------------- admin clear/reset
+
+
+def clear_key_sync(key: str, include_salt: bool = False) -> dict:
+    """Admin maintenance: delete a key's encrypted sync storage.
+
+    include_salt=False ("clear data"): remove records + manifest but KEEP the
+    salt, so the user keeps their passphrase and re-syncs into an empty store.
+    include_salt=True ("reset"): also remove the salt — a forgotten-passphrase
+    reset; the next sync login sets a NEW passphrase (new salt, empty store).
+
+    Operates on the TARGET key's sha256 directory (not the caller's). Sync
+    helper; the admin endpoint runs it off the event loop. Idempotent.
+    """
+    import shutil
+
+    kh = hashlib.sha256((key or "__noauth__").encode("utf8")).hexdigest()[:32]
+    base = pathlib.Path(getattr(config.web, "sync_dir", "sync_store") or "sync_store") / kh
+    removed = {"records": 0, "manifest": False, "salt": False}
+    if not base.exists():
+        return removed
+    rd = base / "rec"
+    if rd.is_dir():
+        removed["records"] = len([p for p in rd.iterdir() if p.is_file()])
+        shutil.rmtree(rd, ignore_errors=True)
+    for name in ("manifest.enc", "manifest.ver"):
+        p = base / name
+        if p.exists():
+            p.unlink()
+            removed["manifest"] = True
+    if include_salt:
+        p = base / "salt"
+        if p.exists():
+            p.unlink()
+            removed["salt"] = True
+    try:
+        if base.exists() and not any(base.iterdir()):
+            base.rmdir()
+    except OSError:
+        pass
+    return removed
