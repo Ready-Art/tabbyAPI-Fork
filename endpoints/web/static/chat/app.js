@@ -11,6 +11,7 @@ import * as CG from "./chargen.js";
 import * as PR from "./presets.js";
 import * as D from "./dice.js";
 import * as A from "./assistant.js";
+import * as SUB from "./subagents.js";
 import * as K from "./knowledge.js";
 import * as T from "./transcript.js";
 import * as TG from "./tags.js";
@@ -33,9 +34,10 @@ const S = {
   syncQuota: null, // {records, bytes, quota_mb} from /v1/web/sync/status (panel display)
   chats: [], characters: [], books: [], personas: [], knowledge: [],
   chat: null,
-  mode: "roleplay", // "roleplay" | "assistant" (topbar switch; per-user pref)
+  mode: "roleplay", // "roleplay" | "assistant" | "agentic" (topbar switch; per-user pref)
   mcpServers: [], // user-provided MCP servers (browser-only kv pref)
   mcpTools: {}, // serverId -> {tools, ts, error} runtime cache (not persisted)
+  subagents: [], // Agentic mode: delegatable specialists (browser-only kv pref)
   // Files panel (assistant file viewer over MCP list_files/read_file).
   // Runtime-only state; seq guards against out-of-order responses.
   files: { serverId: null, path: ".", dir: null, file: null, loading: false, error: "", shown: A.FILE_PAGE_LINES, mdPreview: true, editing: false, seq: 0 },
@@ -177,19 +179,28 @@ function cast() {
 // ---------------------------------------------------------------- mode
 
 const isAssistant = () => S.mode === "assistant";
+const isAgentic = () => S.mode === "agentic";
+// Agent chats (assistant + agentic) share the tool-loop machinery, message
+// rendering and non-roleplay UI; isAgentMode()/isAgentic() select the variant.
+const isAgentMode = () => S.mode === "assistant" || S.mode === "agentic";
 const chatMode = (c) => c.mode || "roleplay";
 const modeChats = () => S.chats.filter((c) => chatMode(c) === S.mode);
+// Per-mode active-chat pref key + default right-panel tab.
+const activeChatPref = (mode = S.mode) =>
+  mode === "assistant" ? "activeChatAssistant" : mode === "agentic" ? "activeChatAgentic" : "activeChat";
+const defaultPanelTab = (mode = S.mode) =>
+  mode === "agentic" ? "agent" : mode === "assistant" ? "system" : "scene";
 
 async function setMode(mode) {
-  if (mode !== "roleplay" && mode !== "assistant") return;
+  if (mode !== "roleplay" && mode !== "assistant" && mode !== "agentic") return;
   if (S.mode === mode) return;
   S.mode = mode;
   await store.setPref(S.ns, "chatMode", mode);
   S.sideTab = "chats";
   S.kbCwd = null; // the knowledge browser cwd belongs to the previous mode's library
-  S.panelTab = mode === "assistant" ? "system" : "scene";
+  S.panelTab = defaultPanelTab(mode);
   const list = modeChats();
-  const activeId = await store.getPref(S.ns, mode === "assistant" ? "activeChatAssistant" : "activeChat", null);
+  const activeId = await store.getPref(S.ns, activeChatPref(mode), null);
   S.chat = list.find((c) => c.id === activeId) || list[0] || null;
   renderAll();
 }
@@ -210,26 +221,37 @@ function mcpAvailable() {
   return !!(S.feat && S.feat.mcp && S.feat.mcpGranted) && !remoteOnly();
 }
 
-// Tool definitions for the agent loop. Tools only run on the local fork
-// endpoint (BeaverNet is text-only here); missing tool lists are fetched
-// lazily, per-server failures degrade to "no tools from that server".
+// Tool definitions for the agent loop. MCP tools run only on the local fork
+// bridge (BeaverNet/Custom are text-only here); missing tool lists are fetched
+// lazily, per-server failures degrade to "no tools from that server". Subagent
+// delegate tools (Agentic mode) are browser-orchestrated, so they inject even
+// when the main endpoint is remote or MCP is unavailable.
 async function assistantToolDefs(chat) {
-  if (chat.settings.useTools === false || remoteActive() || !mcpAvailable()) {
-    return { tools: [], map: {} };
-  }
-  const enabled = S.mcpServers.filter((s) => s.enabled !== false);
-  for (const srv of enabled) {
-    const cached = S.mcpTools[srv.id];
-    if (cached && Array.isArray(cached.tools) && !cached.error) continue;
-    try {
-      const res = await api.mcpTools(srv.url, srv.headers);
-      S.mcpTools[srv.id] = { tools: res.tools || [], ts: Date.now() };
-    } catch (e) {
-      S.mcpTools[srv.id] = { tools: [], ts: Date.now(), error: api.featureNotice(e) };
-      toast(`MCP "${srv.name}": ${api.featureNotice(e)}`, "warn", 6000);
+  const s = chat.settings;
+  if (s.useTools === false) return { tools: [], map: {} };
+  let tools = [], map = {};
+  if (!remoteActive() && mcpAvailable()) {
+    const enabled = S.mcpServers.filter((x) => x.enabled !== false);
+    for (const srv of enabled) {
+      const cached = S.mcpTools[srv.id];
+      if (cached && Array.isArray(cached.tools) && !cached.error) continue;
+      try {
+        const res = await api.mcpTools(srv.url, srv.headers);
+        S.mcpTools[srv.id] = { tools: res.tools || [], ts: Date.now() };
+      } catch (e) {
+        S.mcpTools[srv.id] = { tools: [], ts: Date.now(), error: api.featureNotice(e) };
+        toast(`MCP "${srv.name}": ${api.featureNotice(e)}`, "warn", 6000);
+      }
     }
+    const mcp = A.mcpToolDefs(S.mcpServers, S.mcpTools);
+    tools = mcp.tools; map = mcp.map;
   }
-  return A.mcpToolDefs(S.mcpServers, S.mcpTools);
+  if (isAgentic() && s.useSubagents !== false) {
+    const sub = SUB.subagentToolDefs(S.subagents);
+    tools = tools.concat(sub.tools);
+    Object.assign(map, sub.map);
+  }
+  return { tools, map };
 }
 // 12800 default budget, degraded to the key's cap / model window when smaller;
 // 0 = omit max_tokens and let the server apply its own default (auto-filled
@@ -430,6 +452,23 @@ function clearActivity() {
   if (el) { el.hidden = true; el.textContent = ""; }
 }
 
+// Agentic quick-control strip: endpoint, tools toggle, round limit, subagent
+// count and a stop button — visible only in Agentic mode with a chat open.
+function renderAgenticBar() {
+  const bar = $("agentic-bar");
+  if (!bar) return;
+  const show = isAgentic() && !!S.chat;
+  bar.hidden = !show;
+  if (!show) return;
+  const s = S.chat.settings;
+  $("ab-endpoint").textContent = "🧠 " + (remoteActive() ? remoteLabel() : "Local server");
+  $("ab-tools").checked = s.useTools !== false;
+  $("ab-rounds").value = s.toolRounds ?? A.DEFAULT_TOOL_ROUNDS;
+  const subs = S.subagents.filter((x) => x.enabled !== false).length;
+  $("ab-subs").textContent = `🤖 ${subs} subagent${subs === 1 ? "" : "s"}`;
+  $("ab-stop").hidden = !S.streaming;
+}
+
 // Session "Recent files" quick list (files the agent read/wrote/edited/showed).
 function trackRecentFile(serverId, path) {
   if (!serverId || !path) return;
@@ -438,14 +477,14 @@ function trackRecentFile(serverId, path) {
   if (i >= 0) list.splice(i, 1);
   list.unshift({ serverId, path, ts: Date.now() });
   if (list.length > 20) list.length = 20;
-  if (isAssistant() && S.panelTab === "files") renderPanel();
+  if (isAgentMode() && S.panelTab === "files") renderPanel();
 }
 
 // Clickable sandbox-cwd chip: opens the Files panel at the browsed directory.
 function updateSandboxChip() {
   const el = $("sandbox-chip");
   if (!el) return;
-  const dir = isAssistant() ? sandboxCwd() : "";
+  const dir = isAgentMode() ? sandboxCwd() : "";
   if (!dir || !mcpAvailable()) { el.hidden = true; el.innerHTML = ""; return; }
   el.hidden = false;
   el.innerHTML = `<button class="sandbox-crumb mono" id="sandbox-open" title="Open this directory in the Files panel">📁 ${h(dir)}</button>`;
@@ -885,10 +924,11 @@ async function loadData() {
   S.topSystem = (await store.getPref(S.ns, "topSystem", "")) || "";
   S.mcpServers = (await store.getPref(S.ns, "mcpServers", [])) || [];
   S.mcpTools = {};
+  S.subagents = (await store.getPref(S.ns, "subagents", [])) || [];
   const savedMode = await store.getPref(S.ns, "chatMode", "roleplay");
-  S.mode = savedMode === "assistant" ? "assistant" : "roleplay";
-  S.panelTab = S.mode === "assistant" ? "system" : "scene";
-  const activeId = await store.getPref(S.ns, S.mode === "assistant" ? "activeChatAssistant" : "activeChat", null);
+  S.mode = savedMode === "assistant" || savedMode === "agentic" ? savedMode : "roleplay";
+  S.panelTab = defaultPanelTab();
+  const activeId = await store.getPref(S.ns, activeChatPref(), null);
   const list = modeChats();
   S.chat = list.find((c) => c.id === activeId) || list[0] || null;
 }
@@ -1215,7 +1255,7 @@ function uniLabel(u) {
 }
 
 function renderSidebar() {
-  const asst = isAssistant();
+  const asst = isAgentMode();
   document.querySelectorAll("#side-tabs button").forEach((b) => {
     b.hidden = asst && !["chats", "knowledge"].includes(b.dataset.tab);
     b.classList.toggle("active", b.dataset.tab === S.sideTab);
@@ -1268,7 +1308,7 @@ function renderSidebar() {
   $("kb-import").hidden = S.sideTab !== "knowledge";
   if (S.sideTab === "chats") {
     const chats = modeChats();
-    newBtn.textContent = asst ? "+ New assistant chat" : "+ New chat";
+    newBtn.textContent = isAgentic() ? "+ New agent run" : asst ? "+ New assistant chat" : "+ New chat";
     // Story-continuation sub-chats render indented under their parent (which
     // keeps its updatedAt order). Orphans — parent deleted or in another mode
     // — fall back to top level. visited guards against imported parentId cycles.
@@ -1498,7 +1538,7 @@ function kbScope() {
 }
 // The live Open-Terminal sandbox directory the assistant Files panel is browsing.
 function sandboxCwd() {
-  if (!isAssistant()) return "";
+  if (!isAgentMode()) return "";
   const f = S.files;
   if (f.dir && f.dir.dir) return f.dir.dir;
   if (f.file && f.file.path) return A.parentPath(f.file.path);
@@ -1621,7 +1661,7 @@ function avatarHtml(entity, size) {
 
 async function openChat(id) {
   S.chat = S.chats.find((c) => c.id === id) || null;
-  await store.setPref(S.ns, isAssistant() ? "activeChatAssistant" : "activeChat", id);
+  await store.setPref(S.ns, activeChatPref(), id);
   renderAll();
 }
 
@@ -1634,7 +1674,7 @@ function renderAll() {
   renderComposerOpts();
   renderPendingRoll();
   renderDiceAutoBadge();
-  const asst = isAssistant();
+  const asst = isAgentMode();
   $("btn-dice").hidden = asst;
   $("btn-gallery").hidden = asst;
   $("btn-files").hidden = !asst;
@@ -1651,6 +1691,7 @@ function renderAll() {
     else { S.diceTrayOpen = false; $("dice-tray").hidden = true; }
   }
   updateCtxMeter();
+  renderAgenticBar();
   $("btn-attach").hidden = remoteOnly();
   // Model-switch votes are a local-server feature (key-gated).
   $("btn-vote").hidden = remoteOnly();
@@ -1739,7 +1780,7 @@ function toolCardHtml(m) {
     : '<span class="tool-status ok">✓ done</span>';
   const callArgs = toolCallArgs(S.chat, m.toolCallId);
   const args = JSON.stringify(callArgs, null, 2);
-  const { label, icon, base } = A.toolLabel(m.name);
+  const { label, icon, base } = SUB.isSubagentTool(m.name) ? SUB.subagentLabel(m.name) : A.toolLabel(m.name);
   const keyArg = A.toolKeyArg(m.name, callArgs);
   const keyShort = keyArg.length > 90 ? keyArg.slice(0, 90) + "…" : keyArg;
   const keyHtml = keyArg ? `<span class="tool-keyarg mono" title="${h(keyArg)}">${h(keyShort)}</span>` : "";
@@ -1852,7 +1893,7 @@ function assistantMsgHtml(m, isLastAssistant) {
 }
 
 function msgHtml(m, isLastAssistant) {
-  if (isAssistant()) return assistantMsgHtml(m, isLastAssistant);
+  if (isAgentMode()) return assistantMsgHtml(m, isLastAssistant);
   if (m.kind === "lore") {
     return `<div class="lore-chip" title="${h(m.content)}">📖 ${h(m.title || m.name || "lore")} <span class="dim small">injected</span></div>`;
   }
@@ -1954,7 +1995,7 @@ function renderAssistantHtml(content) {
 function renderMessages() {
   const box = $("messages");
   if (!S.chat) {
-    box.innerHTML = isAssistant()
+    box.innerHTML = isAgentMode()
       ? `<div class="empty big">Create an assistant chat from the sidebar to begin.<br><span class="dim small">General questions, code, and agentic tasks with MCP tools (⚙ → Tools).</span></div>`
       : `<div class="empty big">Create a chat from the sidebar to begin.<br><span class="dim small">Characters, lorebooks and personas are managed there too.</span></div>`;
     return;
@@ -2032,7 +2073,7 @@ function updateStreamingNode(m) {
   const box = $("messages");
   const node = box.querySelector(`.msg[data-id="${m.id}"] .msg-body`);
   if (!node) { renderMessages(); return; }
-  if (isAssistant()) {
+  if (isAgentMode()) {
     const rules = S.chat ? S.chat.settings.displayRules : [];
     const prevTail = node.querySelector(".prep-tail");
     const tailOpen = prevTail ? prevTail.open : true;
@@ -2096,7 +2137,7 @@ async function applyBackground() {
 
 function ctxStats() {
   if (!S.chat) return { used: 0, budget: 1 };
-  if (isAssistant()) {
+  if (isAgentMode()) {
     return {
       used: A.assistantTokenEstimate(S.chat, kbSystemFor(S.chat)),
       budget: P.contextBudget(S.info, S.chat, activeContextLen()),
@@ -2130,12 +2171,12 @@ function updateCtxMeter() {
   const banner = $("compact-banner");
   // Continuation mode uses the fixed 75% auto-run threshold; compaction mode
   // keeps the user's compactThreshold.
-  const bannerAt = (!isAssistant() && S.chat && !S.chat.settings.compactEnabled)
+  const bannerAt = (!isAgentMode() && S.chat && !S.chat.settings.compactEnabled)
     ? CONTINUE_AUTO_THRESHOLD
     : ((S.chat && S.chat.settings.compactThreshold) || 0.85);
   if (S.chat && used >= budget * bannerAt) {
     banner.hidden = false;
-    if (!isAssistant() && !S.chat.settings.compactEnabled) {
+    if (!isAgentMode() && !S.chat.settings.compactEnabled) {
       banner.innerHTML = `Context is ${pct}% full. <button class="primary small" id="banner-continue">Continue story</button>
         <span class="dim small">Summarizes the story into a new sub-chat (this chat stays untouched).</span>`;
       banner.querySelector("#banner-continue").addEventListener("click", () => continueStory());
@@ -2236,7 +2277,7 @@ async function runLore(chat, chars, pers, pendingText) {
 async function send() {
   if (S.streaming) return;
   if (!S.chat) { toast("Create a chat first.", "warn"); return; }
-  if (isAssistant()) return sendAssistant();
+  if (isAgentMode()) return sendAssistant();
   const text = $("input").value.trim();
   let pending = S.pendingRoll && S.pendingRoll.chatId === S.chat.id ? S.pendingRoll : null;
   if (!text && !S.attachments.length && !pending) return;
@@ -2491,6 +2532,34 @@ async function generateAssistant() {
         };
         chat.messages.push(rec);
         renderMessages();
+        // Subagent delegation — browser-orchestrated on the subagent's own
+        // BeaverNet/Custom endpoint, so it runs regardless of the main endpoint.
+        const subTarget = map[tc.name];
+        if (subTarget && subTarget.subagentId) {
+          const sub = SUB.subagentById(S.subagents, subTarget.subagentId);
+          if (!sub) {
+            rec.content = "Unknown subagent (removed — refresh in ⚙ → Subagents).";
+            rec.isError = true; rec.status = "error";
+          } else {
+            rec.subagent = sub.name;
+            setActivity(`Agent round ${round + 1}/${maxRounds} · delegating to ${sub.name}…`);
+            try {
+              rec.content = await runSubagent(sub, tc.arguments, S.abort.signal, round, maxRounds);
+              rec.status = "ok";
+            } catch (e) {
+              if (e.name === "AbortError") {
+                rec.content = "(cancelled)"; rec.isError = true; rec.status = "error";
+                await saveChat(); throw e;
+              }
+              rec.content = "Subagent failed: " + api.featureNotice(e);
+              rec.isError = true; rec.status = "error";
+            }
+          }
+          rec.doneTs = Date.now();
+          await saveChat();
+          renderMessages();
+          continue;
+        }
         setActivity(`Agent round ${round + 1}/${maxRounds} · ${A.toolLabel(tc.name).label}…`);
         // MCP runs ONLY through the TabbyAPI backend with full key permissions.
         // BeaverNet/Custom API are browser-direct text endpoints with no MCP
@@ -2597,6 +2666,87 @@ async function generateAssistant() {
   renderMessages();
   renderPanel();
   updateCtxMeter();
+}
+
+// ---------------------------------------------------------------- subagents
+
+async function saveSubagents() { await store.setPref(S.ns, "subagents", S.subagents); renderAgenticBar(); }
+
+// Resolve a subagent's remote endpoint. BeaverNet reuses the user's bn key;
+// Custom uses the subagent's own URL/key/model (browser-direct).
+function subagentEndpoint(sub) {
+  if (sub.endpoint === "custom") {
+    return { base: api.normalizeBase(sub.url), key: sub.key || "", model: (sub.model || "").trim(), beaver: false };
+  }
+  return {
+    base: api.BNET_BASE,
+    key: (S.bnet && S.bnet.key) || "",
+    model: (sub.model || bnetModel() || "beaverlite").trim() || "beaverlite",
+    beaver: true,
+  };
+}
+
+// Run a delegated subagent and return its final answer text. "single" = one
+// remote reply; "agentic" = its own MCP tool loop (tools execute on the local
+// TabbyAPI bridge) before a final answer. Progress rides the activity strip.
+async function runSubagent(sub, args, signal, round, maxRounds) {
+  const ep = subagentEndpoint(sub);
+  if (!ep.base) throw new Error("Subagent has no endpoint URL configured.");
+  const msgs = SUB.buildSubagentMessages(sub, args);
+  const say = (txt) => setActivity(`Agent round ${round + 1}/${maxRounds} · ${sub.name}: ${txt}`);
+  const subRounds = sub.mode === "agentic"
+    ? Math.min(SUB.MAX_SUBAGENT_ROUNDS, Math.max(0, Math.round(sub.rounds ?? SUB.DEFAULT_SUBAGENT_ROUNDS)))
+    : 0;
+  // An agentic subagent may use the MCP tools (local bridge); empty otherwise.
+  let tools = [], map = {};
+  if (sub.mode === "agentic" && mcpAvailable()) {
+    const mcp = A.mcpToolDefs(S.mcpServers, S.mcpTools);
+    tools = mcp.tools; map = mcp.map;
+  }
+  let finalText = "";
+  for (let r = 0; ; r++) {
+    const body = { messages: msgs };
+    if (tools.length) { body.tools = tools; body.tool_choice = "auto"; }
+    const req = api.bnetBody(body, ep.model, false);
+    let content = "";
+    say(sub.mode === "agentic" ? `working (step ${r + 1}/${subRounds + 1})…` : "thinking…");
+    const cb = { onContent: (t) => { content += t; }, onReasoning: () => {} };
+    const res = await api.extChatStream(ep.base, req, ep.key, cb, signal, null, ep.beaver);
+    finalText = content;
+    const calls = (res && res.toolCalls) || [];
+    if (!calls.length || sub.mode !== "agentic") break;
+    msgs.push({
+      role: "assistant", content: content || "",
+      tool_calls: calls.map((tc) => ({
+        id: tc.id || "call_" + store.uid(), type: "function",
+        function: { name: tc.name, arguments: typeof tc.arguments === "string" ? tc.arguments : JSON.stringify(tc.arguments || {}) },
+      })),
+    });
+    if (r >= subRounds) {
+      for (const tc of calls) msgs.push({ role: "tool", tool_call_id: tc.id, content: "(not executed — subagent round limit reached)" });
+      break;
+    }
+    for (const tc of calls) {
+      const target = map[tc.name];
+      const srv = target && S.mcpServers.find((x) => x.id === target.serverId);
+      let resultText;
+      if (!srv) {
+        resultText = "Unknown tool: " + tc.name;
+      } else {
+        say(`${A.toolLabel(tc.name).label}…`);
+        try {
+          const result = await api.mcpCall(srv.url, srv.headers, target.tool, parseToolArgs(tc.arguments), signal);
+          resultText = A.toolResultText(result.content);
+          if (result.isError) resultText = "(tool error) " + resultText;
+        } catch (e) {
+          if (e.name === "AbortError") throw e;
+          resultText = "Tool call failed: " + api.featureNotice(e);
+        }
+      }
+      msgs.push({ role: "tool", tool_call_id: tc.id, content: resultText });
+    }
+  }
+  return (finalText || "").trim() || "(subagent returned no text)";
 }
 
 // ---------------------------------------------------------------- dice tool
@@ -2883,12 +3033,13 @@ function updateSendButton() {
   b.textContent = S.streaming ? "Stop" : "Send";
   b.classList.toggle("stop", S.streaming);
   $("btn-gen-title").disabled = !S.chat || S.streaming;
+  renderAgenticBar();
 }
 
 async function regenerate() {
   if (S.streaming || !S.chat) return;
   const msgs = S.chat.messages;
-  if (isAssistant()) {
+  if (isAgentMode()) {
     // Rewind the whole last agent turn (assistant replies + tool results).
     while (msgs.length && (msgs[msgs.length - 1].role === "assistant" || msgs[msgs.length - 1].role === "tool")) msgs.pop();
     if (!msgs.length) { toast("Nothing to regenerate.", "warn"); return; }
@@ -2917,12 +3068,12 @@ async function continueReply() {
     toast("Nothing to continue — the last message is not a partial assistant reply.", "warn");
     return;
   }
-  if (isAssistant() && asst.toolCalls && asst.toolCalls.length) {
+  if (isAgentMode() && asst.toolCalls && asst.toolCalls.length) {
     toast("Cannot continue a tool-call reply — regenerate it instead.", "warn");
     return;
   }
   let body;
-  if (isAssistant()) {
+  if (isAgentMode()) {
     body = buildAssistantRequest(chat, [], "", kbSystemFor(chat));
   } else {
     body = buildRequest(chat, cast(), persona(), chatBooks(), "", "", "", kbSystemFor(chat), { continue: true });
@@ -3379,7 +3530,7 @@ async function compactChat() {
   if (!chat || S.streaming) return;
   // Roleplay compaction is user-enabled (Scene tab, default OFF). Assistant
   // compaction stays always available.
-  if (!isAssistant() && !chat.settings.compactEnabled) {
+  if (!isAgentMode() && !chat.settings.compactEnabled) {
     toast("Prompt compaction is off — enable it in the Scene tab, or use “Continue story in new chat”.", "warn", 6000);
     return;
   }
@@ -3391,7 +3542,7 @@ async function compactChat() {
     toast("Compaction cooldown — wait a few minutes (anti-abuse).", "warn");
     return;
   }
-  const asst = isAssistant();
+  const asst = isAgentMode();
   const estimate = asst ? A.assistantTokenEstimate(chat)
     : P.chatTokenEstimate(chat, cast(), persona(), chatBooks(), "", P.effectiveTopSystem(chat, S.topSystem));
   const newTokens = estimate - (chat.lastCompactTokens || 0);
@@ -3462,7 +3613,7 @@ const CONTINUE_AUTO_THRESHOLD = 0.75;
 
 async function continueStory(auto = false) {
   const chat = S.chat;
-  if (!chat || S.streaming || isAssistant()) return false;
+  if (!chat || S.streaming || isAgentMode()) return false;
   if (chat.settings.compactEnabled) {
     if (!auto) toast("Story continuation is offered while prompt compaction is off (Scene tab).", "warn");
     return false;
@@ -3555,7 +3706,7 @@ async function continueStory(auto = false) {
 // story reaches 75% of the context budget (only while compaction is off).
 async function maybeAutoContinue() {
   const chat = S.chat;
-  if (!chat || isAssistant() || S.streaming) return false;
+  if (!chat || isAgentMode() || S.streaming) return false;
   if (chat.settings.compactEnabled || chat.autoContinueDisabled) return false;
   const { used, budget } = ctxStats();
   if (used < budget * CONTINUE_AUTO_THRESHOLD) return false;
@@ -3580,7 +3731,7 @@ async function speakMessage(m) {
   if (S.speakingMsg === m.id) { M.ttsStop(); S.speakingMsg = null; return; }
   M.ttsStop();
   S.speakingMsg = m.id;
-  const segments = isAssistant()
+  const segments = isAgentMode()
     ? [{ name: null, text: m.content || "" }]
     : P.parseSegments(m.content || "", cast().map((c) => c.name));
   const speed = (S.chat && S.chat.settings.ttsSpeed) || 1;
@@ -3938,8 +4089,15 @@ const ASSISTANT_PANEL_TABS = [
   ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
+// Agentic workspace: one cohesive "Agent" setup tab (endpoint + persona + tools
+// + knowledge + rounds), a Subagents manager, then the shared tool/file panels.
+const AGENTIC_PANEL_TABS = [
+  ["agent", "Agent"], ["subagents", "Subagents"], ["tools", "Tools"], ["knowledge", "Knowledge"],
+  ["files", "Files"], ["samplers", "Samplers"], ["advanced", "Advanced"],
+];
+
 function renderPanel() {
-  const tabs = isAssistant() ? ASSISTANT_PANEL_TABS : PANEL_TABS;
+  const tabs = isAgentic() ? AGENTIC_PANEL_TABS : isAssistant() ? ASSISTANT_PANEL_TABS : PANEL_TABS;
   if (!tabs.some(([id]) => id === S.panelTab)) S.panelTab = tabs[0][0];
   // Widen the right panel while a file is open in the viewer (code/HTML/MD
   // need room); reverts on directory browsing or any other tab.
@@ -3960,9 +4118,144 @@ function renderPanel() {
     scene: panelScene, cast: panelCast, rpg: panelRpg, samplers: panelSamplers, rules: panelRules,
     lore: panelLore, knowledge: panelKnowledge, images: panelImages, voice: panelVoice, provider: panelProvider,
     advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
+    agent: panelAgent, subagents: panelSubagents,
   };
   body.innerHTML = renderers[S.panelTab]();
   bindPanel(body);
+}
+
+// Agentic "Agent" tab — one cohesive setup surface: endpoint/model, persona,
+// tools + delegation, knowledge and compaction. Reuses the Provider/System
+// markup (and their bindPanel handlers) so nothing is wired twice.
+function panelAgent() {
+  const s = S.chat.settings;
+  const activeSubs = S.subagents.filter((x) => x.enabled !== false).length;
+  const mcpCount = S.mcpServers.filter((x) => x.enabled !== false).length;
+  return `
+    <div class="agent-setup">
+    <h4>🧠 Model &amp; endpoint</h4>
+    ${panelProvider()}
+    <h4>🎭 Persona / system prompt</h4>
+    ${panelSystem()}
+    <h4>🔧 Tools &amp; delegation</h4>
+    <label class="check"><input type="checkbox" data-set="useTools" ${s.useTools !== false ? "checked" : ""}> Use tools in this run (MCP + subagents)</label>
+    <div class="grid2">
+      <div><label>Max tool rounds per reply</label><input type="number" data-set="toolRounds" data-num="1" min="0" max="${A.MAX_TOOL_ROUNDS}" value="${s.toolRounds ?? A.DEFAULT_TOOL_ROUNDS}"></div>
+      <div><label>Active subagents</label><input value="${activeSubs} enabled · ${mcpCount} MCP server${mcpCount === 1 ? "" : "s"}" disabled></div>
+    </div>
+    <label class="check"><input type="checkbox" data-set="useSubagents" ${s.useSubagents !== false ? "checked" : ""}> Allow delegation to subagents</label>
+    <label class="check"><input type="checkbox" data-set="toolImagesToModel" ${s.toolImagesToModel ? "checked" : ""}> Send tool-result images to the model (vision)</label>
+    <div class="row wrap">
+      <button class="secondary small" id="agent-goto-subs">🤖 Manage subagents</button>
+      <button class="secondary small" id="agent-goto-tools">🔌 Manage MCP servers</button>
+    </div>
+    <p class="dim small">Each round = one model reply + its tool calls. Subagents are specialists on BeaverNet / a Custom OpenAI server; the model delegates to them via injected tools. MCP tools run on the local server.</p>
+    <h4>📚 Knowledge</h4>
+    <label class="check"><input type="checkbox" data-set="kbSemantic" ${s.kbSemantic !== false ? "checked" : ""}> Semantic retrieval from the coding library</label>
+    <div class="grid2">
+      <div><label>Excerpts (top K)</label><input type="number" data-set="kbTopK" data-num="1" min="1" max="12" value="${s.kbTopK || 4}"></div>
+      <div><label>Budget (tokens)</label><input type="number" data-set="kbBudget" data-num="1" min="200" max="8000" value="${s.kbBudget || 2000}"></div>
+    </div>
+    </div>`;
+}
+
+// Agentic Subagents tab — manage delegatable specialists. Each enabled
+// subagent injects a delegate tool into the main model's toolset.
+function panelSubagents() {
+  const rows = S.subagents.map(subagentRow).join("");
+  return `
+    <h4>Subagents</h4>
+    <p class="dim small">Specialist agents the main model can delegate to. Each enabled subagent becomes a tool (<span class="mono">subagent__name</span>) the model calls with a task; the browser runs it on its endpoint and returns the answer. <strong>Single-shot</strong> = one reply; <strong>Agentic</strong> = its own MCP tool loop. Configs live only in this browser.</p>
+    ${rows || '<div class="empty">No subagents yet — add a specialist to let the agent delegate.</div>'}
+    <button class="secondary small" id="sub-add">+ Add subagent</button>`;
+}
+
+function subagentRow(sub) {
+  const ep = sub.endpoint === "custom" ? (sub.url || "Custom API") : "BeaverNet";
+  const modeBadge = sub.mode === "agentic"
+    ? `<span class="badge on" title="Runs its own MCP tool loop">agentic · ${sub.rounds ?? SUB.DEFAULT_SUBAGENT_ROUNDS} rounds</span>`
+    : `<span class="badge off" title="One remote reply">single-shot</span>`;
+  return `<div class="mcp-row" data-id="${sub.id}">
+    <div class="mcp-main">
+      <div class="mcp-name">${h(sub.name)} ${modeBadge}</div>
+      <div class="mcp-url mono small dim" title="${h(ep)}">${h(ep)}${sub.model ? " · " + h(sub.model) : ""}</div>
+      ${sub.description ? `<div class="dim small">${h(sub.description.slice(0, 140))}</div>` : ""}
+    </div>
+    <div class="mcp-btns">
+      <label class="check" title="Inject this subagent's delegate tool"><input type="checkbox" data-sub-enable="${sub.id}" ${sub.enabled !== false ? "checked" : ""}></label>
+      <button class="icon-btn sub-edit" data-id="${sub.id}" title="Edit">✎</button>
+      <button class="icon-btn sub-del" data-id="${sub.id}" title="Remove">🗑</button>
+    </div>
+  </div>`;
+}
+
+function subagentDialog(existing) {
+  const sub = existing || SUB.newSubagentRecord({});
+  const { root, close } = modal(
+    `<h3>${existing ? "Edit" : "Add"} subagent</h3>
+     <label>Name</label><input id="sub-name" maxlength="40" value="${h(sub.name)}" placeholder="e.g. Researcher">
+     <label>What it does (shown to the main model as the tool description)</label>
+     <input id="sub-desc" maxlength="200" value="${h(sub.description)}" placeholder="e.g. Searches the web and summarizes findings">
+     <label>System prompt (its specialist persona)</label>
+     <textarea id="sub-sys" rows="5" placeholder="Leave empty for the built-in specialist prompt.">${h(sub.systemPrompt)}</textarea>
+     <label>Behavior</label>
+     <select id="sub-mode">
+       <option value="single" ${sub.mode !== "agentic" ? "selected" : ""}>Single-shot — one remote reply</option>
+       <option value="agentic" ${sub.mode === "agentic" ? "selected" : ""}>Agentic — its own MCP tool loop</option>
+     </select>
+     <div id="sub-rounds-wrap" ${sub.mode === "agentic" ? "" : "hidden"}>
+       <label>Max tool rounds</label><input id="sub-rounds" type="number" min="0" max="${SUB.MAX_SUBAGENT_ROUNDS}" value="${sub.rounds ?? SUB.DEFAULT_SUBAGENT_ROUNDS}">
+     </div>
+     <label>Endpoint</label>
+     <select id="sub-endpoint">
+       <option value="bnet" ${sub.endpoint !== "custom" ? "selected" : ""}>BeaverNet (uses your BeaverNet key)</option>
+       <option value="custom" ${sub.endpoint === "custom" ? "selected" : ""}>Custom OpenAI server</option>
+     </select>
+     <div id="sub-custom-wrap" ${sub.endpoint === "custom" ? "" : "hidden"}>
+       <label>Base URL</label><input id="sub-url" value="${h(sub.url)}" placeholder="https://your-host/v1">
+       <label>API key</label><input id="sub-key" type="password" value="${h(sub.key)}" placeholder="your API key">
+     </div>
+     <label>Model${sub.endpoint === "custom" ? "" : " (optional — blank = your BeaverNet model)"}</label>
+     <input id="sub-model" value="${h(sub.model)}" placeholder="${sub.endpoint === "custom" ? "model id" : "blank = BeaverNet default"}">
+     <div class="msg" id="sub-status"></div>
+     <div class="modal-actions">
+       <span class="spacer"></span>
+       <button class="secondary" data-close>Cancel</button>
+       <button class="primary" id="sub-save">${existing ? "Save" : "Add"}</button>
+     </div>`,
+    { wide: true }
+  );
+  const modeSel = root.querySelector("#sub-mode");
+  const epSel = root.querySelector("#sub-endpoint");
+  modeSel.addEventListener("change", () => { root.querySelector("#sub-rounds-wrap").hidden = modeSel.value !== "agentic"; });
+  epSel.addEventListener("change", () => { root.querySelector("#sub-custom-wrap").hidden = epSel.value !== "custom"; });
+  root.querySelector("#sub-save").addEventListener("click", async () => {
+    const name = root.querySelector("#sub-name").value.trim() || "Subagent";
+    const endpoint = epSel.value;
+    const url = root.querySelector("#sub-url").value.trim();
+    if (endpoint === "custom" && !/^https?:\/\//i.test(url)) {
+      const st = root.querySelector("#sub-status");
+      st.textContent = "Custom endpoint needs an http or https base URL."; st.className = "msg bad";
+      return;
+    }
+    const fields = {
+      name,
+      description: root.querySelector("#sub-desc").value.trim(),
+      systemPrompt: root.querySelector("#sub-sys").value,
+      mode: modeSel.value,
+      rounds: parseInt(root.querySelector("#sub-rounds").value, 10),
+      endpoint,
+      url,
+      key: root.querySelector("#sub-key").value.trim(),
+      model: root.querySelector("#sub-model").value.trim(),
+    };
+    if (existing) Object.assign(existing, fields, { rounds: SUB.newSubagentRecord(fields).rounds });
+    else S.subagents.push(SUB.newSubagentRecord(fields));
+    await saveSubagents();
+    close();
+    renderPanel();
+    toast(existing ? "Subagent saved." : `Subagent "${name}" added — its delegate tool is now available.`, "ok");
+  });
 }
 
 function panelSystem() {
@@ -4253,7 +4546,7 @@ function panelFiles() {
       <button class="icon-btn" id="files-home" title="Server home (working directory)">⌂</button>
       <button class="icon-btn" id="files-refresh" title="Refresh">⟳</button>
     </div>
-    ${isAssistant() && S.recentFiles.length ? `<details class="recent-files" open><summary>🕘 Recent files (${S.recentFiles.length})</summary><div class="recent-list">${S.recentFiles.map((x) => {
+    ${isAgentMode() && S.recentFiles.length ? `<details class="recent-files" open><summary>🕘 Recent files (${S.recentFiles.length})</summary><div class="recent-list">${S.recentFiles.map((x) => {
       const srv = S.mcpServers.find((s) => s.id === x.serverId);
       return `<div class="recent-file" data-server="${h(x.serverId)}" data-path="${h(x.path)}" title="${h(x.path)}${srv ? " · " + h(srv.name) : ""}"><span class="file-icon">${A.isImagePath(x.path) ? "🖼" : "📄"}</span><span class="recent-name mono">${h(x.path)}</span></div>`;
     }).join("")}</div></details>` : ""}
@@ -4269,7 +4562,7 @@ async function ensureFileTools(srv) {
 }
 
 function filesRender() {
-  if (isAssistant() && S.panelTab === "files") renderPanel();
+  if (isAgentMode() && S.panelTab === "files") renderPanel();
   updateSandboxChip();
 }
 
@@ -4724,7 +5017,7 @@ function panelKnowledge() {
   }).join("");
   return `
     <h4>Attached knowledge</h4>
-    ${rows || `<div class="empty">No documents in the ${isAssistant() ? "coding" : "roleplay"} library. Add some in the sidebar (Knowledge tab).</div>`}
+    ${rows || `<div class="empty">No documents in the ${isAgentMode() ? "coding" : "roleplay"} library. Add some in the sidebar (Knowledge tab).</div>`}
     <p class="dim small"><strong>Full context</strong> documents are included whole in every prompt. <strong>Semantic</strong> documents are searched by meaning — only relevant excerpts are added to your message${embedAvailable() ? "" : " (embeddings unavailable)"}. Toggle per document in the sidebar Knowledge tab.</p>
     <h4>Retrieval</h4>
     <label class="check"><input type="checkbox" data-set="kbSemantic" ${s.kbSemantic !== false ? "checked" : ""} ${embedAvailable() ? "" : "disabled"}> Semantic retrieval (embeddings)${embedAvailable() ? "" : " — unavailable"}</label>
@@ -5668,6 +5961,24 @@ function bindPanel(body) {
   body.querySelectorAll("[data-mcp-enable]").forEach((cb) => cb.addEventListener("change", async () => {
     const srv = S.mcpServers.find((s) => s.id === cb.dataset.mcpEnable);
     if (srv) { srv.enabled = cb.checked; await saveMcpServers(); }
+  }));
+  // Agentic: subagent management + cohesive-setup quick links.
+  on("agent-goto-subs", () => { S.panelTab = "subagents"; renderPanel(); });
+  on("agent-goto-tools", () => { S.panelTab = "tools"; renderPanel(); });
+  on("sub-add", () => subagentDialog(null));
+  body.querySelectorAll(".sub-edit").forEach((b) => b.addEventListener("click", () =>
+    subagentDialog(S.subagents.find((s) => s.id === b.dataset.id))));
+  body.querySelectorAll(".sub-del").forEach((b) => b.addEventListener("click", async () => {
+    const sub = S.subagents.find((s) => s.id === b.dataset.id);
+    if (!sub) return;
+    if (!(await confirmDlg("Remove subagent", `<p>Remove <strong>${h(sub.name)}</strong>? Its delegate tool disappears; past delegations stay in the history.</p>`, "Remove"))) return;
+    S.subagents = S.subagents.filter((s) => s.id !== sub.id);
+    await saveSubagents();
+    renderPanel();
+  }));
+  body.querySelectorAll("[data-sub-enable]").forEach((cb) => cb.addEventListener("change", async () => {
+    const sub = S.subagents.find((s) => s.id === cb.dataset.subEnable);
+    if (sub) { sub.enabled = cb.checked; await saveSubagents(); }
   }));
   body.querySelectorAll(".mcp-test").forEach((b) => b.addEventListener("click", async () => {
     const srv = S.mcpServers.find((s) => s.id === b.dataset.id);
@@ -7368,7 +7679,31 @@ function personaEditor(existing) {
 }
 
 function newChatDialog() {
-  if (isAssistant()) {
+  if (isAgentic()) {
+    const { root, close } = modal(
+      `<h3>New agent run</h3>
+       <label>Title</label><input id="nc-title" maxlength="100" placeholder="e.g. Ship the parser refactor">
+       <label>System prompt (optional)</label>
+       <textarea id="nc-sys" rows="5" placeholder="Leave empty for the built-in agent prompt."></textarea>
+       <p class="dim small">A tool-using agent run: MCP tools plus delegatable subagents. Set up endpoint, persona, tools and specialists in the Agent tab.</p>
+       <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="nc-create">Create</button></div>`,
+      { wide: true }
+    );
+    root.querySelector("#nc-create").addEventListener("click", async () => {
+      const chat = store.newAgenticChatRecord(S.ns, {
+        title: root.querySelector("#nc-title").value.trim() || "New agent run",
+        systemPrompt: root.querySelector("#nc-sys").value,
+        settings: { maxTokens: maxTokensDefault() },
+      });
+      chat.tags = TG.tagsForChat(chat, []);
+      await store.put("chats", chat);
+      S.chats.unshift(chat);
+      close();
+      await openChat(chat.id);
+    });
+    return;
+  }
+  if (isAgentMode()) {
     const { root, close } = modal(
       `<h3>New assistant chat</h3>
        <label>Title</label><input id="nc-title" maxlength="100" placeholder="e.g. Refactor the parser">
@@ -7543,7 +7878,7 @@ function knowledgeEditor(doc) {
   let kind = d.kind;
   let files = (d.files || []).map((f) => ({ ...f }));
   const { root, close } = modal(
-    `<h3>${isNew ? "Add knowledge" : "Edit knowledge"} <span class="dim small">(${S.mode === "assistant" ? "coding" : "roleplay"} library)</span></h3>
+    `<h3>${isNew ? "Add knowledge" : "Edit knowledge"} <span class="dim small">(${isAgentMode() ? "coding" : "roleplay"} library)</span></h3>
      <div class="modal-body">
       <label>Name</label><input id="kb-name" maxlength="120" value="${h(d.name)}" placeholder="e.g. World bible / API reference">
       <label>Type</label>
@@ -7877,7 +8212,7 @@ async function importKnowledgeLib() {
     const reused = sem.filter((d) => d.embedModel === cur
       && (d.chunks || []).every((c) => Array.isArray(c.vector))).length;
     const reprocess = sem.length - reused;
-    let msg = `Imported ${n} document${n === 1 ? "" : "s"} into the ${S.mode === "assistant" ? "coding" : "roleplay"} library.`;
+    let msg = `Imported ${n} document${n === 1 ? "" : "s"} into the ${isAgentMode() ? "coding" : "roleplay"} library.`;
     if (sem.length) {
       if (reprocess === 0) msg += " Embeddings reused — no re-processing needed.";
       else msg += ` ${reused} reused; ${reprocess} will re-embed on next use (their embedding model differs from the active "${cur || "none"}").`;
@@ -8147,6 +8482,21 @@ function wire() {
     if (S.streaming) { if (S.abort) S.abort.abort(); }
     else send();
   });
+  // Agentic quick-control strip.
+  $("ab-tools").addEventListener("change", async (e) => {
+    if (!S.chat) return;
+    S.chat.settings.useTools = e.target.checked;
+    await saveChat();
+  });
+  $("ab-rounds").addEventListener("change", async (e) => {
+    if (!S.chat) return;
+    S.chat.settings.toolRounds = Math.max(0, Math.min(A.MAX_TOOL_ROUNDS, parseInt(e.target.value, 10) || 0));
+    await saveChat();
+    renderAgenticBar();
+  });
+  $("ab-stop").addEventListener("click", () => { if (S.abort) S.abort.abort(); });
+  $("ab-endpoint").addEventListener("click", () => { S.panelTab = "agent"; $("panel").classList.add("open"); renderPanel(); });
+  $("ab-subs").addEventListener("click", () => { S.panelTab = "subagents"; $("panel").classList.add("open"); renderPanel(); });
   $("input").addEventListener("input", autoGrow);
   $("input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !window.matchMedia("(max-width: 900px)").matches) {

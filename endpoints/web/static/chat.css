@@ -585,6 +585,27 @@ ul.plain li { padding: 2px 0; }
 }
 #agent-activity::before { content: "⚙"; animation: spin 2s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Agentic quick-control strip (endpoint · tools · rounds · subagents · stop). */
+#agentic-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  padding: 7px 14px; font-size: 12.5px; background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+}
+#agentic-bar .spacer { flex: 1; }
+#agentic-bar .ab-chip {
+  border: 1px solid var(--border); background: var(--bg3); color: var(--fg);
+  border-radius: 14px; padding: 3px 12px; font-size: 12px; cursor: pointer; margin: 0;
+  white-space: nowrap;
+}
+#agentic-bar .ab-chip:hover { color: var(--accent); border-color: var(--accent); filter: none; }
+#agentic-bar .ab-tools { display: inline-flex; align-items: center; gap: 5px; margin: 0; white-space: nowrap; }
+#agentic-bar .ab-rounds { display: inline-flex; align-items: center; gap: 5px; color: var(--fg-dim); white-space: nowrap; }
+#agentic-bar .ab-rounds input { width: 56px; padding: 3px 6px; margin: 0; font-size: 12px; }
+#agentic-bar #ab-stop { margin: 0; }
+.agent-setup h4 { margin-top: 18px; }
+.agent-setup h4:first-child { margin-top: 0; }
+
 #sandbox-chip { padding: 4px 14px 0; }
 .sandbox-crumb {
   border: 1px solid var(--border); background: var(--bg2); color: var(--fg-dim);

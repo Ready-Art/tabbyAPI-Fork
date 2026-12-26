@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/web/static/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/web/static/icons/icon-180.png">
 <script src="/web/static/theme.js?v=20261219d"></script>
-<link rel="stylesheet" href="/web/static/chat.css?v=20261226a">
+<link rel="stylesheet" href="/web/static/chat.css?v=20261226h">
 </head>
 <body class="chat-body">
 
@@ -24,6 +24,7 @@
     <div id="mode-switch" role="tablist" aria-label="Chat mode">
       <button data-mode="roleplay" role="tab" class="active" title="Roleplay — characters, lorebooks, scenes">🎭 Roleplay</button>
       <button data-mode="assistant" role="tab" title="Assistant — general questions, code, agentic tools">🤖 Assistant</button>
+      <button data-mode="agentic" role="tab" title="Agentic — tool-using agent runs with delegatable subagents">🛠 Agentic</button>
     </div>
     <span id="chat-title" class="chat-title"></span>
     <button id="btn-gen-title" class="icon-btn" title="Generate a title from this chat" aria-label="Generate title" hidden>✨</button>
@@ -64,6 +65,14 @@
     <main id="chatpane">
       <div id="vote-banner" hidden></div>
       <div id="compact-banner" hidden></div>
+      <div id="agentic-bar" hidden>
+        <button id="ab-endpoint" class="ab-chip" title="Chat endpoint — open the Agent setup"></button>
+        <label class="check ab-tools" title="Use MCP tools + subagents in this run"><input type="checkbox" id="ab-tools"> Tools</label>
+        <span class="ab-rounds" title="Max tool rounds per reply">Rounds <input id="ab-rounds" type="number" min="0" max="24"></span>
+        <button id="ab-subs" class="ab-chip" title="Manage subagents"></button>
+        <span class="spacer"></span>
+        <button id="ab-stop" class="secondary small" hidden>⏹ Stop</button>
+      </div>
       <div id="agent-activity" hidden></div>
       <div id="sandbox-chip" hidden></div>
       <div id="messages"></div>
@@ -96,7 +105,7 @@
 <div id="modal-root"></div>
 <div id="toasts"></div>
 
-<script type="module" src="/web/static/chat/app.js?v=20261226c"></script>
+<script type="module" src="/web/static/chat/app.js?v=20261226h"></script>
 <script src="/web/static/register-sw.js?v=20261219d" defer></script>
 </body>
 </html>

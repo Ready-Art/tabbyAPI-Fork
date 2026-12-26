@@ -561,6 +561,36 @@ export function newAssistantChatRecord(ns, fields) {
   };
 }
 
+// Agentic-mode defaults: the assistant agentic settings plus subagent control.
+// useSubagents gates the delegate tools injected by enabled subagents.
+export function defaultAgenticSettings() {
+  return { ...defaultAssistantSettings(), useSubagents: true, subagentRounds: 6 };
+}
+
+// Agentic-mode chat — a dedicated workspace for tool-using agent runs with
+// delegatable subagents. Same "chats" store; mode "agentic" separates its
+// sidebar list from roleplay and assistant.
+export function newAgenticChatRecord(ns, fields) {
+  const now = Date.now();
+  return {
+    id: uid(),
+    ns,
+    mode: "agentic",
+    title: fields.title || "New agent run",
+    createdAt: now,
+    updatedAt: now,
+    systemPrompt: fields.systemPrompt || "",
+    tags: Array.isArray(fields.tags) ? fields.tags : [],
+    settings: { ...defaultAgenticSettings(), ...(fields.settings || {}) },
+    knowledgeIds: fields.knowledgeIds || [],
+    messages: [],
+    calib: 0,
+    lastCompactTs: 0,
+    lastCompactTokens: 0,
+    turnsSinceCompact: 0,
+  };
+}
+
 export function newChatRecord(ns, fields) {
   const now = Date.now();
   const settings = { ...defaultChatSettings(), ...(fields.settings || {}) };
