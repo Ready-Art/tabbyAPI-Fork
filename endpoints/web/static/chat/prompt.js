@@ -11,6 +11,11 @@ import * as api from "./api.js";
 import { breakthroughActive } from "./persona.js";
 import { cyoaTotals, gachaCardLines } from "./chargen.js";
 import { expandMacros } from "./macros.js";
+import { isekaiSystemBlock } from "./isekai.js";
+
+// Ephemeral isekai state note (depth0) — the mutable reveal/identity/goal
+// state, never in the stable system prefix (see isekai.js for the contract).
+export { isekaiStateNote as isekaiNote } from "./isekai.js";
 
 export const DEFAULT_NARRATION = `<entry title="constraints">
 - **Role:** Narrator and NPC Controller.
@@ -197,6 +202,11 @@ export function buildSystem(chat, characters, persona, books, kbSystem = "", top
     );
     blocks.push(`## CYOA build (the player's chosen setup)\n` + lines.join("\n\n"));
   }
+  // Optional Isekai mode: the rolled world, latent power and text-adventure
+  // rules. Stable-prefix content — the setup is fixed at creation (editing it
+  // is an explicit re-prefill). The mutable reveal state rides isekaiNote.
+  const ikBlock = isekaiSystemBlock(chat, persona, m);
+  if (ikBlock) blocks.push(`## Isekai mode (text adventure)\n` + ikBlock);
   // Optional higher-power patron: stable CONFIG only (name/nature/role). Its
   // mutable demands ride the ephemeral depth-0 patronNote, never this prefix.
   const patron = chat.patron;

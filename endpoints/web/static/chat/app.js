@@ -10,6 +10,7 @@ import * as PB from "./persona.js";
 import * as CG from "./chargen.js";
 import * as PR from "./presets.js";
 import * as D from "./dice.js";
+import * as IK from "./isekai.js";
 import * as A from "./assistant.js";
 import * as SUB from "./subagents.js";
 import * as TERM from "./terminal.js";
@@ -1988,6 +1989,9 @@ function msgHtml(m, isLastAssistant) {
   }
   if (m.kind === "dice") {
     const oc = (m.roll && m.roll.outcome) || "roll";
+    if (oc === "chaos") {
+      return `<div class="dice-chip oc-critical_failure" title="${h(m.content)}">⚡ Chaos strikes — 1d${h(String(m.roll.die))} = ${h(String(m.roll.total))}</div>`;
+    }
     return `<div class="dice-chip oc-${oc}" title="${h(m.content)}">🎲 ${h(D.chipLabel(m))}</div>`;
   }
   if (m.kind === "summary") {
@@ -2262,6 +2266,8 @@ function ctxStats() {
   used += P.estimateTokens(PB.breakthroughBlock(S.chat, cast(), slot), S.chat.calib);
   // Ephemeral RPG state note (depth0, pure).
   used += P.estimateTokens(P.rpgStateNote(S.chat), S.chat.calib);
+  // Ephemeral isekai state note (depth0, pure).
+  used += P.estimateTokens(P.isekaiNote(S.chat), S.chat.calib);
   // Ephemeral patron-quest note (depth0, pure).
   used += P.estimateTokens(P.patronNote(S.chat), S.chat.calib);
   const budget = P.contextBudget(S.info, S.chat, activeContextLen());
@@ -2319,7 +2325,7 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbN
   const slot = C.assistantReplyCount(chat) + 1;
   const personaNote = PB.breakthroughBlock(
     chat, chars, slot, (t) => P.macros(t, { persona: pers, characters: chars }));
-  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat), P.patronNote(chat)].filter(Boolean).join("\n\n");
+  const extra = opts.continue ? "" : [personaNote, castNote, castFix, kbNote, P.rpgStateNote(chat), P.isekaiNote(chat), P.patronNote(chat)].filter(Boolean).join("\n\n");
   if (extra) {
     const last = body.messages[body.messages.length - 1];
     if (last && last.role === "user" && typeof last.content === "string") {
@@ -2653,6 +2659,18 @@ async function send() {
     S.pendingRoll = null;
     renderPendingRoll();
     renderDiceResult();
+  }
+  // Isekai chaos fate: a client-side 1-in-N roll on every sent action. A hit
+  // commits a binding chaos event right after the action (the dice pattern —
+  // append-only, self-contained directive, cache-safe).
+  const ik = chat.isekai;
+  if (ik && ik.enabled && text && ik.chaosChance > 0) {
+    const n = IK.clampChance(ik.chaosChance);
+    const r = D.randomInt(n);
+    if (r === 1) {
+      chat.messages.push(IK.chaosMessage(n, r, text));
+      toast("⚡ Chaos strikes — fate turns cruel.", "warn", 6000);
+    }
   }
   chat.turnsSinceCompact = (chat.turnsSinceCompact || 0) + 1;
   $("input").value = "";
@@ -3866,6 +3884,11 @@ async function generate() {
   if (!errored && !continued && asst && asst.content && chat.rpg && chat.rpg.enabled) {
     void runRpgUpdate(chat, asst);
   }
+  // Isekai: while the power is still latent, a short post-reply pass checks
+  // whether it just awakened in dire need (best-effort; stops after reveal).
+  if (!errored && !continued && asst && asst.content && chat.isekai && chat.isekai.enabled && chat.isekai.power && !chat.isekai.powerRevealed) {
+    void runIsekaiReveal(chat);
+  }
   // Opt-in higher power: every N replies the patron may speak / issue a quest.
   if (!errored && !continued && asst && asst.content && chat.patron && chat.patron.enabled) {
     const every = Math.max(1, chat.patron.every || 3);
@@ -4142,6 +4165,106 @@ async function runRpgUpdate(chat, asst) {
     if (res.hpZero) toast("Health reached 0 — the story should reflect it.", "warn", 7000);
   } catch (e) {
     toast("RPG update failed: " + (e && e.message ? e.message : "endpoint error"), "warn", 6000);
+  }
+}
+
+// ---------------------------------------------------------------- isekai mode
+
+// Flip the latent power to revealed (automatic pass or the manual button).
+// The reveal rides the ephemeral depth-0 note — the stable prefix is untouched,
+// so awakening never re-prefills the chat.
+async function revealIsekaiPower(chat, moment) {
+  const ik = chat.isekai;
+  if (!ik || ik.powerRevealed) return;
+  ik.powerRevealed = true;
+  ik.revealMoment = String(moment || "").trim().slice(0, 300);
+  if (chat.rpg && chat.rpg.enabled) {
+    chat.rpg.log.unshift({ ts: Date.now(), text: `⚡ Power revealed: ${ik.power}${ik.revealMoment ? " — " + ik.revealMoment : ""}` });
+    if (chat.rpg.log.length > 60) chat.rpg.log.length = 60;
+  }
+  await saveChat();
+  if (S.chat === chat) { renderPanel(); updateCtxMeter(); }
+  toast(`⚡ Power revealed: ${ik.power}`, "warn", 8000);
+}
+
+// Post-reply reveal check: one short best-effort generation while the power is
+// latent. A failed check is silent — it must never break or spam the reply.
+async function runIsekaiReveal(chat) {
+  try {
+    const ik = chat.isekai;
+    const pers = persona();
+    const ctx = { power: ik.power, personaName: pers ? pers.name : "", transcript: sceneTranscript(chat, 1800) };
+    const req = {
+      messages: IK.buildIsekaiRevealMessages(ctx),
+      max_tokens: genMaxTokens(400), temperature: 0.2, top_p: 0.95,
+      seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
+    };
+    const resp = await llmOnce(req);
+    const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
+    const text = (msg && (msg.content || msg.reasoning_content)) || "";
+    const upd = IK.parseIsekaiReveal(text);
+    // The chat may have switched (or the power revealed) while in flight.
+    if (S.chat !== chat || !chat.isekai || !chat.isekai.enabled || chat.isekai.powerRevealed) return;
+    if (upd.revealed) await revealIsekaiPower(chat, upd.moment);
+  } catch { /* best-effort: a failed reveal check never breaks the reply */ }
+}
+
+// ⚡ Begin: generate the opening scene (extreme peril, identity + starting
+// goal) against the active endpoint and push it as the first assistant
+// message. Blocks sends while in flight (the continueStory pattern). Retries
+// on empty/malformed replies with a fresh seed (Muse mid-thought EOS).
+async function runIsekaiOpening(chat) {
+  const ik = chat.isekai;
+  if (!ik || !ik.enabled) return;
+  if (chat.messages.length) { toast("The story has already begun — the opening can't be regenerated.", "warn"); return; }
+  const pers = persona();
+  if (!pers || !pers.name) {
+    toast("Pick a persona (you) in the Scene tab first — the isekai plays your persona's name.", "warn", 7000);
+    return;
+  }
+  S.streaming = true;
+  updateSendButton();
+  toast(`Dropping ${pers.name} into ${ik.world}…`);
+  try {
+    const ctx = {
+      world: ik.world, power: ik.power, amnesia: ik.amnesia,
+      personaName: pers.name,
+      personaDesc: P.macros(pers.description || "", { persona: pers, characters: cast() }, { dynamic: true }),
+    };
+    let parsed = null;
+    for (let attempt = 0; attempt < 3 && !parsed; attempt++) {
+      const req = {
+        messages: IK.buildIsekaiOpeningMessages(ctx),
+        max_tokens: genMaxTokens(3000), temperature: 1.0, top_p: 0.95,
+        seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
+      };
+      const resp = await llmOnce(req);
+      const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
+      const text = (msg && (msg.content || msg.reasoning_content)) || "";
+      if (!text.trim()) continue;
+      try { parsed = IK.parseIsekaiOpening(text); } catch { /* malformed → retry */ }
+    }
+    if (!parsed) throw new Error("The endpoint returned no usable opening.");
+    if (S.chat !== chat) return;
+    ik.identity = parsed.identity;
+    ik.goal = parsed.goal;
+    // The starting goal enters the RPG sheet as the first quest.
+    if (chat.rpg && chat.rpg.enabled && parsed.goal) {
+      chat.rpg.quests.push({ id: store.uid(), title: "Survive: " + parsed.goal, status: "active", notes: [], createdAt: Date.now() });
+    }
+    chat.messages.push({
+      id: store.uid(), role: "assistant", kind: "normal", name: "",
+      content: P.macros(parsed.opening, { persona: pers, characters: cast(), now: Date.now() }, { dynamic: true }),
+      ts: Date.now(),
+    });
+    await saveChat();
+    if (S.chat === chat) { renderMessages(); renderPanel(); updateCtxMeter(); }
+    toast(`⚡ The isekai begins — ${ik.world}.`, "ok", 6000);
+  } catch (e) {
+    toast("Isekai opening failed: " + (e && e.message ? e.message : "endpoint error"), "bad", 7000);
+  } finally {
+    S.streaming = false;
+    updateSendButton();
   }
 }
 
@@ -4509,6 +4632,7 @@ async function continueStory(auto = false) {
       gacha: chat.gacha ? JSON.parse(JSON.stringify(chat.gacha)) : null,
       rpg: chat.rpg ? JSON.parse(JSON.stringify(chat.rpg)) : null,
       patron: chat.patron ? JSON.parse(JSON.stringify(chat.patron)) : null,
+      isekai: chat.isekai ? JSON.parse(JSON.stringify(chat.isekai)) : null,
       narrationMode: chat.narrationMode,
       narrationPrompt: chat.narrationPrompt,
       settings: JSON.parse(JSON.stringify(chat.settings)),
@@ -4927,7 +5051,7 @@ function logprobInspector(m) {
 // ---------------------------------------------------------------- right panel
 
 const PANEL_TABS = [
-  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["samplers", "Samplers"], ["rules", "Rules"], ["macros", "Macros"],
+  ["scene", "Scene"], ["cast", "Cast"], ["rpg", "RPG"], ["isekai", "Isekai"], ["samplers", "Samplers"], ["rules", "Rules"], ["macros", "Macros"],
   ["lore", "Lore"], ["knowledge", "Knowledge"], ["images", "Images"], ["voice", "Voice"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
@@ -4962,7 +5086,7 @@ function renderPanel() {
     return;
   }
   const renderers = {
-    scene: panelScene, cast: panelCast, rpg: panelRpg, samplers: panelSamplers, rules: panelRules, macros: panelMacros,
+    scene: panelScene, cast: panelCast, rpg: panelRpg, isekai: panelIsekai, samplers: panelSamplers, rules: panelRules, macros: panelMacros,
     lore: panelLore, knowledge: panelKnowledge, images: panelImages, voice: panelVoice, provider: panelProvider,
     advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
     agent: panelAgent, subagents: panelSubagents, terminal: panelTerminal, browser: panelBrowser,
@@ -5734,6 +5858,44 @@ function panelRpg() {
   html += (r.log || []).length
     ? `<div class="rpg-log">${r.log.slice(0, 30).map((l) => `<div>${h(l.text)}</div>`).join("")}</div>`
     : `<p class="dim small">Nothing yet — changes land here after each reply.</p>`;
+  return html;
+}
+
+function panelIsekai() {
+  const ik = S.chat.isekai;
+  const on = !!(ik && ik.enabled);
+  let html = `<h4>Isekai mode</h4>
+    <label class="check"><input type="checkbox" id="isekai-enable" ${on ? "checked" : ""}> Drop me into another world</label>
+    <p class="dim small">A text-adventure system: you are torn from an ordinary life into a preset world at a moment of extreme peril, with amnesia (your name survives) and a latent superpower that awakens only in dire need. Fate is cruel — roughly 1 in N actions goes horribly wrong. Your persona's name and description play the lead; health &amp; inventory are tracked on the RPG sheet.</p>`;
+  if (!on) {
+    if (ik) html += `<p class="dim small">The setup is kept while disabled — re-enable to resume where you left off.</p>`;
+    return html;
+  }
+  const worldOpts = IK.WORLDS.map((w) => `<option value="${h(w.name)}" ${ik.world === w.name ? "selected" : ""}>${h(w.name)}</option>`).join("");
+  const powerOpts = IK.POWERS.map((p) => `<option value="${h(p.name)}" ${ik.power === p.name ? "selected" : ""}>${h(p.name)}</option>`).join("");
+  const revealed = !!ik.powerRevealed;
+  const badge = revealed ? `<span class="cast-state st-present">revealed</span>` : `<span class="cast-state st-auto">latent</span>`;
+  const empty = !S.chat.messages.length;
+  html += `
+    <div class="grid2">
+      <div><label>World</label><select id="isekai-world">${worldOpts}</select></div>
+      <div><label>Hidden power ${badge}</label><select id="isekai-power" ${revealed ? "disabled" : ""}>${powerOpts}</select></div>
+    </div>
+    <button class="secondary small" id="isekai-roll">🎲 Roll world &amp; power</button>
+    <div class="grid2">
+      <div><label>Chaos fate — 1 in N actions (0 = off)</label><input type="number" id="isekai-chaos" min="0" max="1000" value="${IK.clampChance(ik.chaosChance)}"></div>
+      <div><label>&nbsp;</label><label class="check"><input type="checkbox" id="isekai-amnesia" ${ik.amnesia ? "checked" : ""}> Amnesia (name remembered)</label></div>
+    </div>
+    <label>In-world identity</label><input id="isekai-identity" maxlength="300" value="${h(ik.identity || "")}" placeholder="Generated by ⚡ Begin — who you are in this world">
+    <label>Starting goal</label><input id="isekai-goal" maxlength="300" value="${h(ik.goal || "")}" placeholder="Generated by ⚡ Begin — your immediate goal">
+    ${empty
+      ? `<button class="primary small" id="isekai-begin">⚡ Begin — drop me into peril</button>
+         <p class="dim small">Generates the opening against the active endpoint: a random moment of extreme peril in ${h(ik.world)}, fought for your life, playing your persona. Pick a persona (you) in the Scene tab first.</p>`
+      : `<p class="dim small">The story has begun. Editing world/power/identity/goal changes the stable prefix — the next generation re-prefills it once.</p>`}
+    ${revealed
+      ? `<p class="dim small">⚡ ${h(ik.power)} awakened${ik.revealMoment ? ` — ${h(ik.revealMoment)}` : ""}.</p>`
+      : `<button class="secondary small" id="isekai-reveal">👁 Reveal the power now</button>`}
+    <p class="dim small">Health, inventory, quests &amp; NPCs live in the RPG tab (auto-armed with an isekai sheet). The power reveal is also detected automatically after replies; the chaos roll commits as a binding fate event when you send an action.</p>`;
   return html;
 }
 
@@ -6761,6 +6923,66 @@ function bindPanel(body) {
   if (patronEvery) patronEvery.addEventListener("change", async () => {
     S.chat.patron.every = Math.max(1, Math.min(20, parseInt(patronEvery.value, 10) || 3));
     await saveChat();
+  });
+  on("isekai-enable", async () => {
+    const cb = body.querySelector("#isekai-enable");
+    if (!S.chat.isekai) {
+      S.chat.isekai = IK.defaultIsekai();
+      // Arm the isekai RPG sheet when RPG mode is off (existing sheets stay).
+      if (!S.chat.rpg || !S.chat.rpg.enabled) S.chat.rpg = IK.defaultIsekaiRpg(store.uid);
+    } else S.chat.isekai.enabled = cb.checked;
+    await saveChat();
+    renderPanel();
+    updateCtxMeter();
+  });
+  on("isekai-roll", async () => {
+    const ik = S.chat.isekai;
+    ik.world = IK.rollWorld();
+    ik.power = IK.rollPower();
+    ik.powerRevealed = false;
+    ik.revealMoment = "";
+    await saveChat();
+    renderPanel();
+    updateCtxMeter();
+    toast(`🎲 ${ik.world} — a new hidden power rolled.`, "ok");
+  });
+  on("isekai-begin", () => { if (!S.streaming) void runIsekaiOpening(S.chat); });
+  on("isekai-reveal", () => { void revealIsekaiPower(S.chat, "revealed by the player"); });
+  const ikWorld = body.querySelector("#isekai-world");
+  if (ikWorld) ikWorld.addEventListener("change", async () => {
+    S.chat.isekai.world = ikWorld.value;
+    await saveChat();
+    updateCtxMeter();
+  });
+  const ikPower = body.querySelector("#isekai-power");
+  if (ikPower) ikPower.addEventListener("change", async () => {
+    S.chat.isekai.power = ikPower.value;
+    await saveChat();
+    updateCtxMeter();
+  });
+  const ikChaos = body.querySelector("#isekai-chaos");
+  if (ikChaos) ikChaos.addEventListener("change", async () => {
+    S.chat.isekai.chaosChance = IK.clampChance(ikChaos.value);
+    ikChaos.value = S.chat.isekai.chaosChance;
+    await saveChat();
+  });
+  const ikAmnesia = body.querySelector("#isekai-amnesia");
+  if (ikAmnesia) ikAmnesia.addEventListener("change", async () => {
+    S.chat.isekai.amnesia = ikAmnesia.checked;
+    await saveChat();
+    updateCtxMeter();
+  });
+  const ikIdentity = body.querySelector("#isekai-identity");
+  if (ikIdentity) ikIdentity.addEventListener("change", async () => {
+    S.chat.isekai.identity = ikIdentity.value.trim();
+    await saveChat();
+    updateCtxMeter();
+  });
+  const ikGoal = body.querySelector("#isekai-goal");
+  if (ikGoal) ikGoal.addEventListener("change", async () => {
+    S.chat.isekai.goal = ikGoal.value.trim();
+    await saveChat();
+    updateCtxMeter();
   });
   const topGlobal = body.querySelector("#top-global");
   if (topGlobal) topGlobal.addEventListener("change", async () => {
@@ -8935,6 +9157,7 @@ function newChatDialog() {
      <label>Seed</label><input id="nc-seed" type="number" step="1" placeholder="Random if blank">
      <p class="dim small">Sampling seed for this chat — every reply sends it to the server. Leave blank to draw a random one.</p>
      <label class="check"><input type="checkbox" id="nc-narr" checked> Narrator mode</label>
+     <label class="check"><input type="checkbox" id="nc-isekai"> 🌀 Isekai mode — random world, hidden power, peril opening</label>
      <div class="modal-actions"><span class="spacer"></span><button class="secondary" data-close>Cancel</button><button class="primary" id="nc-create">Create</button></div>`,
     { wide: true }
   );
@@ -8946,12 +9169,15 @@ function newChatDialog() {
       seed = Number(seedRaw);
       if (!Number.isInteger(seed)) { toast("Seed must be a whole number.", "warn"); return; }
     }
+    const wantIsekai = root.querySelector("#nc-isekai").checked;
     const chat = store.newChatRecord(S.ns, {
       title: root.querySelector("#nc-title").value.trim() || "New chat",
       characterIds,
       personaId: root.querySelector("#nc-pers").value || null,
       universe: root.querySelector("#nc-uni").value,
       narrationMode: root.querySelector("#nc-narr").checked,
+      isekai: wantIsekai ? IK.defaultIsekai() : null,
+      rpg: wantIsekai ? IK.defaultIsekaiRpg(store.uid) : null,
       settings: { maxTokens: maxTokensDefault(), ...(seed !== undefined ? { seed } : {}) },
     });
     const chars = characterIds.map((id) => S.characters.find((c) => c.id === id)).filter(Boolean);
@@ -8968,7 +9194,9 @@ function newChatDialog() {
     await store.put("chats", chat);
     S.chats.unshift(chat);
     close();
+    if (wantIsekai) S.panelTab = "isekai";
     await openChat(chat.id);
+    if (wantIsekai) toast(`🌀 Isekai armed — ${chat.isekai.world}, hidden power rolled. Press ⚡ Begin in the Isekai tab.`, "ok", 8000);
   });
 }
 

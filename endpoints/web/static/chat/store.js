@@ -648,6 +648,10 @@ export function newChatRecord(ns, fields) {
     // Optional higher-power patron: { enabled, name, nature, every, quests }.
     // Issued quests live on the RPG sheet (source:"patron") when RPG is on. null = off.
     patron: fields.patron || null,
+    // Optional Isekai mode: { enabled, world, power, powerRevealed, revealMoment,
+    // amnesia, chaosChance, identity, goal }. null = off. Health/inventory
+    // bookkeeping composes with the RPG sheet (isekai.js defaultIsekaiRpg).
+    isekai: fields.isekai || null,
     narrationMode: fields.narrationMode !== false,
     narrationPrompt: fields.narrationPrompt || "",
     systemOverride: "",
