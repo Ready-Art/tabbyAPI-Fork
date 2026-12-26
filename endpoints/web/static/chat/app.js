@@ -12,6 +12,8 @@ import * as PR from "./presets.js";
 import * as D from "./dice.js";
 import * as A from "./assistant.js";
 import * as SUB from "./subagents.js";
+import * as TERM from "./terminal.js";
+import * as BRW from "./browser.js";
 import * as K from "./knowledge.js";
 import * as T from "./transcript.js";
 import * as TG from "./tags.js";
@@ -42,6 +44,10 @@ const S = {
   // Runtime-only state; seq guards against out-of-order responses.
   files: { serverId: null, path: ".", dir: null, file: null, loading: false, error: "", shown: A.FILE_PAGE_LINES, mdPreview: true, editing: false, seq: 0 },
   recentFiles: [], // assistant: files the agent touched this session [{serverId,path,ts}], most-recent first
+  // Open-Terminal interactive terminal (MCP-bridge polling). Runtime-only.
+  terminal: { serverId: null, sessions: [], sessionId: null, output: "", loading: false, error: "", seq: 0, poll: null },
+  // Open-Terminal Browser viewer (screenshots via the MCP bridge). Runtime-only.
+  browser: { serverId: null, tabs: [], sessionId: null, url: "", title: "", shot: null, loading: false, error: "", seq: 0 },
   // Knowledge browser current directory: null = library root; else {docId, dir}
   // where dir is a folder path RELATIVE to that document's root ("" = doc root).
   // Fed to the LLM (awareness) and used to scope semantic retrieval.
@@ -2749,6 +2755,303 @@ async function runSubagent(sub, args, signal, round, maxRounds) {
   return (finalText || "").trim() || "(subagent returned no text)";
 }
 
+// ---------------------------------------------------------------- terminal panel
+// Interactive Open-Terminal shell over the MCP bridge (manage_terminal
+// create/view/update/delete), polled ~1/s. Mirrors the Files panel pattern.
+
+function terminalServer() {
+  const servers = S.mcpServers.filter((s) => s.enabled !== false);
+  if (!servers.length) return null;
+  const t = S.terminal;
+  if (!t.serverId || !servers.some((s) => s.id === t.serverId)) t.serverId = servers[0].id;
+  return servers.find((s) => s.id === t.serverId) || null;
+}
+
+async function terminalToolList(srv) {
+  const cached = S.mcpTools[srv.id];
+  if (cached && Array.isArray(cached.tools) && !cached.error) return cached.tools;
+  const res = await api.mcpTools(srv.url, srv.headers);
+  S.mcpTools[srv.id] = { tools: res.tools || [], ts: Date.now() };
+  return S.mcpTools[srv.id].tools;
+}
+
+function panelTerminal() {
+  const t = S.terminal;
+  const gate = !mcpAvailable()
+    ? (remoteOnly()
+        ? `<p class="cast-warning">The terminal needs the built-in TabbyAPI server (${S.customOnly ? "Custom API" : "BeaverNet-only"} mode is text chat).</p>`
+        : S.feat && !S.feat.mcp
+          ? `<p class="cast-warning">The MCP bridge is disabled on this server (mcp.enable).</p>`
+          : `<p class="cast-warning">Your key lacks MCP access — an admin can grant it on the console's Keys tab.</p>`)
+    : "";
+  const servers = S.mcpServers.filter((s) => s.enabled !== false);
+  if (!servers.length) {
+    return `<h4>Terminal</h4>${gate}<div class="empty">No MCP servers connected.</div>
+      <p class="dim small">Add an Open-Terminal MCP server in the Tools tab to open a shell here.</p>
+      <button class="secondary small" id="term-goto-tools">Open Tools tab</button>`;
+  }
+  const srv = terminalServer();
+  const opts = servers.map((s) => `<option value="${s.id}" ${s.id === t.serverId ? "selected" : ""}>${h(s.name)}</option>`).join("");
+  const sessOpts = t.sessions.map((s) => `<option value="${h(s.session_id)}" ${s.session_id === t.sessionId ? "selected" : ""}>${h(s.session_id.slice(0, 8))}${s.command ? " · " + h(s.command) : ""}</option>`).join("");
+  const out = t.loading
+    ? `<div class="empty">Working…</div>`
+    : t.error
+      ? `<div class="cast-warning">${h(t.error)}</div>`
+      : t.sessionId
+        ? `<pre class="term-output" id="term-output">${TERM.ansiToHtml(t.output) || '<span class="dim">(no output yet)</span>'}</pre>`
+        : `<div class="empty">Open a terminal to start an interactive shell.</div>`;
+  return `
+    <h4>Terminal</h4>
+    <p class="dim small">An interactive shell on the MCP server (Open-Terminal <span class="mono">manage_terminal</span>), shared with the assistant. Output refreshes about once a second; type a command and Send (or Enter).</p>
+    ${gate}
+    <label>MCP server</label>
+    <select id="term-server" ${mcpAvailable() ? "" : "disabled"}>${opts}</select>
+    <div class="term-bar">
+      <button class="primary small" id="term-open" ${mcpAvailable() ? "" : "disabled"}>+ Open terminal</button>
+      ${t.sessions.length ? `<select id="term-session" title="Active terminal session">${sessOpts}</select>` : ""}
+      ${t.sessionId ? `<button class="secondary small" id="term-refresh" title="Refresh output now">⟳</button>
+      <button class="danger small" id="term-close" title="Close this terminal session">Close</button>` : ""}
+    </div>
+    ${out}
+    ${t.sessionId ? `<div class="term-inputrow">
+      <input id="term-input" class="mono" placeholder="Type a command…" spellcheck="false" autocomplete="off">
+      <button class="primary small" id="term-send">Send</button>
+    </div>
+    <div class="term-keys">
+      <button class="secondary small" data-termkey="ctrlc" title="Interrupt (Ctrl+C)">Ctrl+C</button>
+      <button class="secondary small" data-termkey="ctrld" title="EOF (Ctrl+D)">Ctrl+D</button>
+      <button class="secondary small" data-termkey="tab">Tab</button>
+      <button class="secondary small" data-termkey="up">↑</button>
+      <button class="secondary small" data-termkey="down">↓</button>
+      <button class="secondary small" data-termkey="enter">Enter</button>
+      <button class="secondary small" data-termkey="ctrll" title="Clear screen (Ctrl+L)">Clear</button>
+    </div>` : ""}`;
+}
+
+function terminalRender() {
+  if (isAgentMode() && S.panelTab === "terminal") renderPanel();
+}
+
+async function openTerminal() {
+  const t = S.terminal;
+  const srv = terminalServer();
+  if (!srv) { t.error = "Select an MCP server first."; terminalRender(); return; }
+  const seq = ++t.seq;
+  t.loading = true; t.error = ""; terminalRender();
+  try {
+    const tools = await terminalToolList(srv);
+    if (!tools.some((x) => x && x.name === "manage_terminal")) throw new Error(`"${srv.name}" does not expose manage_terminal (Open-Terminal).`);
+    const res = await api.mcpCall(srv.url, srv.headers, "manage_terminal", { method: "create" });
+    if (seq !== t.seq) return;
+    if (res.isError) throw new Error(A.toolResultText(res.content).slice(0, 300));
+    const created = TERM.parseTerminalCreate(res.content);
+    if (!created) throw new Error("Unexpected manage_terminal create result.");
+    t.sessionId = created.session_id;
+    t.sessions = [{ session_id: created.session_id, command: null }];
+    t.output = ""; t.loading = false;
+    await refreshTerminalView(seq);
+  } catch (e) {
+    if (seq !== t.seq) return;
+    t.loading = false; t.error = api.featureNotice(e);
+  }
+  terminalRender();
+}
+
+async function refreshTerminalView(seq) {
+  const t = S.terminal;
+  const srv = terminalServer();
+  if (!srv || !t.sessionId) return;
+  const mySeq = seq != null ? seq : t.seq;
+  try {
+    const res = await api.mcpCall(srv.url, srv.headers, "manage_terminal", { method: "view", session_id: t.sessionId });
+    if (mySeq !== t.seq) return;
+    if (res.isError) { t.error = A.toolResultText(res.content).slice(0, 300); terminalRender(); return; }
+    const v = TERM.parseTerminalView(res.content);
+    if (v) {
+      if (v.terminals.length) t.sessions = v.terminals;
+      if (v.session_id) t.sessionId = v.session_id;
+      t.output = v.output;
+      t.error = "";
+    }
+  } catch (e) {
+    if (mySeq !== t.seq) return;
+    t.error = api.featureNotice(e);
+  }
+  // Update only the output node while polling so the input keeps focus.
+  const node = $("term-output");
+  if (node && S.panelTab === "terminal") {
+    const stick = node.scrollTop + node.clientHeight >= node.scrollHeight - 40;
+    node.innerHTML = TERM.ansiToHtml(t.output) || '<span class="dim">(no output yet)</span>';
+    if (stick) node.scrollTop = node.scrollHeight;
+  } else {
+    terminalRender();
+  }
+}
+
+async function sendTerminalInput(text) {
+  const t = S.terminal;
+  const srv = terminalServer();
+  if (!srv || !t.sessionId || !text) return;
+  try {
+    const res = await api.mcpCall(srv.url, srv.headers, "manage_terminal", { method: "update", session_id: t.sessionId, input: text });
+    if (res.isError) { t.error = A.toolResultText(res.content).slice(0, 300); terminalRender(); return; }
+    setTimeout(() => refreshTerminalView(), 200);
+  } catch (e) {
+    t.error = api.featureNotice(e); terminalRender();
+  }
+}
+
+async function closeTerminal() {
+  const t = S.terminal;
+  const srv = terminalServer();
+  if (!srv || !t.sessionId) return;
+  try {
+    await api.mcpCall(srv.url, srv.headers, "manage_terminal", { method: "delete", session_id: t.sessionId });
+  } catch { /* best-effort */ }
+  t.sessionId = null; t.output = ""; t.sessions = []; t.seq++;
+  terminalRender();
+}
+
+// Poll the active terminal only while its panel is visible.
+function syncTerminalPoll() {
+  const t = S.terminal;
+  const want = S.panelTab === "terminal" && !!t.sessionId && mcpAvailable();
+  if (want && !t.poll) t.poll = setInterval(() => { if (!document.hidden) refreshTerminalView(); }, 1000);
+  else if (!want && t.poll) { clearInterval(t.poll); t.poll = null; }
+}
+
+// ---------------------------------------------------------------- browser panel
+// Open-Terminal Browser viewer (manage_browser create/screenshot/view/delete).
+
+function browserServer() {
+  const servers = S.mcpServers.filter((s) => s.enabled !== false);
+  if (!servers.length) return null;
+  const b = S.browser;
+  if (!b.serverId || !servers.some((s) => s.id === b.serverId)) b.serverId = servers[0].id;
+  return servers.find((s) => s.id === b.serverId) || null;
+}
+
+function panelBrowser() {
+  const b = S.browser;
+  const gate = !mcpAvailable()
+    ? (remoteOnly()
+        ? `<p class="cast-warning">The browser needs the built-in TabbyAPI server (${S.customOnly ? "Custom API" : "BeaverNet-only"} mode is text chat).</p>`
+        : S.feat && !S.feat.mcp
+          ? `<p class="cast-warning">The MCP bridge is disabled on this server (mcp.enable).</p>`
+          : `<p class="cast-warning">Your key lacks MCP access — an admin can grant it on the console's Keys tab.</p>`)
+    : "";
+  const servers = S.mcpServers.filter((s) => s.enabled !== false);
+  if (!servers.length) {
+    return `<h4>Browser</h4>${gate}<div class="empty">No MCP servers connected.</div>
+      <p class="dim small">Add an Open-Terminal MCP server in the Tools tab to open a browser here.</p>
+      <button class="secondary small" id="br-goto-tools">Open Tools tab</button>`;
+  }
+  const srv = browserServer();
+  const opts = servers.map((s) => `<option value="${s.id}" ${s.id === b.serverId ? "selected" : ""}>${h(s.name)}</option>`).join("");
+  const tabOpts = b.tabs.map((t) => `<option value="${h(t.session_id)}" ${t.session_id === b.sessionId ? "selected" : ""}>${h(t.title || t.url || t.session_id.slice(0, 8))}</option>`).join("");
+  const view = b.loading
+    ? `<div class="empty">Loading…</div>`
+    : b.error
+      ? `<div class="cast-warning">${h(b.error)}</div>`
+      : b.shot
+        ? `<div class="br-shotwrap"><img class="br-shot" src="${h(b.shot)}" alt="browser screenshot" title="Click to enlarge"></div>`
+        : `<div class="empty">Open a URL to see the page.</div>`;
+  return `
+    <h4>Browser</h4>
+    <p class="dim small">A Chrome tab on the MCP server (Open-Terminal <span class="mono">manage_browser</span>), shared with the assistant. Open a URL and view screenshots.</p>
+    ${gate}
+    <label>MCP server</label>
+    <select id="br-server" ${mcpAvailable() ? "" : "disabled"}>${opts}</select>
+    <div class="br-urlrow">
+      <input id="br-url" class="mono" value="${h(b.url)}" placeholder="https://example.com" spellcheck="false">
+      <button class="primary small" id="br-open" ${mcpAvailable() ? "" : "disabled"}>Open</button>
+      ${b.sessionId ? `<button class="secondary small" id="br-refresh" title="Refresh screenshot">⟳</button>
+      <button class="danger small" id="br-close" title="Close this tab">Close</button>` : ""}
+    </div>
+    ${b.tabs.length ? `<label>Open tabs</label><select id="br-tab">${tabOpts}</select>` : ""}
+    ${b.title ? `<div class="dim small br-title">${h(b.title)}${b.url ? ` — <span class="mono">${h(b.url)}</span>` : ""}</div>` : ""}
+    ${view}`;
+}
+
+function browserRender() {
+  if (isAgentMode() && S.panelTab === "browser") renderPanel();
+}
+
+async function openBrowser(url) {
+  const b = S.browser;
+  const srv = browserServer();
+  if (!srv) { b.error = "Select an MCP server first."; browserRender(); return; }
+  if (!/^https?:\/\//i.test(url)) { b.error = "Enter an http or https URL."; browserRender(); return; }
+  const seq = ++b.seq;
+  b.loading = true; b.error = ""; b.url = url; browserRender();
+  try {
+    const tools = await terminalToolList(srv);
+    if (!tools.some((x) => x && x.name === "manage_browser")) throw new Error(`"${srv.name}" does not expose manage_browser (Open-Terminal browser).`);
+    const res = await api.mcpCall(srv.url, srv.headers, "manage_browser", { method: "create", url });
+    if (seq !== b.seq) return;
+    if (res.isError) throw new Error(A.toolResultText(res.content).slice(0, 300));
+    const created = BRW.parseBrowserCreate(res.content);
+    b.sessionId = (created && created.session_id) || null;
+    b.title = (created && created.title) || "";
+    b.loading = false;
+    await refreshBrowserView(seq);
+    await refreshBrowserShot(seq);
+  } catch (e) {
+    if (seq !== b.seq) return;
+    b.loading = false; b.error = api.featureNotice(e);
+  }
+  browserRender();
+}
+
+async function refreshBrowserView(seq) {
+  const b = S.browser;
+  const srv = browserServer();
+  if (!srv) return;
+  const mySeq = seq != null ? seq : b.seq;
+  try {
+    const res = await api.mcpCall(srv.url, srv.headers, "manage_browser", { method: "view", session_id: b.sessionId });
+    if (mySeq !== b.seq) return;
+    if (!res.isError) {
+      const v = BRW.parseBrowserView(res.content);
+      if (v) {
+        b.tabs = v.tabs;
+        if (!b.sessionId && v.tabs.length) b.sessionId = (v.tabs.find((t) => t.active) || v.tabs[0]).session_id;
+        if (v.url) b.url = v.url;
+        if (v.title) b.title = v.title;
+      }
+    }
+  } catch { /* non-fatal */ }
+}
+
+async function refreshBrowserShot(seq) {
+  const b = S.browser;
+  const srv = browserServer();
+  if (!srv || !b.sessionId) return;
+  const mySeq = seq != null ? seq : b.seq;
+  try {
+    const res = await api.mcpCall(srv.url, srv.headers, "manage_browser", { method: "screenshot", session_id: b.sessionId });
+    if (mySeq !== b.seq) return;
+    if (res.isError) { b.error = A.toolResultText(res.content).slice(0, 300); browserRender(); return; }
+    const img = BRW.browserScreenshot(res.content);
+    if (img) { b.shot = img; b.error = ""; }
+  } catch (e) {
+    if (mySeq !== b.seq) return;
+    b.error = api.featureNotice(e);
+  }
+  browserRender();
+}
+
+async function closeBrowser() {
+  const b = S.browser;
+  const srv = browserServer();
+  if (!srv || !b.sessionId) return;
+  try {
+    await api.mcpCall(srv.url, srv.headers, "manage_browser", { method: "delete", session_id: b.sessionId });
+  } catch { /* best-effort */ }
+  b.sessionId = null; b.shot = null; b.tabs = []; b.title = ""; b.seq++;
+  browserRender();
+}
+
 // ---------------------------------------------------------------- dice tool
 
 function toggleDiceTray() {
@@ -4085,15 +4388,15 @@ const PANEL_TABS = [
 ];
 
 const ASSISTANT_PANEL_TABS = [
-  ["system", "System"], ["knowledge", "Knowledge"], ["tools", "Tools"], ["files", "Files"], ["samplers", "Samplers"],
-  ["provider", "Provider"], ["advanced", "Advanced"],
+  ["system", "System"], ["knowledge", "Knowledge"], ["tools", "Tools"], ["files", "Files"], ["terminal", "Terminal"],
+  ["browser", "Browser"], ["samplers", "Samplers"], ["provider", "Provider"], ["advanced", "Advanced"],
 ];
 
 // Agentic workspace: one cohesive "Agent" setup tab (endpoint + persona + tools
 // + knowledge + rounds), a Subagents manager, then the shared tool/file panels.
 const AGENTIC_PANEL_TABS = [
   ["agent", "Agent"], ["subagents", "Subagents"], ["tools", "Tools"], ["knowledge", "Knowledge"],
-  ["files", "Files"], ["samplers", "Samplers"], ["advanced", "Advanced"],
+  ["files", "Files"], ["terminal", "Terminal"], ["browser", "Browser"], ["samplers", "Samplers"], ["advanced", "Advanced"],
 ];
 
 function renderPanel() {
@@ -4118,10 +4421,11 @@ function renderPanel() {
     scene: panelScene, cast: panelCast, rpg: panelRpg, samplers: panelSamplers, rules: panelRules,
     lore: panelLore, knowledge: panelKnowledge, images: panelImages, voice: panelVoice, provider: panelProvider,
     advanced: panelAdvanced, system: panelSystem, tools: panelTools, files: panelFiles,
-    agent: panelAgent, subagents: panelSubagents,
+    agent: panelAgent, subagents: panelSubagents, terminal: panelTerminal, browser: panelBrowser,
   };
   body.innerHTML = renderers[S.panelTab]();
   bindPanel(body);
+  syncTerminalPoll();
 }
 
 // Agentic "Agent" tab — one cohesive setup surface: endpoint/model, persona,
@@ -6052,6 +6356,62 @@ function bindPanel(body) {
     const sub = S.subagents.find((s) => s.id === cb.dataset.subEnable);
     if (sub) { sub.enabled = cb.checked; await saveSubagents(); }
   }));
+  // Terminal panel (Open-Terminal manage_terminal over the MCP bridge).
+  on("term-goto-tools", () => { S.panelTab = "tools"; renderPanel(); });
+  const termServerSel = body.querySelector("#term-server");
+  if (termServerSel) termServerSel.addEventListener("change", () => {
+    S.terminal.serverId = termServerSel.value;
+    S.terminal.sessionId = null; S.terminal.sessions = []; S.terminal.output = ""; S.terminal.error = ""; S.terminal.seq++;
+    terminalRender();
+  });
+  on("term-open", () => openTerminal());
+  on("term-refresh", () => refreshTerminalView());
+  on("term-close", () => closeTerminal());
+  const termSessSel = body.querySelector("#term-session");
+  if (termSessSel) termSessSel.addEventListener("change", () => {
+    S.terminal.sessionId = termSessSel.value; S.terminal.output = ""; S.terminal.seq++;
+    terminalRender(); refreshTerminalView();
+  });
+  const termInput = body.querySelector("#term-input");
+  const sendTerm = () => {
+    if (!termInput) return;
+    const v = termInput.value;
+    if (!v) return;
+    termInput.value = "";
+    sendTerminalInput(v + "\r");
+  };
+  on("term-send", sendTerm);
+  if (termInput) termInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); sendTerm(); }
+  });
+  body.querySelectorAll("[data-termkey]").forEach((b) => b.addEventListener("click", () => {
+    sendTerminalInput(TERM.TERM_KEYS[b.dataset.termkey] || "");
+  }));
+  // Browser panel (Open-Terminal manage_browser over the MCP bridge).
+  on("br-goto-tools", () => { S.panelTab = "tools"; renderPanel(); });
+  const brServerSel = body.querySelector("#br-server");
+  if (brServerSel) brServerSel.addEventListener("change", () => {
+    S.browser.serverId = brServerSel.value;
+    S.browser.sessionId = null; S.browser.tabs = []; S.browser.shot = null; S.browser.title = ""; S.browser.error = ""; S.browser.seq++;
+    browserRender();
+  });
+  const brUrl = body.querySelector("#br-url");
+  const openBr = () => { if (brUrl) openBrowser(brUrl.value.trim()); };
+  on("br-open", openBr);
+  if (brUrl) brUrl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); openBr(); } });
+  on("br-refresh", async () => { await refreshBrowserView(); await refreshBrowserShot(); });
+  on("br-close", () => closeBrowser());
+  const brTabSel = body.querySelector("#br-tab");
+  if (brTabSel) brTabSel.addEventListener("change", async () => {
+    S.browser.sessionId = brTabSel.value; S.browser.shot = null; S.browser.seq++;
+    browserRender();
+    await refreshBrowserView(); await refreshBrowserShot();
+  });
+  const brShot = body.querySelector(".br-shot");
+  if (brShot) brShot.addEventListener("click", () => {
+    modal(`<div class="tool-img-view"><img src="${h(brShot.src)}" alt="browser screenshot">
+      <div class="modal-actions"><button class="secondary" data-close>Close</button></div></div>`, { wide: true });
+  });
   body.querySelectorAll(".mcp-test").forEach((b) => b.addEventListener("click", async () => {
     const srv = S.mcpServers.find((s) => s.id === b.dataset.id);
     if (!srv) return;
