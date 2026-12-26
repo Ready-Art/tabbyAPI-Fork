@@ -109,6 +109,75 @@ def _partial_closer_len(buf: str) -> int:
     return hold
 
 
+_ASSISTANT = "<|start|>assistant"
+_MESSAGE = "<|message|>"
+_MARKERS = ("<|start|>", " to=") + _CLOSERS
+# Upper bound on a retained partial header: " to=" + recipient + "<|message|>".
+# Recipients are channel names / tool names, so this is generous; it exists to make
+# the retained tail O(1) regardless of what the payload contains.
+_MAX_HEADER_TAIL = 512
+
+
+def _viable_header_tail(rest: str, need_to: bool) -> bool:
+    """Can ``rest`` still grow into the remainder of a channel header?
+
+    The recipient is ``[^<]*``, so a candidate dies as soon as a '<' appears that
+    cannot begin '<|message|>'. That is what makes the hold bounded on real tool
+    payloads (HTML/JSON are full of '<')."""
+    if need_to:
+        rest = rest.lstrip()
+        if "to=".startswith(rest):
+            return True
+        if not rest.startswith("to="):
+            return False
+        rest = rest[3:]
+    lt = rest.find("<")
+    return lt == -1 or _MESSAGE.startswith(rest[lt:])
+
+
+def _partial_marker_len(buf: str) -> int:
+    """Longest suffix of buf that is a PROPER prefix of a boundary marker.
+
+    Covers markers split across chunks ("<|st", " t", "<|eo") -- without this a
+    partial opener is dropped as preamble and the channel is never recognised."""
+    hold = 0
+    n = len(buf)
+    for m in _MARKERS:
+        for k in range(min(len(m) - 1, n), hold, -1):
+            if buf.endswith(m[:k]):
+                hold = k
+                break
+    return hold
+
+
+def _partial_header_len(buf: str) -> int:
+    """Longest suffix of buf that could still grow into a channel boundary.
+
+    Two parts, both O(1)-bounded: a proper prefix of a marker, and a COMPLETE
+    marker start whose header is still viable (recipient is ``[^<]*``, so it dies
+    at the first '<' that cannot begin '<|message|>'), capped at _MAX_HEADER_TAIL.
+
+    Replaces holding everything from the FIRST '<|start|>' / LAST ' to=' with no
+    viability test and no cap, which could retain an unbounded tail: safe == 0,
+    nothing emitted, buf growing every chunk, and every later feed re-scanning the
+    whole accumulated body with find/rfind plus the header regex."""
+    n = len(buf)
+    hold = _partial_marker_len(buf)
+    p = buf.rfind(" to=")
+    if p != -1 and n - p <= _MAX_HEADER_TAIL \
+            and _viable_header_tail(buf[p + 4:], False):
+        hold = max(hold, n - p)
+    p = buf.rfind("<|start|>")
+    if p != -1 and n - p <= _MAX_HEADER_TAIL:
+        tail = buf[p:]
+        if _ASSISTANT.startswith(tail):
+            hold = max(hold, n - p)
+        elif tail.startswith(_ASSISTANT) \
+                and _viable_header_tail(tail[len(_ASSISTANT):], True):
+            hold = max(hold, n - p)
+    return hold
+
+
 class MuseChannelParser:
     """Stateful parser for the FULL Muse channel stream (reasoning + content + tools).
 
@@ -145,72 +214,63 @@ class MuseChannelParser:
         self.in_body = True
 
     def feed(self, text: str):
-        self.buf += text
+        # Work on a LOCAL buffer: `self.buf += text` is an attribute concat, which
+        # CPython cannot do in place (refcount > 1), so it copies the whole retained
+        # buffer on every chunk. With a bounded tail that is cheap; keeping it local
+        # makes the cost independent of how the attribute is referenced.
+        buf = self.buf + text
         reasoning_out: list[str] = []
         content_out: list[str] = []
         tool_out: list[str] = []
 
-        while self.buf:
+        while buf:
             if not self.in_body:
-                m = _HEADER.search(self.buf)
+                m = _HEADER.search(buf)
                 if not m:
-                    # No complete header yet. Keep from the EARLIEST potential header
-                    # start ("<|start|>" or " to=") so a header split across chunks is
-                    # not truncated; discard only preamble before it.
-                    starts = [p for p in (self.buf.find("<|start|>"),
-                                          self.buf.find(" to=")) if p >= 0]
-                    if starts:
-                        cut = min(starts)
-                        if cut > 0:
-                            self.buf = self.buf[cut:]
-                    else:
-                        # No header start visible: retain a tail that could begin one
-                        # (partial "<|start|>" or " to="), drop the rest.
-                        keep = max(self.buf.rfind("<"), self.buf.rfind(" "))
-                        if keep > 0:
-                            self.buf = self.buf[keep:]
+                    # No complete header yet: retain only a tail that could still
+                    # BECOME one (bounded, viability-checked). Anything before it is
+                    # preamble and is dropped, as before.
+                    keep = _partial_header_len(buf)
+                    buf = buf[len(buf) - keep:] if keep else ""
                     break
-                self._emit(self.buf[: m.start()], reasoning_out, content_out, tool_out)
-                self.buf = self.buf[m.end():]
+                self._emit(buf[: m.start()], reasoning_out, content_out, tool_out)
+                buf = buf[m.end():]
                 self._start_channel(m.group(1))
                 continue
 
             # in_body: the channel ends at the earliest closer OR next channel header.
             c_idx, c_len = -1, 0
             for c in _CLOSERS:
-                p = self.buf.find(c)
+                p = buf.find(c)
                 if p != -1 and (c_idx == -1 or p < c_idx):
                     c_idx, c_len = p, len(c)
-            hm = _HEADER.search(self.buf)
+            hm = _HEADER.search(buf)
             h_idx = hm.start() if hm else -1
 
             if c_idx != -1 and (h_idx == -1 or c_idx <= h_idx):
-                self._emit(self.buf[:c_idx], reasoning_out, content_out, tool_out)
-                self.buf = self.buf[c_idx + c_len:]
+                self._emit(buf[:c_idx], reasoning_out, content_out, tool_out)
+                buf = buf[c_idx + c_len:]
                 self.in_body = False
                 self.recipient = None
                 continue
             if hm:
-                self._emit(self.buf[:h_idx], reasoning_out, content_out, tool_out)
-                self.buf = self.buf[hm.end():]
+                self._emit(buf[:h_idx], reasoning_out, content_out, tool_out)
+                buf = buf[hm.end():]
                 self._start_channel(hm.group(1))
                 continue
 
-            # Neither boundary yet: emit the safe prefix, holding back a possible
-            # partial closer or partial next header.
-            hold = _partial_closer_len(self.buf)
-            nxt = self.buf.find("<|start|>")
-            if nxt != -1:
-                hold = max(hold, len(self.buf) - nxt)
-            to = self.buf.rfind(" to=")
-            if to != -1:
-                hold = max(hold, len(self.buf) - to)
-            safe = len(self.buf) - hold
+            # Neither boundary yet: emit the safe prefix, holding back only a tail
+            # that could still become a closer or a header. Both are O(1)-bounded, so
+            # the retained buffer -- and therefore the per-chunk scan cost -- cannot
+            # grow with the length of the tool payload.
+            hold = _partial_header_len(buf)
+            safe = len(buf) - hold
             if safe > 0:
-                self._emit(self.buf[:safe], reasoning_out, content_out, tool_out)
-                self.buf = self.buf[safe:]
+                self._emit(buf[:safe], reasoning_out, content_out, tool_out)
+                buf = buf[safe:]
             break
 
+        self.buf = buf
         return "".join(reasoning_out), "".join(content_out), "".join(tool_out)
 
     def flush(self):
