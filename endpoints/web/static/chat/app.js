@@ -1956,6 +1956,7 @@ function assistantMsgHtml(m, isLastAssistant) {
         <button class="icon-btn act-copy" data-id="${m.id}" title="Copy">⧉</button>
         <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
         <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
+        ${!S.streaming ? `<button class="icon-btn act-fork" data-id="${m.id}" title="Fork — new chat with the history up to this reply">⑂</button>` : ""}
         ${isLastAssistant && !S.streaming ? `<button class="icon-btn act-regen" data-id="${m.id}" title="Regenerate">↻</button>` : ""}
         ${isLastAssistant && !S.streaming && m.content ? `<button class="icon-btn act-continue" data-id="${m.id}" title="Continue this reply">⏵</button>` : ""}
       </div>`;
@@ -2019,6 +2020,7 @@ function msgHtml(m, isLastAssistant) {
           <button class="icon-btn act-copy" data-id="${m.id}" title="Copy">⧉</button>
           <button class="icon-btn act-edit" data-id="${m.id}" title="Edit">✎</button>
           <button class="icon-btn act-del" data-id="${m.id}" title="Delete">🗑</button>
+          ${!S.streaming ? `<button class="icon-btn act-fork" data-id="${m.id}" title="Fork — new chat with the history up to this reply">⑂</button>` : ""}
           ${isLastAssistant && !S.streaming ? `<button class="icon-btn act-regen" data-id="${m.id}" title="Regenerate">↻</button>` : ""}
           ${isLastAssistant && !S.streaming && m.content ? `<button class="icon-btn act-continue" data-id="${m.id}" title="Continue this reply">⏵</button>` : ""}
         </div>`
@@ -2127,6 +2129,7 @@ function bindMessageActions(box) {
   box.querySelectorAll(".act-del").forEach((b) => b.addEventListener("click", () => deleteMessage(b.dataset.id)));
   box.querySelectorAll(".act-regen").forEach((b) => b.addEventListener("click", () => regenerate()));
   box.querySelectorAll(".act-continue").forEach((b) => b.addEventListener("click", () => continueReply()));
+  box.querySelectorAll(".act-fork").forEach((b) => b.addEventListener("click", () => forkChat(b.dataset.id)));
   box.querySelectorAll(".choice-opt").forEach((b) => b.addEventListener("click", () => chooseOption(b.dataset.choice)));
   box.querySelectorAll(".tool-images img").forEach((img) => img.addEventListener("click", () => {
     modal(
@@ -2147,6 +2150,22 @@ function bindMessageActions(box) {
     if (!path) { toast("No file path in this tool result.", "warn"); return; }
     openInFiles(target.serverId, path);
   }));
+}
+
+// Fork a chat at a reply: create a fresh top-level chat carrying the entire
+// history up to and including that reply, with the same characters / books /
+// persona / settings. The source chat is untouched. Works in every mode — the
+// whole record is cloned, so mode-specific fields survive. Message ids are
+// regenerated; internal tool-call ids are preserved so tool chips/results link.
+async function forkChat(atMessageId) {
+  const chat = S.chat;
+  if (!chat || S.streaming) return;
+  const fork = A.forkChatRecord(chat, atMessageId, store.uid, Date.now());
+  if (!fork) return;
+  await store.put("chats", fork);
+  S.chats.unshift(fork);
+  await openChat(fork.id);
+  toast("Forked — a new chat carries the history up to that reply.", "ok", 5000);
 }
 
 function updateStreamingNode(m) {

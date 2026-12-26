@@ -571,6 +571,34 @@ export function isRestServer(srv) {
   return !!srv && srv.kind === "rest";
 }
 
+// ---------------------------------------------------------------- chat fork
+// Build a forked chat record: a fresh top-level chat carrying the source's full
+// config (characters/books/persona/settings/world/… — whatever the record holds,
+// so it works in every mode) and the history up to AND INCLUDING the reply
+// `atMessageId`. The source is never mutated. Message ids are regenerated via
+// the injected uid(); internal tool-call ids are preserved so tool chips and
+// results still link. Compaction/auto-continuation counters reset (they described
+// the source's full history). Pure — uid/now injected for Node testing.
+// Returns the new record, or null when the message isn't found.
+export function forkChatRecord(chat, atMessageId, uid, now) {
+  if (!chat || !Array.isArray(chat.messages)) return null;
+  const idx = chat.messages.findIndex((m) => m && m.id === atMessageId);
+  if (idx < 0) return null;
+  const kept = chat.messages.slice(0, idx + 1).map((m) => ({ ...JSON.parse(JSON.stringify(m)), id: uid() }));
+  const fork = JSON.parse(JSON.stringify(chat));
+  fork.id = uid();
+  fork.title = (chat.title || "Chat") + " — fork";
+  fork.parentId = null; // a fresh top-level chat, not a story-continuation sub-chat
+  fork.createdAt = now;
+  fork.updatedAt = now;
+  fork.messages = kept;
+  fork.lastCompactTs = 0;
+  fork.lastCompactTokens = 0;
+  fork.turnsSinceCompact = 0;
+  fork.autoContinueDisabled = false;
+  return fork;
+}
+
 // ---------------------------------------------------------------- code-edit diffs
 // The agent's file edits (write_file / edit_file / str_replace / apply_patch)
 // show in the tool card as a unified diff of JUST the change, not the whole
