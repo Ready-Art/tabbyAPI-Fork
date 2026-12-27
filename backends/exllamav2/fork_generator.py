@@ -3880,7 +3880,9 @@ class ExLlamaV2ForkGeneratorAsync:
             if (prefix_ok and m == clen and n_prompt > start
                     and -(self.mtp_window + 1) <= overshoot <= 8
                     and (not self._hybrid or overshoot <= 0)
-                    and max(0, clen - sw) >= pg.cache.window_begs[r]):
+                    and max(0, clen - (getattr(self.tp_group.model.config,
+                                               "sliding_window", 0) or 0))
+                    >= pg.cache.window_begs[r]):
                 # SWA window coverage, not just clen >= wb: the reuse trims to clen
                 # and the prefill's first chunk attends [clen - sw, clen]. When the
                 # live ring just shifted (fill near sw) and overshoot > 0, clen - wb
