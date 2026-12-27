@@ -17,6 +17,7 @@ from backends.embedding.model import EmbeddingGemmaContainer
 from backends.rerank.model import RerankContainer
 from backends.vision.model import Gemma4VisionContainer
 from backends.vision.muse_model import MuseVisionContainer
+from backends.vision.nemochonk_model import NemoVisionContainer
 from common.errors import ContextLengthExceededError, ContextLengthHTTPException
 from common.logger import get_loading_progress_bar
 from common.multimodal import MultimodalEmbeddingWrapper
@@ -424,6 +425,8 @@ async def load_vision_model(model_path: pathlib.Path, **kwargs):
         pass
     if _kind == "muse_glimmer_vision_mmproj":
         new_vision_container = MuseVisionContainer(model_path)
+    elif _kind == "nemochonk_vision_mmproj":
+        new_vision_container = NemoVisionContainer(model_path)
     else:
         new_vision_container = Gemma4VisionContainer(model_path)
     await new_vision_container.load(**kwargs)
