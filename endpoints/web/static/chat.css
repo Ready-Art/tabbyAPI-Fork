@@ -12,7 +12,7 @@
   --bad: #e06c5f;
   --border: #262d3d;
   --radius: 12px;
-  --dialog: #9ecbff;
+  --dialog: #e8b866;
 }
 
 /* ---------- themes (user-selectable via theme.js; dark is the default) ---------- */
@@ -27,7 +27,7 @@
   --warn: #9a7110;
   --bad: #c2453a;
   --border: #d5d9e0;
-  --dialog: #1d5fbf;
+  --dialog: #8a5a12;
 }
 :root[data-theme="winter"] {
   --accent: #2b74b4;
@@ -41,7 +41,7 @@
   --warn: #9a7110;
   --bad: #c2453a;
   --border: #c9d8e8;
-  --dialog: #2b6cb0;
+  --dialog: #8a5a12;
 }
 :root[data-theme="winter"] .brand::after { content: " \2744"; font-size: .85em; opacity: .75; }
 :root[data-theme="light"] .toast, :root[data-theme="winter"] .toast {
