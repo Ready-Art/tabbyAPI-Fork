@@ -2125,11 +2125,15 @@ function renderAssistantHtml(content) {
       ? ` <span class="emo-tag" title="${h(emoKey)}">(${h(emoKey)})</span>` : "";
     return `<strong class="spk"${color ? ` style="color:${color}"` : ""}>${name}</strong>${tag}`;
   });
-  // Quoted dialogue after a speaker tag gets its own color (distinct from
-  // narration prose) so speech is easy to pick out while reading.
+  // Quoted dialogue gets its own color (distinct from narration prose) so speech
+  // is easy to pick out while reading. The speaker head is OPTIONAL: a quote may
+  // follow a **Name** speaker tag OR sit mid-narration with no tag — every quoted
+  // span is highlighted, not just the first one after a speaker tag. The head
+  // (when present) only matches a tag IMMEDIATELY before the quote (whitespace/
+  // colon between), so it never grabs a distant tag across narration.
   html = html.replace(
-    /(<strong class="spk"(?:\s+style="[^"]*")?>[^<]*<\/strong>(?:\s*<span class="emo-tag"[^>]*>[^<]*<\/span>)?)\s*:?\s*&quot;([\s\S]*?)&quot;/g,
-    (match, head, body) => `${head}: <span class="dlg">&quot;${body}&quot;</span>`
+    /(<strong class="spk"(?:\s+style="[^"]*")?>[^<]*<\/strong>(?:\s*<span class="emo-tag"[^>]*>[^<]*<\/span>)?\s*:?\s*)?&quot;([\s\S]*?)&quot;/g,
+    (match, head, body) => `${head || ""}<span class="dlg">&quot;${body}&quot;</span>`
   );
   // Gamer System: [System: ...] notifications render as styled interface boxes
   // (display-only — the raw text the model sees is untouched). The prompt rules
