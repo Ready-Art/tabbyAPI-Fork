@@ -2824,6 +2824,7 @@ function parseToolArgs(raw) {
 // results are permanent records replayed verbatim on the next turn.
 async function generateAssistant() {
   const chat = S.chat;
+  abortAuxPasses();   // interactive reply owns the GPU; cancel any bookkeeping pass
   S.streaming = true;
   S.abort = new AbortController();
   updateSendButton();
@@ -3783,6 +3784,7 @@ function renderPendingRoll() {
 
 async function generate() {
   const chat = S.chat;
+  abortAuxPasses();   // interactive reply owns the GPU; cancel any bookkeeping pass
   // Per-reply scene image (opt-in): generation starts BEFORE the reply text,
   // from the user's action + current scene; it attaches to the reply when done.
   if (chat.settings.imgReplyScene && imageGenAvailable()) startReplyImage(chat);
@@ -4003,6 +4005,7 @@ async function regenerate() {
 async function continueReply() {
   if (S.streaming || !S.chat) return;
   const chat = S.chat;
+  abortAuxPasses();   // interactive reply owns the GPU; cancel any bookkeeping pass
   const asst = chat.messages[chat.messages.length - 1];
   if (!asst || asst.role !== "assistant" || !asst.content || asst.kind === "lore" || asst.kind === "summary" || asst.kind === "dice") {
     toast("Nothing to continue — the last message is not a partial assistant reply.", "warn");
@@ -4093,8 +4096,39 @@ function jsonMode(req) {
   return req;
 }
 
-async function llmOnce(req) {
-  return chatOnceAuto(jsonMode(req));
+async function llmOnce(req, signal) {
+  return chatOnceAuto(jsonMode(req), signal);
+}
+
+// Auxiliary best-effort passes (reputation/RPG bookkeeping, choices, patron,
+// isekai, scene director, title, summary) must never share the GPU with the
+// interactive stream: a concurrent batched decode roughly halves the reply's
+// throughput (reputation on dropped 52 -> 41 t/s). The aux_pass server marker
+// only exempts these from the reprocess-abuse hold — it does not stop them
+// competing for compute. So serialize them: wait for the stream to be idle, run
+// one at a time, and let a new interactive reply abort the in-flight pass so the
+// user's reply always gets the full GPU. Aborted/skipped passes return an empty
+// result (every caller reads resp.choices[0].message and no-ops on empty).
+let auxAbort = null;
+let auxBusy = false;
+function abortAuxPasses() {
+  if (auxAbort) { auxAbort.abort(); auxAbort = null; }
+}
+async function auxOnce(req) {
+  while (S.streaming || auxBusy) await new Promise((r) => setTimeout(r, 250));
+  auxBusy = true;
+  const ctl = new AbortController();
+  auxAbort = ctl;
+  if (S.streaming) { auxBusy = false; auxAbort = null; return { choices: [] }; }
+  try {
+    return await llmOnce(req, ctl.signal);
+  } catch (e) {
+    if (e && e.name === "AbortError") return { choices: [] };
+    throw e;
+  } finally {
+    if (auxAbort === ctl) auxAbort = null;
+    auxBusy = false;
+  }
 }
 
 // Opt-in roleplay choices: one short extra generation grounded in the recent
@@ -4156,7 +4190,7 @@ async function generateChoices(chat) {
     max_tokens: genMaxTokens(1200), temperature: 0.9, top_p: 0.95,
     seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
   };
-  const resp = await llmOnce(req);
+  const resp = await auxOnce(req);
   const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
   const text = (msg && (msg.content || msg.reasoning_content)) || "";
   return CG.parseChoices(text);
@@ -4192,7 +4226,7 @@ async function generateRpgUpdate(chat, asst) {
     max_tokens: genMaxTokens(1200), temperature: 0.3, top_p: 0.95,
     seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
   };
-  const resp = await llmOnce(req);
+  const resp = await auxOnce(req);
   const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
   const text = (msg && (msg.content || msg.reasoning_content)) || "";
   return CG.parseRpgUpdate(text);
@@ -4219,7 +4253,7 @@ async function runPatronPass(chat, forced) {
       max_tokens: genMaxTokens(1200), temperature: 0.9, top_p: 0.95,
       seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
     };
-    const resp = await llmOnce(req);
+    const resp = await auxOnce(req);
     const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
     const text = (msg && (msg.content || msg.reasoning_content)) || "";
     const upd = CG.parsePatronUpdate(text);
@@ -4327,7 +4361,7 @@ async function runIsekaiReveal(chat) {
       max_tokens: genMaxTokens(400), temperature: 0.2, top_p: 0.95,
       seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
     };
-    const resp = await llmOnce(req);
+    const resp = await auxOnce(req);
     const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
     const text = (msg && (msg.content || msg.reasoning_content)) || "";
     const upd = IK.parseIsekaiReveal(text);
@@ -4366,7 +4400,7 @@ async function runIsekaiOpening(chat) {
         max_tokens: genMaxTokens(3000), temperature: 1.0, top_p: 0.95,
         seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort(),
       };
-      const resp = await llmOnce(req);
+      const resp = await auxOnce(req);
       const msg = resp.choices && resp.choices[0] && resp.choices[0].message;
       const text = (msg && (msg.content || msg.reasoning_content)) || "";
       if (!text.trim()) continue;
@@ -4412,7 +4446,7 @@ async function generateTrackedProfile(name, chat, { excerpt = "", role = "" }) {
   };
   const messages = CG.buildTrackMessages(name, ctx, chars.map((c) => CG.fingerprint(c)));
   const req = { messages, max_tokens: genMaxTokens(2500), temperature: 0.7, top_p: 0.95, seed: CG.randomSeedInt(), reasoning_effort: genReasoningEffort() };
-  const resp = await llmOnce(req);
+  const resp = await auxOnce(req);
   const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
   if (!text || !text.trim()) throw new Error("Empty profile reply.");
   return CG.parseTrackedCharacter(text, name);
@@ -4506,7 +4540,7 @@ async function runSceneDirector(chat, sc) {
       reply: reply.content.slice(0, 3500),
     };
     const req = { messages: CG.buildDirectorMessages(ctx), max_tokens: 500, temperature: 0.3, reasoning_effort: genReasoningEffort() };
-    const resp = await llmOnce(req);
+    const resp = await auxOnce(req);
     const text = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content;
     if (!text || !text.trim()) return;
     const decision = CG.parseDirectorDecision(text);
