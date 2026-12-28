@@ -2894,12 +2894,35 @@ class ExLlamaV2ForkGeneratorAsync:
                     # is excluded above: a one-token GDN rewind needs verify staging.
                     restore_pos -= 1
                     pg.truncate_cache(restore_pos)
-                prefill_ids = ids_cpu[:, restore_pos:]
-                xlogger.info(
-                    f"MP MTP prompt cache restore: rewound to prompt boundary "
-                    f"{self._prompt_boundary}, prefilling "
-                    f"{n_prompt - restore_pos} re-rendered/new tokens"
-                )
+                # Full SWA window coverage at the rewind point (same rule as the hot
+                # reuse gate, 2a6f015, and the cold restore): the snapshot's ring
+                # origin (window_beg) can sit ABOVE restore_pos - sw when the ring
+                # shifted in chunks during a reuse prefill, leaving [restore_pos-sw,
+                # window_beg) stale -> the model attends a prior reply's K/V and
+                # copy/pastes it (first regen fine, a later regen after a reuse
+                # prefill repeats). The snapshot only holds [window_beg, boundary),
+                # so it cannot cover that band -- fall back to a clean re-prefill.
+                _sw = getattr(self.tp_group.model.config, "sliding_window", 0) or 0
+                if not self._hybrid and max(0, restore_pos - _sw) < pg.cache.window_beg:
+                    pg.mtp_reset_cache()
+                    restored = False
+                    restore_pos = 0
+                    start = 0
+                    prefill_ids = ids_cpu
+                    cold_partial = True   # decision made: skip the hot partial block below
+                    self._cache_valid = False
+                    self._reprocess_gate(n_prompt, "boundary restore SWA window uncovered", job=job)
+                    xlogger.info(
+                        "MP MTP prompt cache restore: boundary snapshot leaves the SWA "
+                        "window uncovered at the rewind point; full re-prefill"
+                    )
+                else:
+                    prefill_ids = ids_cpu[:, restore_pos:]
+                    xlogger.info(
+                        f"MP MTP prompt cache restore: rewound to prompt boundary "
+                        f"{self._prompt_boundary}, prefilling "
+                        f"{n_prompt - restore_pos} re-rendered/new tokens"
+                    )
             else:
                 if prefix_ok:
                     why = (f"cache overshoot {overshoot} outside "
