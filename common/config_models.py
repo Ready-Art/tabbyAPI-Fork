@@ -1768,6 +1768,35 @@ class WebConfig(BaseConfigModel):
         "#e8a33d",
         description="Accent color for the page theme, hex #rrggbb (default: #e8a33d).",
     )
+    background_video: Optional[str] = Field(
+        "",
+        description=(
+            "Landing page background video (default: empty = the bundled ReadyArt\n"
+            "scene loop). Set to 'off' for no video (the poster still shows instead),\n"
+            "or to a video path/URL to use your own, e.g. /web/static/bg/my.mp4.\n"
+            "The page CSP only allows same-origin media, so host the file on this\n"
+            "server (drop it under endpoints/web/static/). Landing page only —\n"
+            "chat and admin are unaffected."
+        ),
+    )
+    background_poster: Optional[str] = Field(
+        "",
+        description=(
+            "Poster/fallback still for the landing background (default: empty = the\n"
+            "bundled poster). Shown while the video loads, on reduced-motion/small\n"
+            "screens, and as the static background when background_video is 'off'.\n"
+            "Same-origin path/URL, e.g. /web/static/bg/my.webp."
+        ),
+    )
+    logo: Optional[str] = Field(
+        "",
+        description=(
+            "Landing page logo image (default: empty = the bundled ReadyArt mark).\n"
+            "Shown in the header brand and used as the favicon. Same-origin path/URL,\n"
+            "e.g. /web/static/icons/mylogo.png (the page CSP only allows same-origin\n"
+            "images). Landing page only — chat and admin are unaffected."
+        ),
+    )
     footer: Optional[str] = Field(
         "",
         description="Optional footer text on the landing page (default: empty). Plain text.",

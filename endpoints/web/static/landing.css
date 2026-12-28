@@ -30,7 +30,10 @@
    background paints ABOVE negative-z fixed layers (CSS paint order), hiding
    them. Keep html's --bg as the canvas, make the body transparent. */
 body.landing { background: transparent; }
-.bg-scene { position: fixed; inset: 0; z-index: -2; pointer-events: none; overflow: hidden; }
+.bg-scene {
+  position: fixed; inset: 0; z-index: -2; pointer-events: none; overflow: hidden;
+  --bg-poster: url("/web/static/bg/readyart-poster.webp");
+}
 .bg-video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .bg-scene::after {
   content: ""; position: absolute; inset: 0;
@@ -41,11 +44,11 @@ body.landing { background: transparent; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bg-video { display: none; }
-  .bg-scene { background: url("/web/static/bg/readyart-poster.webp") center / cover no-repeat; }
+  .bg-scene { background: var(--bg-poster) center / cover no-repeat; }
 }
 @media (max-width: 700px) {
   .bg-video { display: none; }
-  .bg-scene { background: url("/web/static/bg/readyart-poster.webp") center / cover no-repeat; }
+  .bg-scene { background: var(--bg-poster) center / cover no-repeat; }
 }
 .bg-aurora { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
 .bg-aurora::before {

@@ -1040,6 +1040,23 @@ web:
   # Accent color for the page theme, hex #rrggbb (default: #e8a33d).
   accent_color: '#e8a33d'
 
+  # Landing page background video (default: empty = bundled ReadyArt scene loop).
+  # 'off' = no video (the poster still shows instead); or a same-origin video
+  # path/URL to use your own, e.g. /web/static/bg/my.mp4 (drop the file under
+  # endpoints/web/static/ — the page CSP only allows same-origin media).
+  # Landing page only; chat and admin are unaffected.
+  background_video: ''
+
+  # Poster/fallback still for the landing background (default: empty = bundled
+  # poster). Shown while the video loads, on reduced-motion/small screens, and
+  # as the static background when background_video is 'off'. Same-origin path/URL.
+  background_poster: ''
+
+  # Landing page logo image (default: empty = bundled ReadyArt mark). Shown in
+  # the header brand and used as the favicon. Same-origin path/URL, e.g.
+  # /web/static/icons/mylogo.png. Landing page only; chat and admin unaffected.
+  logo: ''
+
   # Optional footer text on the landing page (default: empty). Plain text.
   footer: ''
 

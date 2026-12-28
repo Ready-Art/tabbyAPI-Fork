@@ -452,6 +452,38 @@ function renderInfo(d) {
     const fg = accentFg(d.page.accent_color);
     if (fg) document.documentElement.style.setProperty("--accent-fg", fg);
   }
+
+  // Configurable background scene (web.background_video / web.background_poster).
+  const scene = document.querySelector(".bg-scene");
+  const bgVideo = $("bg-video");
+  if (scene && bgVideo) {
+    const poster = ((d.page.background_poster || "").trim() || "/web/static/bg/readyart-poster.webp").replace(/"/g, '\\"');
+    scene.style.setProperty("--bg-poster", `url("${poster}")`);
+    bgVideo.poster = poster;
+    const v = (d.page.background_video || "").trim();
+    if (v.toLowerCase() === "off") {
+      bgVideo.pause();
+      bgVideo.hidden = true;
+      scene.style.background = "var(--bg-poster) center / cover no-repeat";
+    } else {
+      scene.style.background = "";
+      const src = v || "/web/static/bg/readyart-bg.mp4";
+      const source = bgVideo.querySelector("source");
+      if (source.getAttribute("src") !== src) {
+        source.setAttribute("src", src);
+        bgVideo.load();
+        bgVideo.play().catch(() => {});
+      }
+    }
+  }
+
+  // Configurable logo (web.logo) — header brand + favicon.
+  if (d.page.logo) {
+    const logo = $("brand-logo");
+    if (logo) logo.src = d.page.logo;
+    const fav = $("favicon");
+    if (fav) fav.href = d.page.logo;
+  }
   if (d.page.announcement) {
     $("announcement").textContent = d.page.announcement;
     $("announcement").hidden = false;
