@@ -322,6 +322,17 @@ async def apply_chat_template(data: ChatCompletionRequest):
     # Locally store tools dict
     tools = data.model_dump()["tools"]
 
+    # Continue the final partial assistant message (vLLM-style continue_final_message):
+    # no fresh generation prompt, and the assistant-turn closer is stripped after
+    # rendering so generation appends to the partial content instead of starting a
+    # new reply. Requires the last message to be assistant.
+    if data.continue_final_message:
+        if not data.messages or data.messages[-1].role != "assistant":
+            raise HTTPException(
+                400, "continue_final_message requires the last message to have role='assistant'."
+            )
+        data.add_generation_prompt = False
+
     try:
         data.template_vars.update(
             {
@@ -404,6 +415,15 @@ async def apply_chat_template(data: ChatCompletionRequest):
             # reasoning_budget_start_open so the budget counts from token 1.
             if not prompt.endswith(opener):
                 prompt += opener
+
+        # continue_final_message: strip the template's assistant-turn closer so the
+        # prompt ends at the partial content and generation continues that message
+        # (the templates otherwise render a final assistant message as a closed turn).
+        if data.continue_final_message:
+            for closer in getattr(mc, "continuation_closers", []):
+                if closer and prompt.endswith(closer):
+                    prompt = prompt[: -len(closer)]
+                    break
 
         return prompt, mm_embeddings
 

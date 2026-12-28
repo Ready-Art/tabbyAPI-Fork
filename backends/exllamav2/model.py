@@ -1027,6 +1027,10 @@ class ExllamaV2Container(BaseModelContainer):
         # a nudge message and let the model answer. 0 = off (default).
         self.reasoning_budget_tokens = unwrap(kwargs.get("reasoning_budget_tokens"), 0)
         self.reasoning_budget_message = unwrap(kwargs.get("reasoning_budget_message"), "")
+        # Trailing assistant-turn closer(s) the chat template appends to a final
+        # assistant message. continue_final_message strips the matching suffix so
+        # the prompt ends at the partial content (true continuation). Per family.
+        self.continuation_closers: list = []
 
         # Gemma-4 conveniences: its reasoning channel is <|channel>thought\n ...
         # <channel|> (enabled via <|think|> in the system turn, which the model's
@@ -1057,6 +1061,9 @@ class ExllamaV2Container(BaseModelContainer):
             if not self.tool_format:
                 self.tool_format = "gemma4"
                 xlogger.info("Gemma-4 detected: defaulting tool_format to 'gemma4'.")
+            # A final assistant turn is closed with '<turn|>\n'; strip it for
+            # continue_final_message so generation appends to the partial content.
+            self.continuation_closers = ["<turn|>\n", "<turn|>"]
 
         # Qwen3.5/3.8 conveniences: native tool calls use the pseudo-XML
         # tool_call / function= / parameter= syntax (the 'qwen3_5' format),
@@ -1146,6 +1153,10 @@ class ExllamaV2Container(BaseModelContainer):
             if not self.tool_format:
                 self.tool_format = "muse"
                 xlogger.info("Muse-Glimmer detected: defaulting tool_format to 'muse'.")
+            # A final assistant message closes with '<|eot|>' (recipient=user,
+            # end_turn) or '<|eom|>' (self/commentary); strip it for
+            # continue_final_message so generation appends to the partial content.
+            self.continuation_closers = ["<|eot|>", "<|eom|>"]
 
         # Return the created instance
         return self

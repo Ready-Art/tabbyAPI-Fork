@@ -78,6 +78,12 @@ class ChatCompletionRequest(CommonCompletionRequest):
     messages: List[ChatCompletionMessage]
     prompt_template: Optional[str] = None
     add_generation_prompt: Optional[bool] = True
+    # Continue the final (partial) assistant message instead of starting a new
+    # reply (vLLM-style). Requires the last message to be role=assistant; forces
+    # add_generation_prompt=False and strips the template's assistant-turn closer
+    # so generation appends to the partial content. Used by clients' "continue
+    # assistant message" feature (e.g. BeaverNet).
+    continue_final_message: Optional[bool] = False
     template_vars: Optional[dict] = Field(
         default_factory=dict,
         validation_alias=AliasChoices("template_vars", "chat_template_kwargs"),
