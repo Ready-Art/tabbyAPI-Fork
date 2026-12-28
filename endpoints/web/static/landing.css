@@ -23,6 +23,26 @@
 ::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
 
 /* ---------- ambient background ---------- */
+/* Self-hosted ReadyArt scene loop (landing only) under a theme-aware scrim so
+   content stays readable; the aurora glow rides above it. Reduced motion and
+   small screens fall back to the poster still. */
+.bg-scene { position: fixed; inset: 0; z-index: -2; pointer-events: none; overflow: hidden; }
+.bg-video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bg-scene::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg) 88%, transparent),
+    color-mix(in srgb, var(--bg) 76%, transparent) 42%,
+    color-mix(in srgb, var(--bg) 90%, transparent));
+}
+@media (prefers-reduced-motion: reduce) {
+  .bg-video { display: none; }
+  .bg-scene { background: url("/web/static/bg/readyart-poster.webp") center / cover no-repeat; }
+}
+@media (max-width: 700px) {
+  .bg-video { display: none; }
+  .bg-scene { background: url("/web/static/bg/readyart-poster.webp") center / cover no-repeat; }
+}
 .bg-aurora { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
 .bg-aurora::before {
   content: ""; position: absolute; width: 980px; height: 980px; left: 50%; top: -560px;
