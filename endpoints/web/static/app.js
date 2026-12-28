@@ -16,6 +16,12 @@ function cssVar(name, fallback) {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return v || fallback;
 }
+function hexA(hex, a) {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex || "");
+  if (!m) return `rgba(128,128,128,${a})`;
+  const n = parseInt(m[1], 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}
 // Readable text color for a server-branded accent (branding overrides the
 // theme accent, so its foreground must be derived from the accent itself).
 function accentFg(hex) {
@@ -237,17 +243,40 @@ function drawChart(canvas, series, opts) {
   const endLabel = fmtClock(tmax);
   ctx.fillText(endLabel, W - padR - ctx.measureText(endLabel).width, H - 4);
 
+  const areaFill = series.length === 1;
   series.forEach((s, si) => {
-    ctx.strokeStyle = s.color || pal(si);
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    let started = false;
+    const color = s.color || pal(si);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    let run = [];
+    const flush = () => {
+      if (run.length >= 2) {
+        if (areaFill) {
+          const g = ctx.createLinearGradient(0, padT, 0, H - padB);
+          g.addColorStop(0, hexA(color, 0.24));
+          g.addColorStop(1, hexA(color, 0));
+          ctx.beginPath();
+          ctx.moveTo(run[0][0], H - padB);
+          for (const pt of run) ctx.lineTo(pt[0], pt[1]);
+          ctx.lineTo(run[run.length - 1][0], H - padB);
+          ctx.closePath();
+          ctx.fillStyle = g;
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.moveTo(run[0][0], run[0][1]);
+        for (let i = 1; i < run.length; i++) ctx.lineTo(run[i][0], run[i][1]);
+        ctx.stroke();
+      }
+      run = [];
+    };
     for (const p of s.points) {
-      if (p[1] === null || p[1] === undefined) { started = false; continue; }
-      const xx = x(p[0]), yy = y(Math.max(0, p[1]));
-      if (!started) { ctx.moveTo(xx, yy); started = true; } else ctx.lineTo(xx, yy);
+      if (p[1] === null || p[1] === undefined) { flush(); continue; }
+      run.push([x(p[0]), y(Math.max(0, p[1]))]);
     }
-    ctx.stroke();
+    flush();
   });
 
   if (series.length > 1) {

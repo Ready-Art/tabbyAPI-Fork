@@ -1,0 +1,395 @@
+/* ReadyArt landing page — visual overhaul. Loaded ONLY by index.html, on top
+   of the shared style.css (base variables, reset, themes, form controls).
+   Everything here is scoped to the landing page so /admin and /chat stay
+   untouched. Themes (dark / light / winter) and the server-configured accent
+   color work through the shared CSS variables + color-mix. */
+
+.landing {
+  --l-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 12px 32px rgba(0, 0, 0, .10);
+  --l-shadow-hover: 0 2px 4px rgba(0, 0, 0, .14), 0 18px 44px rgba(0, 0, 0, .18);
+  --l-accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --l-accent-line: color-mix(in srgb, var(--accent) 45%, var(--border));
+  --l-ring: color-mix(in srgb, var(--accent) 24%, transparent);
+  --l-cool: #5fa8d3;
+  --l-card-top: color-mix(in srgb, var(--fg) 3.5%, var(--bg2));
+}
+:root[data-theme="light"] .landing,
+:root[data-theme="winter"] .landing {
+  --l-shadow: 0 1px 2px rgba(20, 30, 50, .06), 0 10px 28px rgba(20, 30, 50, .08);
+  --l-shadow-hover: 0 2px 4px rgba(20, 30, 50, .08), 0 16px 40px rgba(20, 30, 50, .13);
+  --l-card-top: color-mix(in srgb, var(--fg) 2%, var(--bg2));
+}
+
+::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+
+/* ---------- ambient background ---------- */
+.bg-aurora { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
+.bg-aurora::before {
+  content: ""; position: absolute; width: 980px; height: 980px; left: 50%; top: -560px;
+  transform: translateX(-50%);
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 15%, transparent), transparent 62%);
+  animation: l-drift 22s ease-in-out infinite alternate;
+}
+.bg-aurora::after {
+  content: ""; position: absolute; width: 760px; height: 760px; right: -300px; bottom: -380px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--l-cool) 11%, transparent), transparent 62%);
+}
+:root[data-theme="light"] .bg-aurora::before,
+:root[data-theme="winter"] .bg-aurora::before { opacity: .55; }
+:root[data-theme="light"] .bg-aurora::after,
+:root[data-theme="winter"] .bg-aurora::after { opacity: .5; }
+@keyframes l-drift {
+  from { transform: translateX(-54%) translateY(0); }
+  to { transform: translateX(-46%) translateY(36px); }
+}
+
+/* ---------- sticky glass header ---------- */
+.landing-head {
+  position: sticky; top: 0; z-index: 60;
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
+  backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+.head-inner {
+  max-width: 1160px; margin: 0 auto; padding: 10px 20px;
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+}
+.brand-link { display: inline-flex; align-items: center; gap: 10px; color: var(--fg); text-decoration: none !important; }
+.brand-mark {
+  flex: none; width: 34px; height: 34px; border-radius: 10px;
+  display: inline-flex; align-items: center; justify-content: center; color: var(--accent-fg);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent) 55%, color-mix(in srgb, var(--accent) 74%, var(--bad)));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.brand-link .brand { font-size: 17px; font-weight: 800; letter-spacing: .2px; }
+.head-inner .spacer { flex: 1; }
+.head-nav { display: flex; gap: 8px; align-items: center; }
+.head-nav a {
+  font-size: 13px; font-weight: 600; color: var(--fg-dim); padding: 7px 15px;
+  border-radius: 999px; border: 1px solid transparent; text-decoration: none !important;
+  transition: color .15s, background .15s, border-color .15s;
+}
+.head-nav a:hover { color: var(--fg); background: var(--bg3); border-color: var(--border); }
+.head-nav a.accent { color: var(--accent); background: var(--l-accent-soft); border-color: var(--l-accent-line); }
+.head-nav a.accent:hover { color: var(--accent); border-color: var(--accent); }
+.landing-head .theme-select {
+  margin: 0; width: auto; padding: 6px 10px; font-size: 12.5px; border-radius: 999px;
+  background: color-mix(in srgb, var(--bg3) 65%, transparent);
+}
+
+/* ---------- layout ---------- */
+.landing .wrap { max-width: 1160px; padding: 22px 20px 72px; }
+.landing a:hover { text-decoration: none; }
+
+/* ---------- hero ---------- */
+.landing .hero {
+  position: relative; text-align: center; padding: 62px 26px 46px;
+  border-radius: 24px; margin: 6px 0 26px; overflow: hidden;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg2) 90%, transparent), color-mix(in srgb, var(--bg) 55%, transparent));
+  box-shadow: var(--l-shadow);
+}
+.hero-glow {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(620px 320px at 50% -90px, color-mix(in srgb, var(--accent) 26%, transparent), transparent 72%),
+    radial-gradient(460px 260px at 88% 112%, color-mix(in srgb, var(--l-cool) 12%, transparent), transparent 72%);
+}
+.hero-grid {
+  position: absolute; inset: 0; pointer-events: none; opacity: .5;
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--fg) 6%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--fg) 6%, transparent) 1px, transparent 1px);
+  background-size: 34px 34px;
+  -webkit-mask-image: radial-gradient(640px 340px at 50% 0%, #000, transparent 78%);
+  mask-image: radial-gradient(640px 340px at 50% 0%, #000, transparent 78%);
+}
+.landing .hero > :not(.hero-glow):not(.hero-grid) { position: relative; }
+.landing .hero-status {
+  display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600;
+  letter-spacing: .3px; padding: 6px 16px; border-radius: 999px;
+  background: color-mix(in srgb, var(--bg3) 62%, transparent);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.landing .hero h1 {
+  margin: 16px 0 8px; font-size: clamp(34px, 5.4vw, 54px); font-weight: 800;
+  letter-spacing: -.02em; line-height: 1.08;
+  background: linear-gradient(115deg, var(--fg) 34%, color-mix(in srgb, var(--accent) 82%, var(--fg)) 72%, var(--accent));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.landing .hero .tagline { font-size: 17px; margin: 0 0 10px; }
+.landing .hero-desc { max-width: 580px; margin: 0 auto 26px; font-size: 15px; }
+.landing .hero-cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 22px; }
+.landing .btn {
+  display: inline-block; padding: 12px 26px; border-radius: 12px; font-weight: 650; font-size: 15px;
+  text-decoration: none !important;
+  transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease, background .16s ease;
+}
+.landing .btn.primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent));
+  color: var(--accent-fg);
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--accent) 36%, transparent), inset 0 1px 0 rgba(255, 255, 255, .28);
+}
+.landing .btn.primary:hover { transform: translateY(-2px); box-shadow: 0 10px 28px color-mix(in srgb, var(--accent) 46%, transparent), inset 0 1px 0 rgba(255, 255, 255, .28); filter: none; }
+.landing .btn.ghost {
+  background: color-mix(in srgb, var(--bg3) 62%, transparent); border: 1px solid var(--border); color: var(--fg);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.landing .btn.ghost:hover { transform: translateY(-2px); border-color: var(--l-accent-line); }
+.landing .hero-model {
+  display: inline-block; margin: 0 auto; padding: 7px 18px; border-radius: 999px;
+  font-size: 13px; color: var(--fg-dim);
+  background: color-mix(in srgb, var(--bg3) 55%, transparent); border: 1px solid var(--border);
+}
+.landing .hero-model strong { color: var(--fg); font-weight: 650; }
+
+/* ---------- section headings ---------- */
+.landing .sec-head { margin: 46px 0 16px; }
+.landing .kicker {
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.8px;
+  color: var(--accent); margin-bottom: 6px;
+}
+.landing .section-title {
+  display: flex; align-items: center; gap: 12px; margin: 0;
+  font-size: 23px; font-weight: 750; letter-spacing: -.01em;
+}
+.landing .section-title::before {
+  content: ""; display: inline-block; width: 26px; height: 4px; border-radius: 2px; margin: 0;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 25%, transparent));
+}
+
+/* ---------- cards ---------- */
+.landing .card {
+  background: linear-gradient(180deg, var(--l-card-top), var(--bg2) 46%);
+  border: 1px solid var(--border); border-radius: 16px; padding: 20px 22px;
+  box-shadow: var(--l-shadow);
+}
+.landing .card h2 { font-size: 13px; letter-spacing: 1.2px; font-weight: 700; }
+.landing .grid { gap: 16px; }
+
+/* ---------- banners ---------- */
+.landing .banner {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 11%, var(--bg2)), var(--bg2) 65%);
+  border: 1px solid var(--l-accent-line); border-left: 4px solid var(--accent);
+  border-radius: 14px; padding: 12px 16px; margin-bottom: 18px;
+  box-shadow: var(--l-shadow);
+}
+.landing .vote-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.landing .vote-banner .vb-text { flex: 1; min-width: 220px; }
+.landing .vote-banner button { margin: 0; flex: none; }
+
+/* ---------- glance cards ---------- */
+.landing .glance { margin-bottom: 16px; }
+.landing .glance-card {
+  position: relative; overflow: hidden; text-align: left;
+  transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease;
+}
+.landing .glance-card::after {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: .55;
+}
+.landing .glance-card:hover { transform: translateY(-3px); border-color: var(--l-accent-line); box-shadow: var(--l-shadow-hover); }
+.glance-ico {
+  position: absolute; top: 16px; right: 16px; width: 38px; height: 38px; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center; color: var(--accent);
+  background: var(--l-accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+.landing .glance-label { font-size: 11px; font-weight: 700; letter-spacing: 1.4px; }
+.landing .glance-big {
+  font-size: 38px; font-weight: 800; letter-spacing: -.02em; margin: 6px 0 0; line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(180deg, var(--fg), color-mix(in srgb, var(--fg) 70%, var(--fg-dim)));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.landing .glance-sub { margin-bottom: 14px; }
+.landing .glance-foot { margin-top: 10px; }
+
+/* ---------- meters ---------- */
+.landing .meter {
+  height: 8px; border-radius: 99px; overflow: hidden;
+  background: color-mix(in srgb, var(--bg3) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.landing .meter > div {
+  height: 100%; width: 0%; border-radius: 99px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 72%, var(--ok)), var(--accent));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 42%, transparent);
+  transition: width .6s cubic-bezier(.22, 1, .36, 1);
+}
+.landing .meter > div.hot { background: linear-gradient(90deg, var(--warn), color-mix(in srgb, var(--warn) 72%, var(--bad))); box-shadow: 0 0 12px color-mix(in srgb, var(--warn) 42%, transparent); }
+.landing .meter > div.full { background: var(--bad); box-shadow: 0 0 12px color-mix(in srgb, var(--bad) 42%, transparent); }
+
+/* ---------- health strip ---------- */
+.landing .health {
+  display: flex; gap: 26px; flex-wrap: wrap; padding: 13px 20px; margin-bottom: 8px;
+  background: color-mix(in srgb, var(--bg2) 72%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.landing .health-label { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; width: 40px; }
+.landing .slim-meter { flex: 1; height: 6px; }
+
+/* ---------- steps ---------- */
+.landing .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 18px; position: relative; }
+.landing .steps::before {
+  content: ""; position: absolute; top: 28px; left: 46px; right: 46px; height: 1px; z-index: 0;
+  background: linear-gradient(90deg, transparent, var(--border) 12%, var(--border) 88%, transparent);
+}
+.landing .step {
+  position: relative; z-index: 1; display: flex; gap: 12px; align-items: center;
+  background: linear-gradient(180deg, var(--l-card-top), var(--bg2) 55%);
+  border: 1px solid var(--border); border-radius: 14px; padding: 13px 16px;
+  font-size: 13.5px; color: var(--fg-dim); box-shadow: var(--l-shadow);
+}
+.landing .step-num {
+  flex: none; width: 30px; height: 30px; border-radius: 50%; font-size: 14px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent));
+  color: var(--accent-fg); box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* ---------- get-key cards ---------- */
+.landing #reg-card, .landing #claim-card, .landing #get-key { scroll-margin-top: 86px; }
+.landing .card.start-here {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), 0 12px 34px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.landing .start-here .badge.on {
+  background: var(--l-accent-soft); color: var(--accent); border-color: var(--l-accent-line);
+}
+
+/* ---------- forms ---------- */
+.landing input, .landing select, .landing textarea {
+  background: color-mix(in srgb, var(--bg3) 72%, transparent);
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 13px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.landing input:focus, .landing select:focus, .landing textarea:focus {
+  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--l-ring);
+}
+.landing label { font-weight: 550; }
+.landing button {
+  border-radius: 10px; padding: 11px 20px; font-weight: 650;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent));
+  color: var(--accent-fg); border: none;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent);
+  transition: transform .15s ease, box-shadow .15s ease, filter .15s ease, border-color .15s ease;
+}
+.landing button:hover { filter: brightness(1.06); transform: translateY(-1px); }
+.landing button:active { transform: translateY(0); }
+.landing button.secondary {
+  background: var(--bg3); color: var(--fg); border: 1px solid var(--border); box-shadow: none;
+}
+.landing button.secondary:hover { border-color: var(--l-accent-line); filter: none; }
+.landing button.small { padding: 5px 12px; font-size: 12.5px; }
+.landing button:focus-visible, .landing a:focus-visible, .landing select:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.landing .secret-box {
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg3));
+  border: 1px dashed var(--l-accent-line); border-radius: 10px;
+}
+.landing .progress { border-radius: 99px; }
+.landing .progress > div { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 72%, var(--ok)), var(--accent)); }
+
+/* ---------- model switch ---------- */
+.landing .model-switch { margin-bottom: 20px; }
+.landing .ms-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.landing .ms-row select, .landing .ms-row input { flex: 1; min-width: 220px; width: auto; }
+.landing .ms-row button { margin-top: 0; flex: none; }
+.landing .ms-key-set { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+.landing .ms-key-set button { margin: 0; }
+
+/* ---------- feature cards ---------- */
+.landing .feature { gap: 14px; transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease; }
+.landing .feature:hover { transform: translateY(-3px); border-color: var(--l-accent-line); box-shadow: var(--l-shadow-hover); }
+.landing .feature .icon {
+  flex: none; width: 42px; height: 42px; border-radius: 12px; font-size: 20px; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg3));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+}
+.landing .feature .f-title { font-size: 15px; font-weight: 650; }
+.landing .feature .f-desc { margin-top: 3px; }
+.landing .feature.off { opacity: .55; }
+.landing .feature.off .icon { background: var(--bg3); border-color: var(--border); }
+
+/* ---------- friendly policy list ---------- */
+.landing ul.friendly li { margin: 9px 0; }
+.landing ul.friendly li::marker { color: var(--accent); }
+
+/* ---------- collapsibles ---------- */
+.landing details.more {
+  margin-top: 18px; border: 1px solid var(--border); border-radius: 16px;
+  background: linear-gradient(180deg, var(--l-card-top), var(--bg2) 60%);
+  box-shadow: var(--l-shadow); overflow: hidden; padding: 0;
+}
+.landing details.more > summary {
+  display: flex; align-items: center; gap: 12px; padding: 15px 20px;
+  font-size: 14.5px; font-weight: 650; color: var(--fg);
+  cursor: pointer; list-style: none; user-select: none; transition: background .15s;
+}
+.landing details.more > summary:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.landing details.more > summary::-webkit-details-marker { display: none; }
+.landing details.more > summary::before {
+  content: ""; flex: none; width: 8px; height: 8px; margin-right: 2px;
+  border-right: 2px solid var(--accent); border-bottom: 2px solid var(--accent);
+  transform: rotate(-45deg); transition: transform .2s ease;
+}
+.landing details.more[open] > summary::before { transform: rotate(45deg); }
+.landing details.more[open] > summary { border-bottom: 1px solid var(--border); }
+.landing details.more > :not(summary) { margin-left: 18px; margin-right: 18px; }
+.landing details.more > .grid, .landing details.more > .tiles { margin-top: 16px; }
+.landing details.more > p:last-child { margin-bottom: 18px; }
+
+/* ---------- tiles / charts ---------- */
+.landing .tiles { gap: 12px; margin-bottom: 18px; }
+.landing .tile {
+  background: color-mix(in srgb, var(--bg3) 55%, var(--bg2));
+  border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+}
+.landing .tile .label { font-size: 10.5px; font-weight: 700; letter-spacing: 1px; }
+.landing .tile .value { font-size: 24px; font-weight: 750; letter-spacing: -.01em; }
+.landing .chart-card { padding: 14px 16px; }
+.landing .chart-card .chart-title { font-size: 12.5px; font-weight: 600; letter-spacing: .3px; margin-bottom: 8px; }
+.landing .chart-card .chart-title .now { color: var(--accent); font-weight: 700; }
+.landing .chart-box { height: 150px; }
+
+/* ---------- technical details ---------- */
+.landing .kv { gap: 5px 16px; }
+.landing .sampler-row { padding: 6px 0; }
+.landing .badge { font-weight: 650; }
+
+/* ---------- footer ---------- */
+.landing footer.page {
+  position: relative; margin-top: 56px; padding: 22px 0 6px; border-top: none;
+  color: var(--fg-dim); font-size: 12.5px;
+}
+.landing footer.page::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--border) 18%, var(--border) 82%, transparent);
+}
+
+/* ---------- responsive ---------- */
+@media (max-width: 900px) {
+  .landing .steps { grid-template-columns: 1fr; }
+  .landing .steps::before { display: none; }
+}
+@media (max-width: 640px) {
+  .landing .wrap { padding: 16px 14px 56px; }
+  .landing .hero { padding: 44px 18px 34px; border-radius: 20px; }
+  .landing .hero h1 { font-size: 31px; }
+  .landing .glance-big { font-size: 30px; }
+  .landing .tile .value { font-size: 19px; }
+  .landing .section-title { font-size: 20px; }
+  .head-inner { padding: 8px 14px; gap: 10px; }
+  .head-nav a { padding: 6px 12px; }
+  .landing .card { padding: 16px; }
+}
+
+/* ---------- reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .bg-aurora::before { animation: none; }
+  .landing *, .landing *::before, .landing *::after { transition: none !important; }
+  html { scroll-behavior: auto; }
+}

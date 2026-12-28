@@ -1,0 +1,133 @@
+/* ReadyArt Chat — premium skin. Loaded ONLY by chat.html AFTER chat.css.
+   Purely visual: surfaces, depth, glow, typography. No layout, behavior,
+   scrollbar or tab-wrap rules are touched here. Themes (dark / light /
+   winter) ride the shared CSS variables. */
+
+/* ---------- topbar ---------- */
+.chat-body #topbar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--fg) 3%, var(--bg2)), var(--bg2));
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+}
+.chat-body .chat-title { letter-spacing: .1px; }
+
+/* ---------- mode switch (pill segment) ---------- */
+.chat-body #mode-switch {
+  background: color-mix(in srgb, var(--bg3) 62%, transparent);
+  border-radius: 999px; padding: 2px; gap: 2px;
+}
+.chat-body #mode-switch button { border-radius: 999px; transition: background .15s, color .15s; }
+.chat-body #mode-switch button.active {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* ---------- context meter ---------- */
+.chat-body #ctx-bar { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 52%, transparent), color-mix(in srgb, var(--accent) 76%, transparent)); }
+.chat-body #ctx-bar.warn { background: linear-gradient(90deg, color-mix(in srgb, var(--warn) 52%, transparent), color-mix(in srgb, var(--warn) 78%, transparent)); }
+.chat-body #ctx-bar.bad { background: linear-gradient(90deg, color-mix(in srgb, var(--bad) 52%, transparent), color-mix(in srgb, var(--bad) 78%, transparent)); }
+
+/* ---------- sidebar ---------- */
+.chat-body #sidebar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--fg) 2.5%, var(--bg2)), var(--bg2) 240px);
+}
+.chat-body #side-tabs button.active,
+.chat-body #panel-tabs button.active { background: color-mix(in srgb, var(--accent) 12%, var(--bg3)); }
+.chat-body .side-item { transition: background .12s ease; }
+.chat-body .side-item.active {
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg3));
+  outline: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.chat-body .tag-chip.active { box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 30%, transparent); }
+
+/* ---------- message bubbles ---------- */
+.chat-body .msg-body {
+  border-radius: 14px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--fg) 2.5%, var(--bg2)), var(--bg2) 60%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .10), 0 6px 18px rgba(0, 0, 0, .07);
+}
+.chat-body .msg.user .msg-body {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 14%, var(--bg2)), color-mix(in srgb, var(--accent) 8%, var(--bg2)));
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+}
+:root[data-theme="light"] .chat-body .msg-body,
+:root[data-theme="winter"] .chat-body .msg-body {
+  box-shadow: 0 1px 2px rgba(20, 30, 50, .05), 0 6px 18px rgba(20, 30, 50, .06);
+}
+
+/* ---------- composer ---------- */
+.chat-body #composer {
+  background: color-mix(in srgb, var(--bg2) 88%, transparent);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.chat-body #input {
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  transition: border-color .15s, box-shadow .15s;
+}
+.chat-body #input:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+.chat-body input:focus, .chat-body select:focus, .chat-body textarea:focus {
+  border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* ---------- buttons ---------- */
+.chat-body button.primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent));
+  border-color: color-mix(in srgb, var(--accent) 78%, #000);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent) 28%, transparent);
+  transition: filter .15s, transform .15s, box-shadow .15s;
+}
+.chat-body button.primary:hover {
+  filter: brightness(1.07); transform: translateY(-1px);
+  box-shadow: 0 5px 16px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+.chat-body button.primary:active { transform: translateY(0); }
+.chat-body #btn-send.stop {
+  background: var(--bad); border-color: var(--bad);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--bad) 30%, transparent);
+}
+.chat-body .icon-btn { border-radius: 9px; transition: background .12s, color .12s; }
+.chat-body .icon-btn:hover { background: color-mix(in srgb, var(--accent) 12%, var(--bg3)); }
+
+/* ---------- right panel ---------- */
+.chat-body #panel {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--fg) 2%, var(--bg2)), var(--bg2) 200px);
+}
+.chat-body #panel.floating {
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .55), 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.chat-body .sgroup { border-radius: 10px; }
+.chat-body .entry { border-radius: 10px; }
+
+/* ---------- login ---------- */
+.chat-body #login-overlay {
+  background:
+    radial-gradient(760px 380px at 50% -100px, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%),
+    radial-gradient(560px 320px at 88% 108%, color-mix(in srgb, #5fa8d3 12%, transparent), transparent 72%),
+    var(--bg);
+}
+.chat-body .login-card {
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .5), 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.chat-body .login-card h1 { font-weight: 800; letter-spacing: -.01em; }
+.chat-body .login-mode { border-radius: 12px; }
+.chat-body .login-mode.active { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent), 0 4px 14px color-mix(in srgb, var(--accent) 18%, transparent); }
+
+/* ---------- modals / toasts ---------- */
+.chat-body .overlay { background: rgba(5, 7, 10, .66); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+.chat-body .modal { border-radius: 16px; box-shadow: 0 24px 64px rgba(0, 0, 0, .5); }
+.chat-body .toast {
+  border-radius: 12px; background: color-mix(in srgb, var(--bg3) 90%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, .45);
+}
+
+/* ---------- side chat (/btw) ---------- */
+.chat-body .side-chat { border-radius: 14px; box-shadow: 0 18px 50px rgba(0, 0, 0, .45); }
+.chat-body .side-head { background: linear-gradient(180deg, color-mix(in srgb, var(--fg) 3%, var(--bg2)), var(--bg2)); }
+
+/* ---------- reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .chat-body *, .chat-body *::before, .chat-body *::after { transition: none !important; }
+}
