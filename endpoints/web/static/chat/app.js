@@ -1324,16 +1324,62 @@ async function loadChatConfigAndEnter(cfg, ov) {
   }
 }
 
+// Expire every cookie readable by this origin (host-only + domain variants,
+// root + current path). The server is header-auth only and sets no cookies, so
+// this clears any client/third-party cookies for the site on logout. HttpOnly
+// cookies are invisible to JS and cannot be cleared here (none are set).
+function clearSiteCookies() {
+  try {
+    const host = location.hostname;
+    const labels = host.split(".");
+    const domains = [null, host, "." + host];
+    for (let i = 1; i < labels.length; i++) domains.push("." + labels.slice(i).join("."));
+    const paths = ["/", location.pathname];
+    for (const part of (document.cookie || "").split(";")) {
+      const name = part.split("=")[0].trim();
+      if (!name) continue;
+      for (const d of domains) {
+        for (const p of paths) {
+          document.cookie = name + "=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=" + p +
+            (d ? "; domain=" + d : "");
+        }
+      }
+    }
+  } catch { /* storage blocked */ }
+}
+
 function logout() {
+  // Works for every login mode — server key, encrypted sync (same-origin or
+  // cross-origin), BeaverNet and Custom API. SYNC.stop() drops the in-memory
+  // sync DEK + engine state; the session flag and cookies go too.
   SYNC.stop();
   S.syncActive = false;
   S.syncQuota = null;
   store.clearSessionKey();
+  clearSiteCookies();
   api.setKey(null);
   S.key = null;
+  S.keyLabel = "";
   S.bnetOnly = false;
   S.customOnly = false;
+  // Drop any in-memory remote credentials (cross-origin encrypted sync / Custom
+  // API / BeaverNet) so nothing lingers after sign-out. Reloaded from prefs on
+  // the next login.
+  S.custom = { enabled: false, url: "", key: "", model: "", custom: "", isFork: false };
+  S.bnet = { enabled: false, key: "", model: "beaverlite", custom: "" };
   showLogin(store.rememberedKeys());
+}
+
+// Always-available topbar logout: works with no chat open, confirms, then signs
+// out + clears the site's cookies (chats and remembered keys stay on device).
+async function confirmLogout() {
+  const ok = await confirmDlg(
+    "Log out",
+    "<p>Sign out of this browser and clear this site's cookies?</p>" +
+    "<p class=\"dim small\">Your chats and remembered keys stay on this device — you can sign back in anytime.</p>",
+    "Log out"
+  );
+  if (ok) logout();
 }
 
 // ---------------------------------------------------------------- sidebar
@@ -10341,6 +10387,7 @@ function wire() {
   $("btn-vote").addEventListener("click", openVoteModal);
   $("btn-gen-title").addEventListener("click", generateTitleDialog);
   $("btn-key").addEventListener("click", () => { S.panelTab = "advanced"; renderPanel(); $("panel").classList.add("open"); });
+  $("btn-logout").addEventListener("click", confirmLogout);
   pollVote();
   setInterval(pollVote, 5000);
   document.addEventListener("keydown", (e) => {

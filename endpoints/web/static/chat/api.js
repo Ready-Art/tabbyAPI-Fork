@@ -208,9 +208,15 @@ export async function chatStream(body, cb, signal) {
 }
 
 export async function chatOnce(body, signal) {
+  // Local one-shot generations are best-effort auxiliary passes (bookkeeping,
+  // choices, title, summary, …), never the interactive streaming chat. Mark them
+  // so the server exempts them from the reprocess-abuse strike/hold: they re-render
+  // a bounded transcript window each turn by design (a short stable-prefix
+  // re-render that would otherwise be misread as cache-dodging and, after a few
+  // turns, hold + deprioritize the whole chat).
   const resp = await request("/v1/chat/completions", {
     method: "POST",
-    body: JSON.stringify({ ...body, stream: false }),
+    body: JSON.stringify({ ...body, stream: false, aux_pass: true }),
     signal,
   });
   return resp.json();
@@ -229,7 +235,7 @@ export const BNET_BASE = "https://net.beaverai.org/v1";
 // Fork-specific fields that must not leak to an external endpoint.
 const BNET_DROP = new Set([
   "ban_regex", "response_prefix", "reasoning_budget_tokens",
-  "min_tokens", "logprobs", "top_logprobs",
+  "min_tokens", "logprobs", "top_logprobs", "aux_pass",
 ]);
 
 // Build the external request body: pick the model, drop fork-only fields.

@@ -191,45 +191,73 @@ async function cycle() {
     }
     const plan = resolveSync(baseline, server.recs, localRecs, tombstones);
 
+    // Per-record fault tolerance: one bad record (a corrupt blob, a transient
+    // IndexedDB/write error) must NOT abort the whole cycle. An all-or-nothing
+    // loop that throws before the manifest/baseline publish leaves the baseline
+    // stuck, so every later cycle re-hits the same record and aborts again —
+    // records ordered after it (e.g. images) then never sync while earlier ones
+    // (chats) already landed. Skip + log the bad record, sync the rest, and
+    // advance the baseline for everything that succeeded; the skipped record is
+    // retried next cycle.
+    const failed = new Set();
+    const noteFail = (k, e) => { failed.add(k); lastError = `Sync skipped a record (${k}): ${(e && e.message) || e}`; };
+
     // Pull server winners.
     for (const k of plan.pull) {
       const meta = plan.merged[k];
-      const token = await recordToken(meta.store, meta.id);
-      const blob = await api.getRec(token);
-      const obj = await C.decryptObj(key, new Uint8Array(blob));
-      await writeRecord(meta, obj);
+      try {
+        const token = await recordToken(meta.store, meta.id);
+        const blob = await api.getRec(token);
+        const obj = await C.decryptObj(key, new Uint8Array(blob));
+        await writeRecord(meta, obj);
+      } catch (e) { noteFail(k, e); }
     }
     for (const k of plan.delLocal) {
       const meta = plan.merged[k];
       if (meta.store === "prefs") continue;
-      await store.del(meta.store, meta.id);
-      delete tombstones[k];
+      try {
+        await store.del(meta.store, meta.id);
+        delete tombstones[k];
+      } catch (e) { noteFail(k, e); }
     }
 
     // Push local winners (unless quota-full).
     if (!quotaFull) {
       for (const k of plan.push) {
         const meta = plan.merged[k];
-        const obj = await readRecord(meta);
-        if (!obj) continue;
-        const token = await recordToken(meta.store, meta.id);
-        const blob = await C.encryptObj(key, obj);
         try {
+          const obj = await readRecord(meta);
+          if (!obj) continue;
+          const token = await recordToken(meta.store, meta.id);
+          const blob = await C.encryptObj(key, obj);
           await api.putRec(token, blob);
         } catch (e) {
           if (e.status === 507) { quotaFull = true; lastError = "Sync storage full — pushing paused."; break; }
-          throw e;
+          noteFail(k, e);
         }
       }
       for (const k of plan.delRemote) {
         const meta = plan.merged[k];
-        const token = await recordToken(meta.store, meta.id);
-        await api.deleteRec(token);
+        try {
+          const token = await recordToken(meta.store, meta.id);
+          await api.deleteRec(token);
+        } catch (e) { noteFail(k, e); }
       }
     }
 
-    // Publish the merged manifest with optimistic concurrency.
-    const manifest = { v: 1, records: plan.merged };
+    // Publish the merged manifest with optimistic concurrency. Records that
+    // failed this cycle are held back (kept at their prior baseline state, or
+    // omitted if new) so they are retried next cycle instead of being marked
+    // synced or tombstoned away.
+    const merged = {};
+    for (const k of Object.keys(plan.merged)) {
+      if (failed.has(k)) {
+        if (baseline[k]) merged[k] = baseline[k];
+        continue;
+      }
+      merged[k] = plan.merged[k];
+    }
+    const manifest = { v: 1, records: merged };
     const data = C.bytesToB64(await C.encryptObj(key, manifest));
     let res;
     try {
@@ -238,7 +266,7 @@ async function cycle() {
       if (e.status === 409) { lastError = ""; return; } // another device wrote; retry next cycle
       throw e;
     }
-    baseline = plan.merged;
+    baseline = merged;
     serverVersion = res.version;
     // Clear tombstones the server now reflects as deleted.
     for (const k of Object.keys(tombstones)) {
