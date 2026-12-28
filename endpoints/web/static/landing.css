@@ -56,11 +56,12 @@
 }
 .brand-link { display: inline-flex; align-items: center; gap: 10px; color: var(--fg); text-decoration: none !important; }
 .brand-mark {
-  flex: none; width: 34px; height: 34px; border-radius: 10px;
-  display: inline-flex; align-items: center; justify-content: center; color: var(--accent-fg);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent) 55%, color-mix(in srgb, var(--accent) 74%, var(--bad)));
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent);
+  flex: none; width: 36px; height: 36px; border-radius: 10px; overflow: hidden;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 25%, transparent);
 }
+.brand-mark img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .brand-link .brand { font-size: 17px; font-weight: 800; letter-spacing: .2px; }
 .head-inner .spacer { flex: 1; }
 .head-nav { display: flex; gap: 8px; align-items: center; }
