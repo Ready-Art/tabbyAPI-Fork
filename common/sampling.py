@@ -96,6 +96,15 @@ class BaseSamplerRequest(BaseModel):
         "shared namespace.",
     )
 
+    aux_pass: Optional[bool] = Field(
+        default=False,
+        description="Marks a best-effort auxiliary one-shot generation (the /chat "
+        "bookkeeping/choices/title/summary passes). These re-render a bounded "
+        "transcript window every turn by design, so they are exempt from the "
+        "reprocess-abuse strike/hold (a short stable-prefix re-render is not "
+        "cache-dodging abuse). The interactive streaming chat never sets this.",
+    )
+
     seed: Optional[int] = Field(
         default=None,
         description="RNG seed for the fork's MTP sampling accept walk. None = unseeded "

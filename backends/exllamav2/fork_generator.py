@@ -3159,7 +3159,10 @@ class ExLlamaV2ForkGeneratorAsync:
             try:
                 ids = j.input_ids
                 j._pq_len = int(ids.shape[-1])
-                if j._pq_len >= self.reprocess_min_tokens:
+                # Auxiliary best-effort passes never fingerprint/strike/hold: they
+                # re-render a bounded window each turn (short stable prefix), which
+                # the abuse heuristic would otherwise misread as cache-dodging.
+                if j._pq_len >= self.reprocess_min_tokens and not getattr(j, "aux_pass", False):
                     head = ids[0, :min(256, j._pq_len)].to(torch.long).cpu().numpy().tobytes()
                     j._pq_fp = hash(head)
                     now = time.monotonic()
@@ -4277,6 +4280,7 @@ class ExLlamaV2ForkGeneratorAsync:
         # not cache-dodging abuse -- only near-from-scratch prompts (small shared prefix)
         # strike.
         if (self.priority_queue and getattr(job, "_pq_fp", None) is not None
+                and not getattr(job, "aux_pass", False)
                 and start == 0 and not reuse and not restored and not cloned
                 and not cold_restored and n_prompt >= self.reprocess_min_tokens
                 and getattr(job, "_pq_common", 0) < self.reprocess_min_tokens):
@@ -4856,6 +4860,10 @@ class ExLlamaV2ForkJobAsync:
         self.cache_salt = str(kwargs.get("cache_salt", "") or "")
         # Per-job full-reprocess cap (BeaverNet jobs only; 0 = global).
         self.max_reprocess_tokens = max(0, int(kwargs.get("max_reprocess_tokens", 0) or 0))
+        # Best-effort auxiliary one-shot pass (/chat bookkeeping/choices/title/etc.):
+        # exempt from reprocess-abuse strikes/hold — a bounded transcript re-render
+        # every turn is by design, not cache-dodging abuse.
+        self.aux_pass = bool(kwargs.get("aux_pass", False))
 
         self.queue: asyncio.Queue = asyncio.Queue()
         self.cancelled = False

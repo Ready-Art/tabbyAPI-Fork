@@ -132,6 +132,40 @@ class TestReprocessPenalty(unittest.TestCase):
         self.assertFalse(j._pq_abuser)
         self.assertFalse(g._pq_held(j))
 
+    def test_aux_pass_exempt_from_penalty(self):
+        # Best-effort auxiliary one-shot passes (/chat reputation/choices
+        # bookkeeping) re-render a bounded transcript window every turn: long
+        # enough to fingerprint, but a short stable-prefix re-render is NOT
+        # cache-dodging abuse. They must never strike, flag, hold, or deprioritize
+        # — otherwise a few turns of bookkeeping penalize the whole chat (the
+        # 2026-12-27 "slow after 5-10 replies" report).
+        g = self._gen()
+        aux = _job(1200)
+        aux.aux_pass = True
+        g._pq_tag(aux)
+        self.assertIsNone(aux._pq_fp)
+        self.assertFalse(aux._pq_abuser)
+        self.assertFalse(g._pq_held(aux))
+        self.assertEqual(g._pq_key(aux)[0], 1)  # normal priority, not cls 2
+        # Real abuse traffic sharing the SAME prefix is still penalized.
+        normal = _job(1200)  # same head_val=7 prefix as aux
+        g._pq_tag(normal)
+        self.assertIsNotNone(normal._pq_fp)
+        self._strike(g, normal._pq_fp)
+        self._strike(g, normal._pq_fp)
+        normal2 = _job(1250)  # same prefix, tagged AFTER the strikes landed
+        g._pq_tag(normal2)
+        self.assertTrue(normal2._pq_abuser)
+        self.assertEqual(g._pq_key(normal2)[0], 2)
+        # An aux pass arriving after those strikes is still exempt.
+        aux2 = _job(1250)
+        aux2.aux_pass = True
+        g._pq_tag(aux2)
+        self.assertIsNone(aux2._pq_fp)
+        self.assertFalse(aux2._pq_abuser)
+        self.assertFalse(g._pq_held(aux2))
+        self.assertEqual(g._pq_key(aux2)[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

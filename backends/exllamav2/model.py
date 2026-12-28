@@ -2987,6 +2987,9 @@ class ExllamaV2Container(BaseModelContainer):
             # hashed authenticated API key (per-key isolation), else "" (shared).
             from common.auth import current_source, effective_cache_salt
             job_kwargs["cache_salt"] = effective_cache_salt(getattr(params, "cache_salt", None))
+            # Best-effort auxiliary one-shot passes (/chat bookkeeping/choices/etc.)
+            # are exempt from the reprocess-abuse strike/hold (bounded re-render).
+            job_kwargs["aux_pass"] = bool(getattr(params, "aux_pass", False))
             # BeaverNet-routed requests get their own full-reprocess cap
             # (beavernet.max_reprocess_tokens, e.g. 64k vs the global 128k);
             # prompt length itself is not capped. The gate runs in a worker
