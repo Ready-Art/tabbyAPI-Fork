@@ -178,6 +178,24 @@ def _partial_header_len(buf: str) -> int:
     return hold
 
 
+def trailing_open_recipient(prompt: str):
+    """Recipient of the channel the prompt ends inside, if any. An assistant-prefill
+    continuation ends mid-channel (its last channel header has no closer after it),
+    so the generated stream begins with bare body text and NO fresh header. The
+    parser must start in that channel or it drops the continuation as header-less
+    preamble ("(nothing)"). Returns None when the prompt does not end in an open
+    channel (normal generation prompt)."""
+    last = None
+    for m in _HEADER.finditer(prompt):
+        last = m
+    if last is None:
+        return None
+    tail = prompt[last.end():]
+    if any(c in tail for c in _CLOSERS):
+        return None
+    return last.group(1).strip() or None
+
+
 class MuseChannelParser:
     """Stateful parser for the FULL Muse channel stream (reasoning + content + tools).
 
@@ -191,13 +209,18 @@ class MuseChannelParser:
     opener into the prompt: the stream then begins with the reasoning body directly.
     """
 
-    def __init__(self, start_in_reasoning: bool = False):
+    def __init__(self, start_in_reasoning: bool = False, initial_recipient: str = None):
         self.buf = ""
         self.in_body = False
         self.recipient = None
         if start_in_reasoning:
             self.in_body = True
             self.recipient = "self"
+        elif initial_recipient:
+            # Prefill continuation: the prompt already opened this channel, so the
+            # stream begins with its body directly (no fresh header to parse).
+            self.in_body = True
+            self.recipient = initial_recipient
 
     def _emit(self, body: str, reasoning_out: list, content_out: list, tool_out: list):
         if not body:

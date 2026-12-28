@@ -49,7 +49,7 @@ from endpoints.OAI.utils.tools import (
     get_toolcall_tags,
     parse_toolcalls,
 )
-from endpoints.OAI.utils.toolcall_formats.muse import MuseChannelParser
+from endpoints.OAI.utils.toolcall_formats.muse import MuseChannelParser, trailing_open_recipient
 from endpoints.OAI.utils.common_ import aggregate_usage_stats, get_usage_stats
 
 
@@ -530,7 +530,13 @@ async def _chat_stream_collector(
     t_suppress_header = mc.reasoning_suppress_header if use_think else None
     t_suppress = t_suppress_header
 
-    muse_parser = MuseChannelParser(start_in_reasoning_mode) if is_muse else None
+    # A prefill continuation ends inside an already-open channel; seed the parser
+    # with that recipient so the bare continuation body is emitted, not dropped as
+    # header-less preamble. trailing_open_recipient returns None for a normal prompt.
+    muse_parser = (
+        MuseChannelParser(start_in_reasoning_mode, trailing_open_recipient(prompt))
+        if is_muse else None
+    )
     if is_muse:
         in_reasoning = False
 
