@@ -1279,10 +1279,20 @@ class LoraConfig(BaseConfigModel):
         None,
         description=(
             "List of LoRAs to load and associated scaling factors "
-            "(default scale: 1.0).\n"
+            "(default scale: 1.0). All loaded LoRAs apply to the main model "
+            "simultaneously, each at its own scaling (combine mode).\n"
             "For the YAML file, add each entry as a YAML list:\n"
             "- name: lora1\n"
             "  scaling: 1.0"
+        ),
+    )
+    per_request_routing: bool = Field(
+        False,
+        description=(
+            "Legacy per-request LoRA routing: each loaded adapter is exposed "
+            "as a routable model name and the request's model field selects "
+            "one adapter (or base) per job. Default false = combine mode: all "
+            "loaded LoRAs apply to the main model at their configured scaling."
         ),
     )
 

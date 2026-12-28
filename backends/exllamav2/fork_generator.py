@@ -1786,6 +1786,7 @@ class ExLlamaV2ForkGeneratorAsync:
             self.unload_loras_mp()
             return
         self.current_loras = loras
+        self._lora_gen = getattr(self, "_lora_gen", 0) + 1
 
     def load_loras_mp(self, specs: list):
         """Load adapters on EVERY rank (theplan.md §13). specs: [(name, dir, scaling)].
@@ -1808,6 +1809,16 @@ class ExLlamaV2ForkGeneratorAsync:
     def lora_id_for(self, name) -> int:
         """Adapter id for a request's model name; 0 (base) when unknown."""
         return getattr(self, "_lora_ids", {}).get(name, 0)
+
+    def combined_lora_id(self) -> int:
+        """Combine-mode identity (default): all loaded adapters apply to every
+        job at their own scaling. Negative generation id so a stack change
+        invalidates cached lineages; 0 when no adapters are loaded."""
+        if self.mp:
+            return self.tp_group.combined_lora_id()
+        if not self.current_loras:
+            return 0
+        return -getattr(self, "_lora_gen", 1)
 
     def enqueue(self, job: "ExLlamaV2ForkJobAsync"):
         # Reject jobs once close() has started (upstream exllamav3 #712). A job

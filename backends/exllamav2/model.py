@@ -2087,7 +2087,14 @@ class ExllamaV2Container(BaseModelContainer):
                 self.generator.generator.load_loras_mp(mp_specs)
             else:
                 self.generator.generator.set_loras(loras_to_load)
-            xlogger.info("All loras successfully loaded")
+            from common.tabby_config import config as _tabby_config
+            if _tabby_config.lora.per_request_routing:
+                xlogger.info("All loras successfully loaded (per-request routing by model name)")
+            else:
+                xlogger.info(
+                    "All loras successfully loaded onto the main model "
+                    "(combine mode: all adapters active at their scaling)"
+                )
 
             # Return success and failure names
             return {"success": success, "failure": failure}
@@ -2953,14 +2960,21 @@ class ExllamaV2Container(BaseModelContainer):
         else:
             job_cls = ExLlamaV2DynamicJobAsync
 
-        # Per-request LoRA routing (theplan.md §13): the OAI `model` field selects a
-        # loaded adapter by name; unknown/absent -> base (lora_id 0). MP fork only --
-        # the row identity drives the per-row masks on every rank.
+        # LoRA identity (theplan.md §13): default COMBINE mode -- all loaded
+        # adapters apply to the main model at their configured scaling, so every
+        # job carries the stack's generation id. lora.per_request_routing restores
+        # the legacy behavior: the OAI `model` field selects one adapter by name
+        # (unknown/absent -> base, lora_id 0). MP fork only -- the row identity
+        # drives the per-row masks on every rank.
         _lora_id = 0
         if self.fork_mode and getattr(self.generator.generator, "mp", False):
-            _lname = getattr(params, "model", None)
-            if _lname:
-                _lora_id = self.generator.generator.lora_id_for(_lname)
+            from common.tabby_config import config as _tabby_config
+            if getattr(_tabby_config.lora, "per_request_routing", False):
+                _lname = getattr(params, "model", None)
+                if _lname:
+                    _lora_id = self.generator.generator.lora_id_for(_lname)
+            else:
+                _lora_id = self.generator.generator.combined_lora_id()
 
         # Muse tool calls: hold end-of-turn while an atem invoke is open so a long
         # write cannot truncate mid-content (early <|eot|> -> unclosed content ->

@@ -306,10 +306,14 @@ class MPAdapterTests(unittest.TestCase):
         self.assertIsNone(out)
         pg.forward.assert_not_called()
 
-    def test_loras_rejected(self):
-        adapter = fg._MPModelAdapter(self._pg())
-        with self.assertRaises(ValueError):
-            adapter.forward(torch.tensor([[1]]), cache=None, loras=[object()])
+    def test_loras_identity_driven(self):
+        # §13: LoRA on MP is identity-driven (cache.lora_ids -> per-row masks on
+        # every rank); the loras argument is ignored, not rejected.
+        pg = self._pg()
+        adapter = fg._MPModelAdapter(pg)
+        out = adapter.forward(torch.tensor([[1]]), cache=None, loras=[object()])
+        pg.forward.assert_called_once()
+        self.assertIsNotNone(out)
 
     def test_cache_proxy_fans_out(self):
         pg = self._pg()

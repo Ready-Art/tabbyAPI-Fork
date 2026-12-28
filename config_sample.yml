@@ -776,10 +776,18 @@ lora:
   lora_dir: loras
 
   # List of LoRAs to load and associated scaling factors (default scale: 1.0).
-  # For the YAML file, add each entry as a YAML list:
+  # All loaded LoRAs apply to the main model simultaneously, each at its own
+  # scaling (combine mode). For the YAML file, add each entry as a YAML list:
   # - name: lora1
   #   scaling: 1.0
+  # - name: lora2
+  #   scaling: 0.5
   loras:
+
+  # Legacy per-request routing (default false). When true, each loaded adapter
+  # is exposed as a routable model name and the request's model field selects
+  # one adapter (or base) per job instead of combining all of them.
+  per_request_routing: false
 
 # Options for embedding models and loading.
 # NOTE: Embeddings requires the "extras" feature to be installed

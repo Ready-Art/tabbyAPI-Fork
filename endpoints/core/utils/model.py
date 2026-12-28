@@ -63,8 +63,12 @@ async def get_current_model_list(model_type: str = "model"):
 
 
 def get_lora_model_cards():
-    """Loaded LoRA adapters are routable model names (theplan.md §13): a request
-    whose `model` field equals an adapter name activates it for that job."""
+    """Legacy per-request routing (lora.per_request_routing): loaded LoRA adapters
+    are routable model names -- a request whose `model` field equals an adapter
+    name activates it for that job. In the default combine mode all adapters
+    apply to the main model, so only the base model card is listed."""
+    if not config.lora.per_request_routing:
+        return []
     cards = []
     if model.container:
         try:
