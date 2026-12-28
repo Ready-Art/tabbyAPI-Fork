@@ -120,6 +120,11 @@ model:
   # REQUIRED: This must be filled out to load a model on startup.
   model_name:
 
+  # Alternate public name for the loaded model (default: none = directory name).
+  # When set, /v1/models and /v1/model report this alias so clients can address
+  # the model by a custom name. Loading still uses the real directory name.
+  model_alias:
+
   # Names of args to use as a fallback for API load requests (default: []).
   # For example, if you always want cache_mode to be Q4 instead of on the inital model load, add "cache_mode" to this array.
   # Example: ['max_seq_len', 'cache_mode'].

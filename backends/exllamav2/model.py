@@ -1255,8 +1255,9 @@ class ExllamaV2Container(BaseModelContainer):
             model_params.prompt_template = self.prompt_template.name
             model_params.prompt_template_content = self.prompt_template.raw_template
 
+        from common.tabby_config import config as _tabby_config
         model_card = ModelCard(
-            id=self.model_dir.name,
+            id=_tabby_config.model.model_alias or self.model_dir.name,
             parameters=model_params,
         )
 

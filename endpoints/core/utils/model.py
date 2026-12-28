@@ -54,7 +54,10 @@ async def get_current_model_list(model_type: str = "model"):
                 model_path = model.embeddings_container.model_dir
 
     if model_path:
-        current_models.append(ModelCard(id=model_path.name))
+        _id = model_path.name
+        if model_type == "model" and config.model.model_alias:
+            _id = config.model.model_alias
+        current_models.append(ModelCard(id=_id))
 
     if model_type == "model":
         current_models.extend(get_lora_model_cards())

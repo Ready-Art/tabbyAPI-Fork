@@ -225,6 +225,15 @@ class ModelConfig(BaseConfigModel):
             "REQUIRED: This must be filled out to load a model on startup."
         ),
     )
+    model_alias: Optional[str] = Field(
+        None,
+        description=(
+            "An alternate public name for the loaded model. When set, the model "
+            "card reported by /v1/models and /v1/model uses this alias instead of "
+            "the model directory name, so clients can address the model by a "
+            "custom name. The underlying directory/load is unchanged."
+        ),
+    )
     use_as_default: List[str] = Field(
         default_factory=list,
         description=(
