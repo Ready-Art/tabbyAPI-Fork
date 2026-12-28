@@ -1787,6 +1787,7 @@ class ExLlamaV2ForkGeneratorAsync:
             return
         self.current_loras = loras
         self._lora_gen = getattr(self, "_lora_gen", 0) + 1
+        self._clear_prompt_cache_for_lora_change()
 
     def load_loras_mp(self, specs: list):
         """Load adapters on EVERY rank (theplan.md §13). specs: [(name, dir, scaling)].
@@ -1799,12 +1800,14 @@ class ExLlamaV2ForkGeneratorAsync:
             self._lora_ids[name] = lid
             xlogger.info(f"MP LoRA loaded on all ranks: {name} (id {lid})")
         self.current_loras = list(getattr(self.tp_group, "_loras", []))
+        self._clear_prompt_cache_for_lora_change()
 
     def unload_loras_mp(self):
         if self.mp and getattr(self.tp_group, "_loras", []):
             self.tp_group.unload_loras()
         self._lora_ids = {}
         self.current_loras = []
+        self._clear_prompt_cache_for_lora_change()
 
     def lora_id_for(self, name) -> int:
         """Adapter id for a request's model name; 0 (base) when unknown."""
@@ -1819,6 +1822,24 @@ class ExLlamaV2ForkGeneratorAsync:
         if not self.current_loras:
             return 0
         return -getattr(self, "_lora_gen", 1)
+
+    def _clear_prompt_cache_for_lora_change(self):
+        """A LoRA add/remove/reload changes the effective weights, so every cached
+        prompt lineage is stale. The generation identity already forces VRAM hot
+        rows to re-prefill on mismatch; additionally PURGE the cold store (RAM +
+        disk tiers, incl. the V2 split store's meta+data) so stale disk bundles
+        don't linger across a stack change (user order 2026-12-28). Safe for
+        active jobs: only idle offloaded lineages live in the cold store."""
+        cs = getattr(self, "_cold_store", None)
+        if cs is None:
+            return
+        try:
+            cs.clear()
+            xlogger.info(
+                "[prompt-offload] LoRA stack changed -- cold prompt cache "
+                "(RAM + disk) cleared")
+        except Exception as e:
+            xlogger.warning(f"[prompt-offload] LoRA cold-cache clear failed: {e}")
 
     def enqueue(self, job: "ExLlamaV2ForkJobAsync"):
         # Reject jobs once close() has started (upstream exllamav3 #712). A job
