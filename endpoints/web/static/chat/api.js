@@ -234,7 +234,7 @@ export const BNET_BASE = "https://net.beaverai.org/v1";
 
 // Fork-specific fields that must not leak to an external endpoint.
 const BNET_DROP = new Set([
-  "ban_regex", "response_prefix", "reasoning_budget_tokens",
+  "ban_regex", "ban_slop", "response_prefix", "reasoning_budget_tokens",
   "min_tokens", "logprobs", "top_logprobs", "aux_pass",
 ]);
 

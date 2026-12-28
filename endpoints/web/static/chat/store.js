@@ -475,6 +475,8 @@ export function defaultChatSettings() {
     stop: [],
     banRegex: [],
     banPresets: [], // opt-in preset rule ids (presets.js); OFF by default
+    slopList: [], // slop words/phrases (one per line) sent as ban_slop; OFF when empty
+    slopPreset: false, // opt-in: merge the curated common-slop list (presets.js)
     displayRules: [],
     reasoningEffort: "medium",
     reasoningBudget: 0,
@@ -521,6 +523,8 @@ export function defaultAssistantSettings() {
     stop: [],
     banRegex: [],
     banPresets: [],
+    slopList: [],
+    slopPreset: false,
     displayRules: [],
     reasoningEffort: "medium",
     reasoningBudget: 0,

@@ -943,6 +943,31 @@ sampling:
   # ban_regex_file: /path/to/regex.yml
   ban_regex_file:
 
+  # Slop word/phrase list hard-banned from the GENERATED text (default: [] = off).
+  # Proactive logit masking: tokens that would complete a banned phrase are masked
+  # before sampling -- no backtracking/regeneration, and it works with tensor
+  # parallel + MTP speculative decoding + multi-batch. Exact phrase matching,
+  # case-insensitive; typographic apostrophes/quotes are folded to ASCII. Word-
+  # boundary aware: a banned word does not fire inside a longer word ("cat" does
+  # not ban "cation"); a match left provisional at the text end is finalized only
+  # by a non-word char. Aho-Corasick based: per-position cost is flat in list size.
+  # Per-request override: send "ban_slop" in the request body (string or list).
+  # A sampler override preset's ban_slop takes precedence over this list.
+  # Example (antislop word/phrase list):
+  # ban_slop:
+  #   - "delve"
+  #   - "a testament to"
+  #   - "ever-evolving landscape"
+  ban_slop: []
+
+  # Optional path to a YAML/JSON file of ban_slop phrases (e.g. an operator
+  # antislop word list). Merged into ban_slop at config parse, exact duplicates
+  # removed (existing ban_slop order kept). Bare list of strings, a mapping with a
+  # 'ban_slop'/'phrases' list, or an antislop-style [[phrase, score], ...] list.
+  # Missing/unreadable file -> warning, skipped.
+  # ban_slop_file: /path/to/slop.json
+  ban_slop_file:
+
 # Options for development and experimentation
 memory:
   # Max size of recurrent cache in system memory, in MB (default: 4096)

@@ -27,6 +27,14 @@ def _config_ban_regex() -> List[str]:
     return deepcopy(config.sampling.ban_regex or [])
 
 
+def _config_ban_slop() -> List[str]:
+    """config.yml sampling.ban_slop fallback (preset overrides win). Lazy import
+    keeps this module free of config import cycles at load time."""
+    from common.tabby_config import config
+
+    return deepcopy(config.sampling.ban_slop or [])
+
+
 # Common class for sampler params
 class BaseSamplerRequest(BaseModel):
     """Common class for sampler params that are used in APIs"""
@@ -65,6 +73,18 @@ class BaseSamplerRequest(BaseModel):
         "logit masking (no backtracking); works with MP + MTP + batching. "
         "Patterns are case-insensitive; matches are enforced within a 512-char "
         "tail window. Editable in config.yml under sampling.ban_regex.",
+    )
+
+    ban_slop: Optional[Union[str, List[str]]] = Field(
+        default_factory=lambda: (
+            get_default_sampler_value("ban_slop", None) or _config_ban_slop()
+        ),
+        description="Slop word/phrase list hard-banned from the generated text. "
+        "Proactive logit masking (no backtracking); works with MP + MTP + "
+        "batching. Exact phrase matching, case-insensitive, typographic "
+        "apostrophes/quotes folded, word-boundary aware (a banned word does not "
+        "fire inside a longer word). Aho-Corasick based: per-position cost is "
+        "flat in the list size. Editable in config.yml under sampling.ban_slop.",
     )
 
     banned_tokens: Optional[Union[List[int], str]] = Field(
@@ -354,7 +374,7 @@ class BaseSamplerRequest(BaseModel):
 
         return v
 
-    @field_validator("stop", "banned_strings", "ban_regex", mode="before")
+    @field_validator("stop", "banned_strings", "ban_regex", "ban_slop", mode="before")
     def convert_str_to_list(cls, v):
         """Convert single string to list of strings."""
 

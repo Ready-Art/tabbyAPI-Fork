@@ -2832,7 +2832,32 @@ class ExllamaV2Container(BaseModelContainer):
                 xlogger.warning(
                     f"ban_regex disabled for this request: {type(e).__name__}: {e}"
                 )
-                ban_filters = []
+
+        # Slop word/phrase list (ban_slop): proactive Aho-Corasick logit-mask
+        # filter, same protocol as ban_regex (MP + MTP + multi-batch, no
+        # backtracking). Built off the event loop; per-position cost is flat in
+        # the list size. Independent of ban_regex so one failing does not
+        # disable the other.
+        ban_slop = params.ban_slop or []
+        if isinstance(ban_slop, str):
+            ban_slop = [ban_slop]
+        ban_slop = [p for p in ban_slop if isinstance(p, str) and p]
+        if ban_slop:
+            from exllamav2.generator.filters import SlopListFilter
+
+            def _build_slop_filters():
+                return [SlopListFilter(getattr(self, "model", None),
+                                       self.tokenizer, ban_slop)]
+
+            loop = asyncio.get_running_loop()
+            try:
+                ban_filters += await asyncio.wait_for(
+                    loop.run_in_executor(None, _build_slop_filters), timeout=60
+                )
+            except Exception as e:
+                xlogger.warning(
+                    f"ban_slop disabled for this request: {type(e).__name__}: {e}"
+                )
 
         # Set CFG scale and negative prompt
         cfg_scale = params.cfg_scale

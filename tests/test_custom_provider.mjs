@@ -29,20 +29,20 @@ eq(api.normalizeBase("http://10.0.0.5:8000/v1"), "http://10.0.0.5:8000/v1", "htt
   const body = {
     messages: [{ role: "user", content: "hi" }], temperature: 0.8, top_p: 0.95,
     max_tokens: 4096, seed: 7, reasoning_effort: "none", stream: false,
-    ban_regex: ["x"], response_prefix: "p", reasoning_budget_tokens: 10,
+    ban_regex: ["x"], ban_slop: ["delve"], response_prefix: "p", reasoning_budget_tokens: 10,
     min_tokens: 5, logprobs: true, top_logprobs: 3,
   };
   const out = api.bnetBody(body, "my-model");
   eq(out.model, "my-model", "model injected");
   ok(out.messages && out.temperature === 0.8 && out.max_tokens === 4096 && out.top_p === 0.95, "standard fields kept");
   ok(out.seed === 7 && out.reasoning_effort === "none", "seed + reasoning_effort kept");
-  for (const k of ["ban_regex", "response_prefix", "reasoning_budget_tokens", "min_tokens", "logprobs", "top_logprobs"]) {
+  for (const k of ["ban_regex", "ban_slop", "response_prefix", "reasoning_budget_tokens", "min_tokens", "logprobs", "top_logprobs"]) {
     ok(!(k in out), `fork-only field stripped: ${k}`);
   }
   // keepFork: a detected TabbyAPI fork endpoint keeps its native fields.
   const kept = api.bnetBody(body, "my-model", true);
   eq(kept.model, "my-model", "keepFork model injected");
-  for (const k of ["ban_regex", "response_prefix", "reasoning_budget_tokens", "min_tokens", "logprobs", "top_logprobs"]) {
+  for (const k of ["ban_regex", "ban_slop", "response_prefix", "reasoning_budget_tokens", "min_tokens", "logprobs", "top_logprobs"]) {
     ok(k in kept, `keepFork retains: ${k}`);
   }
   ok(kept.temperature === 0.8 && kept.seed === 7, "keepFork standard fields kept");

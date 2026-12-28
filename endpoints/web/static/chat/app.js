@@ -2412,6 +2412,8 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbN
   if (stop.length) body.stop = stop;
   const bans = PR.mergedBanRegex(s);
   if (bans.length) body.ban_regex = bans;
+  const slop = PR.mergedSlopList(s);
+  if (slop.length) body.ban_slop = slop;
   if (s.reasoningEffort && s.reasoningEffort !== "auto") body.reasoning_effort = s.reasoningEffort;
   if (s.reasoningBudget > 0) body.reasoning_budget_tokens = s.reasoningBudget;
   if (s.logprobs) {
@@ -2799,6 +2801,8 @@ function buildAssistantRequest(chat, tools, kbNote = "", kbSystem = "") {
   if (s.stop && s.stop.length) body.stop = [...s.stop];
   const bans = PR.mergedBanRegex(s);
   if (bans.length) body.ban_regex = bans;
+  const slop = PR.mergedSlopList(s);
+  if (slop.length) body.ban_slop = slop;
   if (s.reasoningEffort && s.reasoningEffort !== "auto") body.reasoning_effort = s.reasoningEffort;
   if (s.reasoningBudget > 0) body.reasoning_budget_tokens = s.reasoningBudget;
   if (s.logprobs) {
@@ -6588,6 +6592,7 @@ function panelRules() {
   ).join("");
   const enabledPresets = new Set(s.banPresets || []);
   const presetRemote = remoteActive();
+  const slopText = (s.slopList || []).join("\n");
   const presetRows = PR.BAN_PRESETS.map((p) =>
     `<label class="check"><input type="checkbox" data-ban-preset="${p.id}" ${enabledPresets.has(p.id) ? "checked" : ""} ${presetRemote ? "disabled" : ""}>
       <span>${h(p.label)} <span class="dim small">${h(p.desc)}</span></span></label>`
@@ -6602,6 +6607,11 @@ function panelRules() {
     ${banRows}
     <button class="secondary small" id="ban-add">+ Add pattern</button>
     <p class="dim small">Sent as <span class="mono">ban_regex</span> per request. <strong>Custom patterns replace the server defaults for this chat</strong> (the fork's per-request override). Case-insensitive, enforced on a 512-char tail window.</p>
+    <h4>Slop list (words / phrases) — opt-in</h4>
+    <label class="check"><input type="checkbox" id="slop-preset" ${s.slopPreset ? "checked" : ""} ${presetRemote ? "disabled" : ""}>
+      <span>Include common AI-slop words <span class="dim small">(${PR.SLOP_PRESET.length} curated phrases)</span></span></label>
+    <textarea id="slop-text" class="mono" rows="6" placeholder="One word or phrase per line, e.g.&#10;delve&#10;a testament to" spellcheck="false">${h(slopText)}</textarea>
+    <p class="dim small">Sent as <span class="mono">ban_slop</span> per request (empty = off). Exact phrase matching, case-insensitive, word-boundary aware — a banned word won't fire inside a longer word ("delve" still allows "delved"). Enforced in the engine with no backtracking; cost stays flat even for large lists.${presetRemote ? " <strong>Not available via " + h(remoteLabel()) + "</strong> — the text-only endpoint strips ban_slop; switch to the local server." : ""}</p>
     <h4>Stop strings</h4>
     ${stopRows}
     <button class="secondary small" id="stop-add">+ Add stop string</button>
@@ -7518,6 +7528,16 @@ function bindPanel(body) {
     S.chat.settings.banPresets = [...set];
     await saveChat();
   }));
+  const slopPreset = body.querySelector("#slop-preset");
+  if (slopPreset) slopPreset.addEventListener("change", async () => {
+    S.chat.settings.slopPreset = slopPreset.checked;
+    await saveChat();
+  });
+  const slopText = body.querySelector("#slop-text");
+  if (slopText) slopText.addEventListener("input", () => {
+    S.chat.settings.slopList = slopText.value.split("\n").map((l) => l.trim()).filter(Boolean);
+    saveChatSoon();
+  });
   body.querySelectorAll("[data-stop]").forEach((inp) => inp.addEventListener("input", () => syncRule("stop", "stop", parseInt(inp.dataset.stop, 10), inp.value)));
   body.querySelectorAll("[data-disp-find]").forEach((inp) => inp.addEventListener("input", () => {
     const i = parseInt(inp.dataset.dispFind, 10);

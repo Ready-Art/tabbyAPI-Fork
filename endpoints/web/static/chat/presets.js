@@ -70,3 +70,31 @@ export function mergedBanRegex(settings) {
   }
   return out;
 }
+
+// Curated common-AI-slop word/phrase list (a starting point, editable). Sent as
+// ban_slop: exact phrase matching, case-insensitive, word-boundary aware (a
+// banned word does not fire inside a longer word). Enforced proactively in the
+// engine (Aho-Corasick logit mask) -- per-position cost is flat in list size.
+export const SLOP_PRESET = [
+  "delve", "delving", "tapestry", "meticulous", "meticulously", "landscape",
+  "testament", "vibrant", "bustling", "ever-evolving", "ever-changing",
+  "realm", "myriad", "plethora", "labyrinth", "symphony", "mosaic",
+  "a testament to", "in the realm of", "it's important to note",
+  "it is important to note", "navigate the complexities", "navigating the",
+  "ever-evolving landscape", "rich tapestry", "vibrant tapestry",
+  "at the end of the day", "in today's fast-paced world", "a myriad of",
+  "plays a crucial role", "plays a vital role", "the fabric of",
+  "embark on a journey", "embarks on", "unlock the secrets", "unveil",
+];
+
+// Preset first (when enabled), then the chat's own slop list; duplicates removed.
+export function mergedSlopList(settings) {
+  const s = settings || {};
+  const out = [];
+  const src = [...(s.slopPreset ? SLOP_PRESET : []), ...(s.slopList || [])];
+  for (const p of src) {
+    const t = typeof p === "string" ? p.trim() : "";
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}

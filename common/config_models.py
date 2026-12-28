@@ -1231,6 +1231,38 @@ class SamplingConfig(BaseConfigModel):
             "Per-request ban_regex and sampler override presets still take precedence."
         ),
     )
+    ban_slop: Optional[List[str]] = Field(
+        default_factory=list,
+        description=(
+            "Slop word/phrase list hard-banned from the GENERATED text (default: [] = off).\n"
+            "Proactive logit masking: tokens that would complete a banned phrase are masked\n"
+            "before sampling -- no backtracking/regeneration, and it works with tensor\n"
+            "parallel + MTP speculative decoding + multi-batch. Exact phrase matching,\n"
+            "case-insensitive; typographic apostrophes/quotes are folded to ASCII. Word-\n"
+            "boundary aware: a banned word does not fire inside a longer word (\"cat\" does\n"
+            "not ban \"cation\"); a match left provisional at the text end is finalized only\n"
+            "by a non-word char. Aho-Corasick based: per-position cost is flat in list size.\n"
+            "Per-request override: send \"ban_slop\" in the request body (string or list).\n"
+            "A sampler override preset's ban_slop takes precedence over this list.\n"
+            "Example (antislop word/phrase list):\n"
+            "ban_slop:\n"
+            '  - "delve"\n'
+            '  - "a testament to"\n'
+            '  - "ever-evolving landscape"'
+        ),
+    )
+    ban_slop_file: Optional[str] = Field(
+        None,
+        description=(
+            "Optional path to a YAML/JSON file holding a list of ban_slop phrases\n"
+            "(e.g. an operator antislop word list). Loaded at config parse and merged\n"
+            "into ban_slop (exact duplicates removed, existing ban_slop order kept).\n"
+            "The file may be a bare list of phrase strings, a mapping with a\n"
+            "'ban_slop' / 'phrases' list, or an antislop-style [[phrase, score], ...]\n"
+            "list (the phrase is the first element). Missing/unreadable file -> warning,\n"
+            "skipped. Per-request ban_slop and sampler override presets still take precedence."
+        ),
+    )
 
     @model_validator(mode="after")
     def _merge_ban_regex_file(self):
@@ -1266,6 +1298,53 @@ class SamplingConfig(BaseConfigModel):
                 added += 1
         self.ban_regex = merged
         print(f"[config] ban_regex_file {path}: +{added} patterns "
+              f"({len(merged)} total, duplicates skipped)", flush=True)
+        return self
+
+    @model_validator(mode="after")
+    def _merge_ban_slop_file(self):
+        path = self.ban_slop_file
+        if not path:
+            return self
+        import json
+        import os
+        if not os.path.isfile(path):
+            print(f"[config] ban_slop_file not found: {path}; skipping", flush=True)
+            return self
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+            try:
+                import yaml
+                data = yaml.safe_load(text)
+            except Exception:
+                data = json.loads(text)
+            if isinstance(data, dict):
+                data = data.get("ban_slop") or data.get("phrases") or []
+            if not isinstance(data, list):
+                raise ValueError("expected a list of phrases")
+            phrases = []
+            for item in data:
+                # bare string, or antislop-style [phrase, score] pair
+                if isinstance(item, str):
+                    p = item
+                elif isinstance(item, (list, tuple)) and item and isinstance(item[0], str):
+                    p = item[0]
+                else:
+                    continue
+                if p:
+                    phrases.append(p)
+        except Exception as ex:
+            print(f"[config] ban_slop_file {path} unreadable ({ex}); skipping", flush=True)
+            return self
+        merged = list(self.ban_slop or [])
+        added = 0
+        for p in phrases:
+            if p not in merged:
+                merged.append(p)
+                added += 1
+        self.ban_slop = merged
+        print(f"[config] ban_slop_file {path}: +{added} phrases "
               f"({len(merged)} total, duplicates skipped)", flush=True)
         return self
 
