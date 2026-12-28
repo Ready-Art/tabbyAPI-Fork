@@ -322,15 +322,23 @@ async def apply_chat_template(data: ChatCompletionRequest):
     # Locally store tools dict
     tools = data.model_dump()["tools"]
 
-    # Continue the final partial assistant message (vLLM-style continue_final_message):
-    # no fresh generation prompt, and the assistant-turn closer is stripped after
-    # rendering so generation appends to the partial content instead of starting a
-    # new reply. Requires the last message to be assistant.
-    if data.continue_final_message:
-        if not data.messages or data.messages[-1].role != "assistant":
-            raise HTTPException(
-                400, "continue_final_message requires the last message to have role='assistant'."
-            )
+    # Assistant prefill — continue a partial assistant reply instead of starting a
+    # new one. BeaverNet's assistant_prefill capability check tries four forms, all
+    # ending with a partial assistant message: (1) a plain final assistant message,
+    # (2) vLLM continue_final_message:true + add_generation_prompt:false, (3)
+    # partial:true on the last message, (4) prefix:true on it. A final assistant
+    # message IS a prefill, so all four are handled by continuing it: no fresh
+    # generation header, and the template's assistant-turn closer is stripped after
+    # rendering so generation appends to the partial content ("…The capital of
+    # France is" -> "Paris.", not a restarted sentence).
+    _last = data.messages[-1] if data.messages else None
+    _last_assistant = _last is not None and _last.role == "assistant"
+    if data.continue_final_message and not _last_assistant:
+        raise HTTPException(
+            400, "continue_final_message requires the last message to have role='assistant'."
+        )
+    _continue_prefill = bool(_last_assistant or data.continue_final_message)
+    if _continue_prefill:
         data.add_generation_prompt = False
 
     try:
@@ -399,7 +407,9 @@ async def apply_chat_template(data: ChatCompletionRequest):
         # mechanism as force_thought_block. Gated on add_generation_prompt so a
         # continue/append (no fresh generation prompt) is never force-opened.
         _muse_gen = getattr(mc, "is_muse", False) and bool(data.add_generation_prompt)
-        _force_opener = mc.force_thought_block or _muse_gen
+        # Never force a thought opener into a prefill continuation -- the prompt
+        # ends mid-answer and generation must append content, not open thought.
+        _force_opener = (mc.force_thought_block or _muse_gen) and not _continue_prefill
         if (
             _force_opener
             and mc.reasoning
@@ -416,10 +426,10 @@ async def apply_chat_template(data: ChatCompletionRequest):
             if not prompt.endswith(opener):
                 prompt += opener
 
-        # continue_final_message: strip the template's assistant-turn closer so the
-        # prompt ends at the partial content and generation continues that message
-        # (the templates otherwise render a final assistant message as a closed turn).
-        if data.continue_final_message:
+        # Assistant prefill: strip the template's assistant-turn closer so the prompt
+        # ends at the partial content and generation continues that message (the
+        # templates otherwise render a final assistant message as a closed turn).
+        if _continue_prefill:
             for closer in getattr(mc, "continuation_closers", []):
                 if closer and prompt.endswith(closer):
                     prompt = prompt[: -len(closer)]
