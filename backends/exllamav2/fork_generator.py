@@ -3092,7 +3092,20 @@ class ExLlamaV2ForkGeneratorAsync:
         # (0 fresh, the reuse start, or the OLD boundary captured at restore time --
         # self._prompt_boundary already holds the NEW prompt length here).
         if dflash:
-            aux_p0 = start if reuse else (restore_pos if restored else 0)
+            # The aux rows cover exactly the tokens prefilled THIS job, at the
+            # prefill start -- on EVERY path (fresh 0, reuse `start`, boundary
+            # restore `restore_pos`, partial rewind / cold partial `start`). The
+            # old `start if reuse else (restore_pos if restored else 0)` gave 0
+            # for the partial/cold paths, feeding the suffix aux at position 0 and
+            # corrupting the draft context (misaligned -> stale-tail drafts).
+            aux_p0 = start if (reuse or partial_scalar or cold_partial) else (
+                restore_pos if restored else 0)
+            # Trim the aux-fed draft context to the prefill start on the restore /
+            # partial paths too (the hot-reuse branch already trims). Without this
+            # the drafter keeps the previous job's longer frontier and drafts from
+            # a stale context after a boundary/partial rewind.
+            if (restored or partial_scalar) and aux_p0 > 0:
+                self.mtp_drafter.trim(aux_p0)
             driver.begin(job.input_ids, logits, state, aux=aux, aux_p0=aux_p0)
         else:
             driver.begin(job.input_ids, logits, state, prefill_start=_prefill_p0)
@@ -4000,12 +4013,33 @@ class ExLlamaV2ForkGeneratorAsync:
                     # the last token (mirrors the clone/partial exact-match path).
                     start -= 1
                     pg.truncate_row(r, start)
-                prefill_ids = ids_cpu[:, start:]
-                xlogger.info(
-                    f"MP MTP prompt cache restore (slot {r}): rewound to prompt "
-                    f"boundary {slot.prompt_boundary}, prefilling "
-                    f"{n_prompt - start} re-rendered/new tokens"
-                )
+                # Full SWA window coverage at the rewind point (same rule as the
+                # scalar boundary fix, the hot reuse gate, and the partial/cold
+                # rewinds): after a reuse prefill the snapshot's ring origin
+                # (window_begs[r]) can sit ABOVE start-sw (the ring shifts in
+                # chunks), leaving [start-sw, window_beg) stale -> the model
+                # attends a prior reply's K/V and copy/pastes it. The snapshot
+                # only holds [window_beg, boundary), so it cannot cover that band
+                # -> fall back to a clean re-prefill (the partial/clone/cold block
+                # below re-decides; a full reset is the safe default).
+                _swb = getattr(self.tp_group.model.config, "sliding_window", 0) or 0
+                if not self._hybrid and max(0, start - _swb) < pg.cache.window_begs[r]:
+                    pg.mtp_reset_row(r)
+                    restored = False
+                    start = 0
+                    prefill_ids = ids_cpu
+                    slot.cache_valid = False
+                    xlogger.info(
+                        f"MP MTP prompt cache restore (slot {r}): boundary snapshot "
+                        f"leaves the SWA window uncovered at the rewind point; full re-prefill"
+                    )
+                else:
+                    prefill_ids = ids_cpu[:, start:]
+                    xlogger.info(
+                        f"MP MTP prompt cache restore (slot {r}): rewound to prompt "
+                        f"boundary {slot.prompt_boundary}, prefilling "
+                        f"{n_prompt - start} re-rendered/new tokens"
+                    )
             else:
                 if prefix_ok:
                     why = (f"cache overshoot {overshoot} outside "
