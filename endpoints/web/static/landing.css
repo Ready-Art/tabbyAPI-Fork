@@ -26,6 +26,10 @@
 /* Self-hosted ReadyArt scene loop (landing only) under a theme-aware scrim so
    content stays readable; the aurora glow rides above it. Reduced motion and
    small screens fall back to the poster still. */
+/* The shared base paints an opaque background on BOTH html and body; a body
+   background paints ABOVE negative-z fixed layers (CSS paint order), hiding
+   them. Keep html's --bg as the canvas, make the body transparent. */
+body.landing { background: transparent; }
 .bg-scene { position: fixed; inset: 0; z-index: -2; pointer-events: none; overflow: hidden; }
 .bg-video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .bg-scene::after {
