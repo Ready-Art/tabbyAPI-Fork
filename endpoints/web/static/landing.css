@@ -81,6 +81,13 @@
 .landing .wrap { max-width: 1160px; padding: 22px 20px 72px; }
 .landing a:hover { text-decoration: none; }
 
+/* Fixed column counts — the shared auto-fit grids spawn extra empty tracks at
+   this width (3 tracks for a 2-item row), leaving charts/cards narrow with
+   dead space on the right. */
+.landing .grid.cols2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.landing .grid.cols3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.landing .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
 /* ---------- hero ---------- */
 .landing .hero {
   position: relative; text-align: center; padding: 62px 26px 46px;
@@ -353,7 +360,15 @@
 .landing .chart-card { padding: 14px 16px; }
 .landing .chart-card .chart-title { font-size: 12.5px; font-weight: 600; letter-spacing: .3px; margin-bottom: 8px; }
 .landing .chart-card .chart-title .now { color: var(--accent); font-weight: 700; }
-.landing .chart-box { height: 150px; }
+.landing .chart-box { height: 160px; }
+
+/* Detailed statistics — full-width dashboard: roomier charts, edge-to-edge
+   inside the collapsible. */
+.landing #details-stats > .tiles,
+.landing #details-stats > .grid { margin-left: 14px; margin-right: 14px; }
+.landing #details-stats .chart-box { height: 190px; }
+.landing #details-stats .chart-card { padding: 16px 18px; }
+.landing #details-stats .chart-card .chart-title { font-size: 13px; margin-bottom: 10px; }
 
 /* ---------- technical details ---------- */
 .landing .kv { gap: 5px 16px; }
@@ -374,6 +389,11 @@
 @media (max-width: 900px) {
   .landing .steps { grid-template-columns: 1fr; }
   .landing .steps::before { display: none; }
+  .landing .grid.cols3 { grid-template-columns: 1fr; }
+  .landing .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .landing .grid.cols2 { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   .landing .wrap { padding: 16px 14px 56px; }
@@ -385,6 +405,7 @@
   .head-inner { padding: 8px 14px; gap: 10px; }
   .head-nav a { padding: 6px 12px; }
   .landing .card { padding: 16px; }
+  .landing #details-stats .chart-box { height: 160px; }
 }
 
 /* ---------- reduced motion ---------- */
