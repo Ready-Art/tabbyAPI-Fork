@@ -2740,6 +2740,10 @@ class ExllamaV2Container(BaseModelContainer):
             # of forcing the closer mid-tool-call (truncates long write_file).
             if self.is_muse:
                 gen_settings.reasoning_channel_tag = " to="
+                # The thought channel's own recipient: re-opening " to=self" is
+                # still reasoning (a correction loop), NOT a transition out -- the
+                # budget must keep counting/guarding instead of disarming.
+                gen_settings.reasoning_self_channel = " to=self"
             # Count from the first token when the prompt already opened the channel
             # (template prefill / force_thought_block), else wait for the opener.
             _tail = prompt.rstrip()
