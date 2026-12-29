@@ -917,6 +917,14 @@ class ExllamaV2Container(BaseModelContainer):
         # cache_size is only relevant when paged mode is enabled
         if self.paged:
             user_cache_size = coalesce(kwargs.get("cache_size"), user_max_seq_len, 4096)
+            # Apply the configured max_seq_len BEFORE adjust_cache_size reads it.
+            # config.prepare() overwrites max_seq_len with the checkpoint's
+            # max_position_embeddings, so adjusting the cache first compared the
+            # MODEL's limit (e.g. 1048576) against cache_size -- warning about a
+            # max_seq_len the user never set, and mis-firing the CFG heuristic.
+            # Unset stays at the model limit; adjust_max_seq_len resolves it below.
+            if user_max_seq_len:
+                self.config.max_seq_len = user_max_seq_len
             self.cache_size = self.adjust_cache_size(user_cache_size)
             self.config.max_seq_len = self.adjust_max_seq_len(user_max_seq_len)
         else:
@@ -1178,10 +1186,9 @@ class ExllamaV2Container(BaseModelContainer):
             cache_size = rounded_cache_size
 
         if self.config.max_seq_len > cache_size:
-            xlogger.warning(
-                f"The given max_seq_len ({self.config.max_seq_len}) is larger than "
-                f"the cache size and will be limited to {cache_size} tokens."
-            )
+            # Clamp silently: adjust_max_seq_len() runs immediately after with the
+            # final cache_size and owns the user-facing warning. Warning here too
+            # would print the same message twice.
             self.config.max_seq_len = cache_size
 
         # Warn user if cache size may be inadequate for CFG
