@@ -102,8 +102,9 @@ class ChatCompletionRequest(CommonCompletionRequest):
     ] = None
 
     # Reasoning budget (ReadyArt exllamav2 fork). Caps the tokens spent inside the
-    # thought channel; on exhaustion the closer tag + reasoning_budget_message are
-    # forced into the stream and sampling resumes on the answer. Overrides the
+    # thought channel; on exhaustion reasoning_budget_message + the closer tag +
+    # the answer-channel opener are forced into the stream and sampling resumes on
+    # the answer. The message lands inside the thought block. Overrides the
     # model-level config for this request. 0 / unset = use the model config.
     reasoning_budget_tokens: Optional[int] = Field(None, ge=0)
     reasoning_budget_message: Optional[str] = None

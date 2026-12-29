@@ -2763,6 +2763,13 @@ class ExllamaV2Container(BaseModelContainer):
                 # still reasoning (a correction loop), NOT a transition out -- the
                 # budget must keep counting/guarding instead of disarming.
                 gen_settings.reasoning_self_channel = " to=self"
+                # After a forced close, open the ANSWER channel explicitly. Muse
+                # ends a message with <|eom|> and expects a fresh recipient header
+                # next; left to itself after an abrupt close it often ends the turn
+                # instead -> thought visible, reply empty. The template's final
+                # answer recipient is "user" (end_turn), so this is the canonical
+                # header the model would have emitted itself.
+                gen_settings.reasoning_answer_tag = "<|start|>assistant to=user<|message|>"
             # Count from the first token when the prompt already opened the channel
             # (template prefill / force_thought_block), else wait for the opener.
             _tail = prompt.rstrip()
