@@ -2751,12 +2751,12 @@ class ExllamaV2Container(BaseModelContainer):
         _rb_tokens = unwrap(
             getattr(params, "reasoning_budget_tokens", None), self.reasoning_budget_tokens
         )
-        if _rb_tokens and self.reasoning and self.reasoning_end_token:
-            gen_settings.reasoning_budget_tokens = int(_rb_tokens)
-            gen_settings.reasoning_budget_message = unwrap(
-                getattr(params, "reasoning_budget_message", None),
-                self.reasoning_budget_message,
-            )
+        # The channel tags describe the model's reasoning protocol, so they are
+        # published whenever reasoning is on -- not only with a budget. The
+        # generator's stop-string thought gate needs them to keep roleplay stop
+        # strings ("\n<Persona>:") out of the thought channel; the budget hook
+        # itself is still created only when reasoning_budget_tokens > 0.
+        if self.reasoning and self.reasoning_end_token:
             gen_settings.reasoning_start_tag = self.reasoning_start_token
             gen_settings.reasoning_end_tag = self.reasoning_end_token
             gen_settings.reasoning_suppress_header = self.reasoning_suppress_header
@@ -2785,6 +2785,12 @@ class ExllamaV2Container(BaseModelContainer):
                 _tail.endswith(_op.rstrip())
                 or _tail.endswith(self.reasoning_start_token)
             )
+            if _rb_tokens:
+                gen_settings.reasoning_budget_tokens = int(_rb_tokens)
+                gen_settings.reasoning_budget_message = unwrap(
+                    getattr(params, "reasoning_budget_message", None),
+                    self.reasoning_budget_message,
+                )
 
         # BUG 123: compile grammar/schema filters OFF the event loop. The kbnf
         # compiler can spin for minutes on a perfectly legal schema (measured:

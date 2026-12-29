@@ -89,17 +89,92 @@ def _strings_to_utf32(strings: List[str]):
     )
 
 
+class _ThoughtPhaseGate:
+    """Locate the answer phase in a decoded generation, so stop strings bound the
+    ANSWER and never the model's private reasoning.
+
+    /chat unconditionally adds a roleplay stop string ("\\n<Persona>:") so the
+    model does not write the user's persona lines. Matched against the raw stream
+    it also fires INSIDE the thought channel -- the model plans a persona line
+    there ("Harlan: asks about the word") -- which ends generation with the
+    thought visible and no reply at all. Same principle as the structured-output
+    thought gate: constraints apply to the answer, not to reasoning.
+    """
+
+    def __init__(self, settings):
+        self.start_tag = getattr(settings, "reasoning_start_tag", None) or ""
+        self.end_tag = getattr(settings, "reasoning_end_tag", None) or ""
+        self.channel_tag = getattr(settings, "reasoning_channel_tag", None) or ""
+        self.self_channel = getattr(settings, "reasoning_self_channel", None) or ""
+        self.start_open = bool(getattr(settings, "reasoning_budget_start_open", False))
+        self.enabled = bool(self.end_tag)
+        self._self_rec = (
+            self.self_channel[len(self.channel_tag):]
+            if self.self_channel and self.channel_tag else None
+        )
+
+    def _thought_end(self, full, pos):
+        """Offset just past the thought closer, or -1 while still thinking."""
+        e = full.find(self.end_tag, pos)
+        best = e + len(self.end_tag) if e >= 0 else -1
+        if self.channel_tag:
+            # Muse closes by transitioning to a NON-self recipient header too
+            # (" to=user<|message|>"), not only via <|eom|>.
+            search = pos
+            while True:
+                h = full.find(self.channel_tag, search)
+                if h < 0:
+                    break
+                rec_start = h + len(self.channel_tag)
+                j = rec_start
+                while j < len(full) and (full[j].isalnum() or full[j] == "_"):
+                    j += 1
+                rec = full[rec_start:j]
+                if rec and rec != self._self_rec:
+                    if best < 0 or j < best:
+                        best = j
+                    break
+                search = h + len(self.channel_tag)
+        return best
+
+    def answer_start(self, full):
+        """Absolute offset where the answer phase begins, or None when the tail
+        is still inside the thought channel (stop strings must not fire yet)."""
+        if not self.enabled:
+            return 0
+        pos = 0
+        if not self.start_open:
+            o = full.find(self.start_tag) if self.start_tag else -1
+            if o < 0:
+                return 0          # never opened thought -> whole stream is answer
+            pos = o + len(self.start_tag)
+        while True:
+            end = self._thought_end(full, pos)
+            if end < 0:
+                return None       # still thinking
+            pos = end
+            o = full.find(self.start_tag, pos) if self.start_tag else -1
+            if o < 0:
+                return pos
+            pos = o + len(self.start_tag)
+
+
 class _StopStringMatcher:
     """
     Incremental stop-string matching with partial-match hold, mirroring the
     streaming generator's behavior for the MP MTP driver path.
+
+    thought: optional _ThoughtPhaseGate. When given, `full` (the whole decoded
+    generation) must be passed to feed() so matching can be confined to the
+    answer phase; thought-phase text is emitted unguarded.
     """
 
-    def __init__(self, stop_strings: List[str]):
+    def __init__(self, stop_strings: List[str], thought: "_ThoughtPhaseGate | None" = None):
         self.stop_strings = stop_strings
         self.buf, self.offsets = _strings_to_utf32(stop_strings)
+        self.thought = thought
 
-    def feed(self, text: str):
+    def feed(self, text: str, full: str = None):
         """
         Returns (emit_text, matched_string_or_None, hold: bool).
         hold=True means the text ends in a partial stop-string match and must
@@ -108,6 +183,17 @@ class _StopStringMatcher:
 
         if self.offsets is None or not text:
             return text, None, False
+
+        head = ""
+        if self.thought is not None and self.thought.enabled and full is not None:
+            ans = self.thought.answer_start(full)
+            if ans is None:
+                return text, None, False      # inside thought: never stop
+            skip = ans - (len(full) - len(text))
+            if skip > 0:
+                head, text = text[:skip], text[skip:]
+                if not text:
+                    return head, None, False
 
         # partial_strings_match returns the TEXT POSITION of a full match
         # (or -2 for a partial match at the tail), not a string index.
@@ -120,10 +206,10 @@ class _StopStringMatcher:
             matched = next(
                 (s for s in self.stop_strings if text[match:].startswith(s)), None
             )
-            return text[:match], matched, False
+            return head + text[:match], matched, False
         if match == -2:
-            return "", None, True
-        return text, None, False
+            return head, None, True
+        return head + text, None, False
 
 
 class _MPModelAdapter:
@@ -1485,7 +1571,8 @@ class _BatchJobState:
         self.job = job
         self.stop_tokens = {t for t in job.stop_conditions if isinstance(t, int)}
         self.matcher = _StopStringMatcher(
-            [t for t in job.stop_conditions if isinstance(t, str)]
+            [t for t in job.stop_conditions if isinstance(t, str)],
+            _ThoughtPhaseGate(job.gen_settings),
         )
         self.gen_ids: List[int] = []
         self.all_ids: List[int] = []
@@ -2618,7 +2705,10 @@ class ExLlamaV2ForkGeneratorAsync:
         pg = self.tp_group
         settings = job.gen_settings
         stop_tokens = {t for t in job.stop_conditions if isinstance(t, int)}
-        matcher = _StopStringMatcher([t for t in job.stop_conditions if isinstance(t, str)])
+        matcher = _StopStringMatcher(
+            [t for t in job.stop_conditions if isinstance(t, str)],
+            _ThoughtPhaseGate(settings),
+        )
 
         # Append-only prompt cache: a chat continuation shares the entire previous
         # context as a prefix, so keep the K/V and prefill only the new suffix instead
@@ -3167,7 +3257,7 @@ class ExLlamaV2ForkGeneratorAsync:
             if not full.startswith(emitted):
                 # Unstable prefix (multi-byte character in progress); wait
                 continue
-            emit_text, matched, hold = matcher.feed(full[len(emitted) :])
+            emit_text, matched, hold = matcher.feed(full[len(emitted) :], full)
             if matched is not None:
                 self._finish(
                     job,
@@ -4785,7 +4875,7 @@ class ExLlamaV2ForkGeneratorAsync:
             st.gen_ids.append(tok)
             full = st.decode_full(self.tokenizer)
             if full.startswith(st.emitted):
-                emit_text, matched, hold = st.matcher.feed(full[len(st.emitted):])
+                emit_text, matched, hold = st.matcher.feed(full[len(st.emitted):], full)
                 if matched is not None:
                     self._finish_slot(slots, r, driver, "stop_string",
                                       stop_string=matched, extra_text=emit_text)
