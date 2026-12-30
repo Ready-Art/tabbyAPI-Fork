@@ -1695,6 +1695,20 @@ class DeveloperConfig(BaseConfigModel):
         None,
         description=("Seq server API key (default: None)"),
     )
+    hot_reload: Optional[bool] = Field(
+        False,
+        description=(
+            "DEV ONLY: watch exllamav2/tabby Python sources and hot-reload changed "
+            "modules onto the live model without a restart (weights/KV preserved, "
+            "CUDA graphs recaptured, TP workers synced). Method-level edits apply "
+            "live; structural changes (new ctor attributes, config/arch, C++/CUDA) "
+            "still need a restart. Default: False."
+        ),
+    )
+    hot_reload_interval: Optional[float] = Field(
+        1.0,
+        description=("Hot-reload source poll interval in seconds (default: 1.0)."),
+    )
 
 
 class BeavernetConfig(BaseConfigModel):

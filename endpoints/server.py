@@ -167,6 +167,14 @@ async def start_api(host: str, port: int):
 
         webstats_task = await webstats.start_webstats_sampler()
 
+    # DEV hot-reload watcher (developer.hot_reload): apply changed Python sources onto
+    # the live model without a restart. Default off; production serving is unaffected.
+    hot_reload_task = None
+    if config.developer.hot_reload:
+        from common.hot_reload import start_hot_reload
+
+        hot_reload_task = await start_hot_reload()
+
     # uvicorn's capture_signals replaces SIGINT/SIGTERM with its own handlers, which
     # wait for open connections to close -- a streaming generation keeps one open
     # indefinitely, so Ctrl+C never shut the server down. Re-install tabby's handler
@@ -205,6 +213,10 @@ async def start_api(host: str, port: int):
             task.cancel()
         if webstats_task is not None:
             webstats_task.cancel()
+        if hot_reload_task is not None:
+            hot_reload_task.cancel()
         await asyncio.gather(*key_usage_tasks, return_exceptions=True)
         if webstats_task is not None:
             await asyncio.gather(webstats_task, return_exceptions=True)
+        if hot_reload_task is not None:
+            await asyncio.gather(hot_reload_task, return_exceptions=True)
