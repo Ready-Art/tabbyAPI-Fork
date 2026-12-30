@@ -4823,6 +4823,13 @@ class ExLlamaV2ForkGeneratorAsync:
                 if slots[i].state.new_tokens < slots[i].job.min_new_tokens else None)
             for i in active
         }
+        # Per-row min_new_tokens ban lift: the EOS ban applies only to the first
+        # (min_new_tokens - new_tokens) verify positions, then lifts mid-window. The
+        # driver masks per position so speculative accept stays distribution-exact.
+        ban_lift_map = {
+            i: max(0, slots[i].job.min_new_tokens - slots[i].state.new_tokens)
+            for i in active
+        }
         # Grammar/schema filters per row. The driver applies them as a logit mask and
         # advances their state with each accepted token, so filtered rows stay on the
         # speculative MTP path instead of falling back to plain MP decoding.
@@ -4838,7 +4845,7 @@ class ExLlamaV2ForkGeneratorAsync:
         }
         res = driver.step_batch(active, settings_map, self.tokenizer,
                                 seq_ids_map, ban_map, filter_map,
-                                top_k_map=top_k_map or None)
+                                top_k_map=top_k_map or None, ban_lift_map=ban_lift_map)
         if top_k_map:
             toks, tops = res
         else:
