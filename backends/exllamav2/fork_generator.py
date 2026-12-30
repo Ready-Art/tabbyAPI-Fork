@@ -3253,7 +3253,14 @@ class ExLlamaV2ForkGeneratorAsync:
                 continue
 
             gen_ids.append(tok)
-            full = decode_full()
+            # Hold back a trailing incomplete UTF-8 character: the lossy decode
+            # renders it as U+FFFD, and consuming that into `emitted` breaks the
+            # startswith prefix check PERMANENTLY once the character completes
+            # (every later chunk suppressed, final flush "" -> the stream freezes
+            # mid-thought at the replacement char). The plain streaming generator
+            # holds incomplete characters the same way; the final flush below
+            # decodes untrimmed, so nothing is lost at the limit.
+            full = decode_full().rstrip("\ufffd")
             if not full.startswith(emitted):
                 # Unstable prefix (multi-byte character in progress); wait
                 continue
@@ -4873,7 +4880,10 @@ class ExLlamaV2ForkGeneratorAsync:
             # Below min_new_tokens: consume but don't emit the stop token.
         else:
             st.gen_ids.append(tok)
-            full = st.decode_full(self.tokenizer)
+            # Trailing incomplete-UTF-8 hold, same as the scalar path: never
+            # consume a partial-character U+FFFD into st.emitted (it would break
+            # the prefix check forever once the character completes).
+            full = st.decode_full(self.tokenizer).rstrip("\ufffd")
             if full.startswith(st.emitted):
                 emit_text, matched, hold = st.matcher.feed(full[len(st.emitted):], full)
                 if matched is not None:
