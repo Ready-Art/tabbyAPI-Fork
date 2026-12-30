@@ -882,6 +882,9 @@ function showLogin(remembered, error, syncResume = null) {
         <button class="secondary small" id="login-load-config" type="button">📂 Load config file</button>
         ${S.info ? `<span class="dim small">No key? <a href="/">Get one</a>.${S.info.auth_enabled === false ? " Auth disabled — any key works." : ""}</span>` : ""}
       </div>
+      <div class="login-source dim small" style="text-align:center;margin-top:12px;">
+        <a href="https://github.com/Ready-Art/Chat-Frontend" target="_blank" rel="noopener noreferrer">Source code on GitHub</a>
+      </div>
     </div>`;
   const modeBtns = ov.querySelectorAll(".login-mode");
   const panes = ov.querySelectorAll(".login-pane");
