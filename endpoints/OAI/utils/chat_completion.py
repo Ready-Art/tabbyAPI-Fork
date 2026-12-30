@@ -312,6 +312,21 @@ async def format_messages_with_template(
     return prompt, mm_embeddings, template_vars
 
 
+_MUSE_ANSWER_HDR = "<|start|>assistant to=user<|message|>"
+_MUSE_EMPTY_THOUGHT = "<|start|>assistant to=self<|message|><|eom|>"
+_MUSE_STRIPPED_ANSWER_RE = re.compile(
+    r"(?<!<\|eom\|>)" + re.escape(_MUSE_ANSWER_HDR))
+
+
+def _muse_restore_empty_thought(prompt: str) -> str:
+    """Insert an empty to=self thought channel before each Muse history answer
+    turn that lacks one (thought-stripped history). A turn already preceded by a
+    thought block (`<|eom|>`) is left untouched, so reasoning-bearing history is
+    never doubled."""
+    return _MUSE_STRIPPED_ANSWER_RE.sub(
+        _MUSE_EMPTY_THOUGHT + _MUSE_ANSWER_HDR, prompt)
+
+
 async def apply_chat_template(data: ChatCompletionRequest):
     """
     Compile the prompt and get any additional stop strings from the template.
@@ -369,6 +384,22 @@ async def apply_chat_template(data: ChatCompletionRequest):
         prompt, mm_embeddings, template_vars = await format_messages_with_template(
             data.messages, data.template_vars
         )
+
+        # Muse/Amuse thought-stripping fix: clients (/chat, the benchmark harness)
+        # re-render assistant history WITHOUT the reasoning channel, so the template
+        # emits answer-only `to=user` turns with no `to=self` block. For a
+        # think-then-answer model that history is off-distribution and amplifies
+        # verbatim scene recycling at depth. Re-insert an EMPTY thought channel
+        # before each history answer turn that is not already preceded by a thought
+        # block (`<|eom|>`), so history matches the model's own think->answer
+        # structure. Post-render (the template's esc() would neutralize a header
+        # injected as reasoning_content). Fresh generation only -- never a prefill
+        # continuation; turns that kept their reasoning are left untouched.
+        _mc = model.container
+        if (getattr(_mc, "is_muse", False) and getattr(_mc, "reasoning", False)
+                and data.add_generation_prompt and not _continue_prefill
+                and data.template_vars.get("enable_thinking", True)):
+            prompt = _muse_restore_empty_thought(prompt)
 
         # Append response prefix if present
         if data.response_prefix:
