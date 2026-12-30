@@ -758,16 +758,18 @@ class ModelConfig(BaseConfigModel):
             "with a clear error (never-upcast guard). ExllamaV2 ReadyArt fork only."
         ),
     )
-    moe_offload_experts: Optional[int] = Field(
+    moe_offload_experts: Optional[Union[int, Literal["all", "none"]]] = Field(
         0,
         description=(
             "MoE expert CPU/RAM offload BY EXPERT COUNT (default: 0 = off).\n"
             "ExllamaV2 ReadyArt fork only. Sets EXL2_MOE_OFFLOAD. The last N experts\n"
             "of every MoE layer live in pinned host RAM; one shared GPU staging slot\n"
-            "per layer is H2D-filled on demand when routing selects them. N >= the\n"
-            "model's expert count offloads ALL experts. Forces the per-expert torch\n"
-            "loop (the fused MoE kernel needs every expert resident) — slower decode,\n"
-            "much lower VRAM. Single-device load path (no TP sharding) in this release."
+            "per layer is H2D-filled on demand when routing selects them. 'all'\n"
+            "offloads every expert, 'none'/0 disables; N >= the model's expert count\n"
+            "also offloads ALL. Applies to Qwen3/Qwen4-Exp MoE, Gemma-4 MoE and\n"
+            "NemoChonk (under TP each rank offloads its own expert shard). Forces the\n"
+            "per-expert torch loop (the fused MoE kernel needs every expert resident)\n"
+            "— slower decode, much lower VRAM; TP graph capture is disabled."
         ),
     )
     priority_queue: Optional[bool] = Field(

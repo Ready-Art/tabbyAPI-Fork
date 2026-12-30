@@ -465,10 +465,14 @@ model:
   # MoE expert CPU/RAM offload BY EXPERT COUNT (default: 0 = off).
   # ExllamaV2 ReadyArt fork only. Sets EXL2_MOE_OFFLOAD. The last N experts
   # of every MoE layer live in pinned host RAM; one shared GPU staging slot
-  # per layer is H2D-filled on demand when routing selects them. N >= the
-  # model's expert count offloads ALL experts. Forces the per-expert torch
-  # loop (the fused MoE kernel needs every expert resident) — slower decode,
-  # much lower VRAM. Single-device load path (no TP sharding) in this release.
+  # per layer is H2D-filled on demand when routing selects them.
+  #   0 / none  -> all experts resident (default)
+  #   N         -> offload the last N experts of every MoE layer
+  #   all       -> offload every expert (N >= expert count works too)
+  # Applies to Qwen3/Qwen4-Exp MoE, Gemma-4 MoE and NemoChonk (under TP each
+  # rank offloads its own expert shard). Forces the per-expert torch loop
+  # (the fused MoE kernel needs every expert resident) — slower decode, much
+  # lower VRAM; TP graph capture is disabled while offload is active.
   moe_offload_experts: 0
 
   # Shortest-prompt-first admission for MP+MTP multi-batch (default: False).
