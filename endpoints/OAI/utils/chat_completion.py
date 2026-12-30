@@ -385,21 +385,13 @@ async def apply_chat_template(data: ChatCompletionRequest):
             data.messages, data.template_vars
         )
 
-        # Muse/Amuse thought-stripping fix: clients (/chat, the benchmark harness)
-        # re-render assistant history WITHOUT the reasoning channel, so the template
-        # emits answer-only `to=user` turns with no `to=self` block. For a
-        # think-then-answer model that history is off-distribution and amplifies
-        # verbatim scene recycling at depth. Re-insert an EMPTY thought channel
-        # before each history answer turn that is not already preceded by a thought
-        # block (`<|eom|>`), so history matches the model's own think->answer
-        # structure. Post-render (the template's esc() would neutralize a header
-        # injected as reasoning_content). Fresh generation only -- never a prefill
-        # continuation; turns that kept their reasoning are left untouched.
-        _mc = model.container
-        if (getattr(_mc, "is_muse", False) and getattr(_mc, "reasoning", False)
-                and data.add_generation_prompt and not _continue_prefill
-                and data.template_vars.get("enable_thinking", True)):
-            prompt = _muse_restore_empty_thought(prompt)
+        # NOTE: the empty-thought restoration (_muse_restore_empty_thought) was
+        # REMOVED 2026-12-30: injecting empty to=self blocks into thought-stripped
+        # history taught the model to imitate EMPTY thinking (thinking broke several
+        # replies in), and it did not reduce repetition (inn 47% vs 58% = noise).
+        # Answer-only history is what the model handles correctly; the helper is kept
+        # below for reference but no longer applied. Repetition is mitigated by DRY
+        # (default-on, gated out of the thought channel by exl2 470e6a6).
 
         # Append response prefix if present
         if data.response_prefix:
