@@ -691,8 +691,12 @@ class ModelConfig(BaseConfigModel):
             "lineages. Strict per-tenant isolation (cache_salt + LoRA identity on\n"
             "every page; no cross-tenant reads or dedup). Sets EXL2_KV_POOL.\n"
             "ExllamaV2 ReadyArt fork only, MP tensor-parallel. EXPERIMENTAL.\n"
-            "Default: off (legacy row-per-slot cache). Absent = do not override a\n"
-            "launch-time EXL2_KV_POOL env flag."
+            "Supports hybrid backbones (NemoChonk, Qwen3.8-Flash-Next/Qwen4-Exp):\n"
+            "the full-attention DSA/QSA per-token KV is pooled while the GDN/GDP\n"
+            "recurrent state + indexer keys + PLE conv stay per-slot; FP16 KV only,\n"
+            "eager (TP graphs disabled for a hybrid on the pool). SWA hybrids not\n"
+            "yet pooled. Default: off (legacy row-per-slot cache). Absent = do not\n"
+            "override a launch-time EXL2_KV_POOL env flag."
         ),
     )
     head_int8: Optional[bool] = Field(

@@ -434,6 +434,18 @@ model:
   # ExllamaV2 ReadyArt fork only. Same options as kv_cache_k.
   swa_kv_cache_v:
 
+  # Unified paged KV cache pool (default: false = legacy row-per-slot cache).
+  # ExllamaV2 ReadyArt fork only, MP tensor-parallel. Sets EXL2_KV_POOL.
+  # vLLM-style shared page arena per rank: slots take only the pages they need,
+  # freed capacity holds salt-tagged idle lineages; strict per-tenant isolation
+  # (cache_salt + LoRA identity on every page, no cross-tenant reads/dedup).
+  # Supports hybrid backbones (NemoChonk, Qwen3.8-Flash-Next/Qwen4-Exp): the
+  # full-attention DSA/QSA per-token KV is pooled while the GDN/GDP recurrent
+  # state + indexer keys + PLE conv stay per-slot. FP16 KV only for pooled
+  # hybrids; eager (TP graphs disabled for a hybrid on the pool). SWA hybrids
+  # (e.g. Muse) not yet pooled. EXPERIMENTAL.
+  unified_kv_cache: false
+
   # DEPRECATED alias for head_weights: true = int8, false = fp16.
   # Kept for existing configs; head_weights takes precedence when set.
   # ExllamaV2 ReadyArt fork only. Sets EXL2_HEAD_INT8. Requires an fp16
