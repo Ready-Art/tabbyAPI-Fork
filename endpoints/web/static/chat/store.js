@@ -464,6 +464,14 @@ export function defaultSamplers() {
     min_p: 0.05,
     frequency_penalty: 0,
     presence_penalty: 0,
+    // DRY anti-repetition ON by default (user 2026-12-30): Muse/Amuse recycle
+    // static-scene phrases at temp 1.0 (late-onset verbatim repetition). DRY
+    // penalizes extending an already-seen n-gram; full MTP speed since exl2
+    // dc5e96e. Set dry_multiplier 0 to disable.
+    dry_multiplier: 0.8,
+    dry_base: 1.75,
+    dry_allowed_length: 2,
+    dry_range: 2048,
   };
 }
 
