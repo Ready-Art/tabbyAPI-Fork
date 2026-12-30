@@ -50,16 +50,6 @@ network:
 
 # Options for logging
 logging:
-  # Enable prompt logging (default: False).
-  log_prompt: false
-
-  # Enable generation parameter logging (default: False).
-  log_generation_params: false
-
-  # Enable request logging (default: False).
-  # NOTE: Only use this for debugging!
-  log_requests: false
-
   # Log one summary line per generation request (default: True).
   # Shows where the request came from (BeaverNET via the built-in agent,
   # or a direct client with its address), the route, model, whether it is
@@ -68,10 +58,8 @@ logging:
   # model=my-model kind=chat+tools+reasoning stream=yes.
   # Applies to chat completions, completions and Kobold generate.
   log_request_summary: true
-
-  # Write every /v1/chat/completions request to logs/debug/ as JSON (default: False).
-  # PRIVACY WARNING: Enabling this creates a comprehensive request log, including the full message history and generation parameters. API keys are redacted, but prompts and user-provided content are preserved for bug-report reproduction.
-  log_chat_completion_requests: false
+  # NOTE: prompt/response content is never logged; there is no
+  # content-logging option. Request summaries are metadata only.
 
   # Mirror ALL console output (stdout + stderr) to this file while keeping the
   # terminal output. Unlike the logs/ loguru sink, this also captures spawned TP

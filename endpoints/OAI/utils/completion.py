@@ -265,14 +265,7 @@ async def stream_generate_completion(
     return_usage = data.stream_options and data.stream_options.include_usage
 
     try:
-        xlogger.debug(
-            f"Received completion streaming request {request.state.id}",
-            {
-                "prompts": prompts,
-                "data": data.model_dump(mode="json"),
-                "model_path": str(model_path),
-            },
-        )
+        xlogger.debug(f"Received completion streaming request {request.state.id}")
 
         # For aggregating usage
         usage_stats_list = []
@@ -391,14 +384,7 @@ async def generate_completion(
         prompts = [prompts]
 
     try:
-        xlogger.debug(
-            f"Received completion request {request.state.id}",
-            {
-                "prompts": prompts,
-                "data": data.model_dump(mode="json"),
-                "model_path": str(model_path),
-            },
-        )
+        xlogger.debug(f"Received completion request {request.state.id}")
 
         # Spec wants us to repeat each batch item n times
         total_n = data.n * len(prompts)
@@ -433,7 +419,7 @@ async def generate_completion(
             generations.append(r)
         response = _compose_response(request.state.id, generations, model_path.name, return_usage)
 
-        xlogger.debug(f"Finished completion request {request.state.id}", {"response": response})
+        xlogger.debug(f"Finished completion request {request.state.id}")
         return response
 
     except CancelledError:

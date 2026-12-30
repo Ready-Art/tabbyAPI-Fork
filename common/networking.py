@@ -209,34 +209,12 @@ async def add_request_id(request: Request = None, websocket: WebSocket = None):
     return conn
 
 
-async def log_request(request: Request = None, websocket: WebSocket = None):
-    """FastAPI depends to log a request to the user. HTTP only — WebSocket
-    connections are skipped (no method/body to log)."""
-
-    if request is None:
-        return
-
-    log_message = [f"Information for {request.method} request {request.state.id}:"]
-
-    log_message.append(f"URL: {request.url}")
-    log_message.append(f"Headers: {dict(request.headers)}")
-
-    if request.method != "GET":
-        body_bytes = await request.body()
-        if body_bytes:
-            body = json.loads(body_bytes.decode("utf-8"))
-
-            log_message.append(f"Body: {dict(body)}")
-
-    xlogger.info("Request", dict(request), details="\n".join(log_message))
-
-
 def get_global_depends():
-    """Returns global dependencies for a FastAPI app."""
+    """Returns global dependencies for a FastAPI app.
 
-    depends = [Depends(add_request_id)]
+    Request bodies/headers are never logged: only the request-id dependency
+    is installed here (metadata-only request summaries live in
+    common/request_summary.py).
+    """
 
-    if config.logging.log_requests:
-        depends.append(Depends(log_request))
-
-    return depends
+    return [Depends(add_request_id)]

@@ -40,7 +40,7 @@ def parse_toolcalls(text: str) -> list[ToolCall]:
     except json.JSONDecodeError as e:
         xlogger.warning(
             "mistral_old: Failed to parse tool call JSON",
-            {"exception": str(e), "raw_text": text, "raw_json": raw_json},
+            {"exception": type(e).__name__},
         )
         return []
 
@@ -67,8 +67,5 @@ def parse_toolcalls(text: str) -> list[ToolCall]:
         else:
             results.append(ToolCall(function=func))
 
-    xlogger.debug(
-        f"mistral_old: Parsed {len(results)} tool calls",
-        {"raw_text": text, "results": results},
-    )
+    xlogger.debug(f"mistral_old: Parsed {len(results)} tool calls")
     return results

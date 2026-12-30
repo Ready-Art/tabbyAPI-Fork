@@ -91,10 +91,7 @@ def parse_toolcalls(text: str) -> list[ToolCall]:
                 results.append(ToolCall(function=Tool(
                     name=om.group(1), arguments=json.dumps(args, ensure_ascii=False))))
 
-    xlogger.debug(
-        f"muse: Parsed {len(results)} tool calls",
-        {"raw_text": text, "results": results},
-    )
+    xlogger.debug(f"muse: Parsed {len(results)} tool calls")
     return results
 
 

@@ -301,7 +301,6 @@ async def format_messages_with_template(
                         xlogger.warning(
                             "Failed to parse tool_call arguments JSON "
                             "string to dict, keeping as string",
-                            {"args": args},
                         )
 
     # Get all special tokens
@@ -472,7 +471,6 @@ def _parse_tool_calls(
     if len(parsed):
         xlogger.debug(
             f"Parsed {len(parsed)} tool calls in chat completion request {request_id}",
-            {"tool_format": tool_format, "parsed": parsed, "dumped": dumped},
             details=f"(format={tool_format})",
         )
     return dumped
@@ -723,14 +721,7 @@ async def stream_generate_chat_completion(
     return_usage = data.stream_options and data.stream_options.include_usage
 
     try:
-        xlogger.debug(
-            f"Received chat completion streaming request {request.state.id}",
-            {
-                "prompt": prompt,
-                "data": data.model_dump(mode="json"),
-                "model_path": str(model_path),
-            },
-        )
+        xlogger.debug(f"Received chat completion streaming request {request.state.id}")
 
         # Determine if we're streaming content or reasoning_content to start with
         start_in_reasoning_mode = model.container.reasoning and _start_in_reasoning_mode(prompt)
@@ -844,14 +835,7 @@ async def generate_chat_completion(
     return_usage = True
 
     try:
-        xlogger.debug(
-            f"Received chat completion request {request.state.id}",
-            {
-                "prompt": prompt,
-                "data": data.model_dump(mode="json"),
-                "model_path": str(model_path),
-            },
-        )
+        xlogger.debug(f"Received chat completion request {request.state.id}")
 
         # Determine if we're generating content or reasoning_content to start with
         start_in_reasoning_mode = model.container.reasoning and _start_in_reasoning_mode(prompt)
@@ -886,7 +870,7 @@ async def generate_chat_completion(
             generations.append(r)
         response = _compose_response(request.state.id, generations, model_path.name, return_usage)
 
-        xlogger.debug(f"Finished chat completion request {request.state.id}", {"response": response})
+        xlogger.debug(f"Finished chat completion request {request.state.id}")
         return response
 
     except CancelledError:

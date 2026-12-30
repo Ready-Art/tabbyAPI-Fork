@@ -5,55 +5,25 @@ Functions for logging generation events.
 from common.logger import xlogger
 from typing import Optional
 
-from common.tabby_config import config
-
 
 def broadcast_status():
-    """Broadcasts the current logging status"""
-    enabled = []
-    if config.logging.log_prompt:
-        enabled.append("prompts")
-
-    if config.logging.log_generation_params:
-        enabled.append("generation params")
-
-    if len(enabled) > 0:
-        xlogger.info("Generation logging is enabled for: " + ", ".join(enabled))
-    else:
-        xlogger.info("Generation logging is disabled")
+    """Prompt/response content is never logged (privacy)."""
+    xlogger.info("Generation logging is disabled (prompt/response content is never logged)")
 
 
 def log_generation_params(**kwargs):
-    """Logs generation parameters to console."""
-    if config.logging.log_generation_params:
-        xlogger.info("Generation options:", kwargs, details=f"{kwargs}\n")
+    """No-op: generation parameters (which can embed user content) are never logged."""
+    return None
 
 
 def log_prompt(prompt: str, request_id: str, negative_prompt: Optional[str] = None):
-    """Logs the prompt to console."""
-    if config.logging.log_prompt:
-        xlogger.info(
-            f"Raw prompt (ID: {request_id}):",
-            {"prompt": prompt},
-            details=f"\n{prompt if prompt else 'Empty'}\n",
-        )
-
-        if negative_prompt:
-            xlogger.info(
-                "Negative Prompt:",
-                {"negative_prompt": negative_prompt},
-                details=f"\n{negative_prompt}\n",
-            )
+    """No-op: prompts (user chat content) are never written to logs."""
+    return None
 
 
 def log_response(request_id: str, response: str):
-    """Logs the response to console."""
-    if config.logging.log_prompt:
-        xlogger.info(
-            f"Response (ID: {request_id}):",
-            {"response": response},
-            details=f"\n{response if response else 'Empty'}\n",
-        )
+    """No-op: generated responses are never written to logs."""
+    return None
 
 
 def log_metrics(

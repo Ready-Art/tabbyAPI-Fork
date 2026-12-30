@@ -64,8 +64,5 @@ def parse_toolcalls(text: str) -> list[ToolCall]:
         args_json = json.dumps(arguments, ensure_ascii=False)
         results.append(ToolCall(function=Tool(name=func_name, arguments=args_json)))
 
-    xlogger.debug(
-        f"mistral: Parsed {len(results)} tool calls",
-        {"raw_text": text, "results": results},
-    )
+    xlogger.debug(f"mistral: Parsed {len(results)} tool calls")
     return results

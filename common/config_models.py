@@ -110,20 +110,6 @@ class NetworkConfig(BaseConfigModel):
 class LoggingConfig(BaseConfigModel):
     """Options for logging"""
 
-    log_prompt: Optional[bool] = Field(
-        False,
-        description="Enable prompt logging (default: False).",
-    )
-    log_generation_params: Optional[bool] = Field(
-        False,
-        description="Enable generation parameter logging (default: False).",
-    )
-    log_requests: Optional[bool] = Field(
-        False,
-        description=(
-            "Enable request logging (default: False).\nNOTE: Only use this for debugging!"
-        ),
-    )
     log_request_summary: Optional[bool] = Field(
         True,
         description=(
@@ -134,15 +120,6 @@ class LoggingConfig(BaseConfigModel):
             "Example: Request 3f9a2c1d: BeaverNET POST /v1/chat/completions\n"
             "model=my-model kind=chat+tools+reasoning stream=yes.\n"
             "Applies to chat completions, completions and Kobold generate."
-        ),
-    )
-    log_chat_completion_requests: Optional[bool] = Field(
-        False,
-        description=(
-            "Write every /v1/chat/completions request to logs/debug/ as JSON (default: False).\n"
-            "PRIVACY WARNING: Enabling this creates a comprehensive request log, including the "
-            "full message history and generation parameters. API keys are redacted, but prompts "
-            "and user-provided content are preserved for bug-report reproduction."
         ),
     )
     log_file: Optional[str] = Field(

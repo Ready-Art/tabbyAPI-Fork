@@ -1035,10 +1035,7 @@ class ExllamaV3Container(BaseModelContainer):
         """
         chunk_tokens: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
 
-        xlogger.debug(
-            f"Starting generation, ID: {request_id}",
-            {"request_id": request_id, "params": params.model_dump(mode="json")},
-        )
+        xlogger.debug(f"Starting generation, ID: {request_id}")
 
         sampler_builder = ExllamaV3SamplerBuilder()
 
@@ -1244,7 +1241,7 @@ class ExllamaV3Container(BaseModelContainer):
                     yield generation
 
                 if result.get("eos"):
-                    xlogger.debug("EOS result received from generator", result)
+                    xlogger.debug("EOS result received from generator")
                     finish_chunk = self.handle_finish_chunk(result, request_id, full_response)
                     await disconnect_handler.finish(id(job))
 

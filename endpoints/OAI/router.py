@@ -7,7 +7,6 @@ from sse_starlette import EventSourceResponse
 from common import model
 from common.auth import check_api_key, check_embeddings_permission, check_rerank_permission
 from common.key_limits import check_key_rate_limit
-from common.debug_requests import log_chat_completion_request
 from common.model import check_embeddings_container, check_model_container, check_rerank_container
 from common.networking import handle_request_error, DisconnectHandler, run_with_request_disconnect
 from common.request_summary import log_request_summary
@@ -130,9 +129,6 @@ async def completion_request(request: Request, data: CompletionRequest) -> Compl
             "Use /v1/chat/completions instead.",
         )
 
-    raw_json = await request.json()
-    xlogger.debug("[ENDPOINT] /v1/completions", {"raw": raw_json})
-
     await load_lock.acquire()
     if data.model:
         await load_inline_model(data.model, request)
@@ -184,7 +180,6 @@ async def completion_request(request: Request, data: CompletionRequest) -> Compl
     dependencies=[
         Depends(check_api_key),
         Depends(check_key_rate_limit),
-        Depends(log_chat_completion_request),
         Depends(log_request_summary),
     ],
 )
@@ -196,9 +191,6 @@ async def chat_completion_request(
 
     If stream = true, this returns an SSE stream.
     """
-
-    raw_json = await request.json()
-    xlogger.debug("[ENDPOINT] /v1/chat/completions", {"raw": raw_json})
 
     await load_lock.acquire()
     if data.model:

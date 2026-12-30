@@ -59,7 +59,7 @@ def _gemma_to_json(raw_args: str) -> dict:
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
-        xlogger.debug("gemma4: JSON decoding failed for raw args", {"text": text, "error": str(e)})
+        xlogger.debug("gemma4: JSON decoding failed for raw args", {"error": type(e).__name__})
         return {}
 
 
@@ -76,8 +76,5 @@ def parse_toolcalls(text: str) -> list[ToolCall]:
         args_json = json.dumps(args_dict, ensure_ascii=False)
         results.append(ToolCall(function=Tool(name=func_name, arguments=args_json)))
 
-    xlogger.debug(
-        f"gemma4: Parsed {len(results)} tool calls",
-        {"raw_text": text, "results": results},
-    )
+    xlogger.debug(f"gemma4: Parsed {len(results)} tool calls")
     return results
