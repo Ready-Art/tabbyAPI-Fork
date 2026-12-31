@@ -57,6 +57,15 @@ Helpers: `_cache_fingerprint` (KV layout + LoRA salt + model key),
   `_slot_kv_bytes_per_rank` — a slot costs KV bytes × ranks; B>1 scales.
 - `_offload_slot` / `_offload_scalar_lineage`: evict idle lineages to host/disk
   (batched gather/scatter — per-page launches were the 6-22 s stall class).
+- **Offload-before-invalidate (cross-tenant):** on a tenant-mismatch admission
+  (`cached_salt`/`cached_lora` differs), tier the slot's lineage BEFORE clearing
+  `cache_valid`/`cached_ids` — `_offload_slot` early-returns on `not cache_valid`,
+  so invalidating first DISCARDS the evicted tenant's lineage and its next turn
+  full re-prefills (the multi-tenant cache-miss bug, fixed a4465f0). The engine
+  still holds the old pages then (`pool_set_identity` only sets pending tags; the
+  bind happens at prefill). Pre-pack dedup (`cold_store.find_identical`, key ==
+  `put`'s duplicate key incl. snap_wb) skips the D2H pack when the lineage is
+  already cold-stored, so churn does not re-pack every eviction.
 - Grammar/banned-string jobs run SOLO between batches.
 - `_batch_decode_round_safe` wraps round failures (abort the row, not the batch).
 
