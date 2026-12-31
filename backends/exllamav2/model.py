@@ -1138,9 +1138,36 @@ class ExllamaV2Container(BaseModelContainer):
         self.is_nemochonk = any(
             "nemochonk" in arch.lower() for arch in (_hf_cfg.architectures or [])
         )
+        # NemoChonk's template is the Mistral format ([THINK]...[/THINK] reasoning,
+        # [TOOL_CALLS]name[ARGS]{...} tools, [INST] turns) -- NOT Muse's to=self/to=user
+        # recipient channels. It must use the generic think-tag splitter (is_muse stays
+        # False); folding it into the Muse channel parser meant [/THINK] was never
+        # recognized and the reply stayed trapped in reasoning_content. Its
+        # reasoning_effort tiers are low/high/max (the template raises on anything else).
+        if self.is_nemochonk:
+            self.reasoning_effort_aliases = {
+                "xhigh": "max",
+                "medium": "high",
+                "none": "low",
+                "minimal": "low",
+            }
+            if (
+                self.reasoning
+                and self.reasoning_start_token == "<think>"
+                and self.reasoning_end_token == "</think>"
+            ):
+                self.reasoning_start_token = "[THINK]"
+                self.reasoning_end_token = "[/THINK]"
+                xlogger.info(
+                    "NemoChonk detected: using [THINK] / [/THINK] reasoning tags."
+                )
+            if not self.tool_format:
+                self.tool_format = "mistral"
+                xlogger.info("NemoChonk detected: defaulting tool_format to 'mistral'.")
+
         self.is_muse = (_hf_cfg.model_type or "").startswith("muse_glimmer") or any(
             "museglimmer" in arch.lower() for arch in (_hf_cfg.architectures or [])
-        ) or self.is_nemochonk
+        )
         if self.is_muse:
             # The Muse template accepts ONLY low/medium/high/xhigh and raises on
             # anything else -- there is no "off" tier. OAI "high" -> "xhigh";
@@ -1148,21 +1175,11 @@ class ExllamaV2Container(BaseModelContainer):
             # the smallest supported reasoning strength (8). The channel parser
             # keeps that brief thought in reasoning_content, so content stays
             # clean JSON for the generators.
-            # NemoChonk's template accepts low/high/max (NOT medium/xhigh) -- alias
-            # OAI levels onto those tiers instead (high/xhigh -> max, medium -> high).
-            if self.is_nemochonk:
-                self.reasoning_effort_aliases = {
-                    "xhigh": "max",
-                    "medium": "high",
-                    "none": "low",
-                    "minimal": "low",
-                }
-            else:
-                self.reasoning_effort_aliases = {
-                    "high": "xhigh",
-                    "none": "low",
-                    "minimal": "low",
-                }
+            self.reasoning_effort_aliases = {
+                "high": "xhigh",
+                "none": "low",
+                "minimal": "low",
+            }
             if (
                 self.reasoning
                 and self.reasoning_start_token == "<think>"
@@ -1174,15 +1191,13 @@ class ExllamaV2Container(BaseModelContainer):
                 # on Muse's real opener and the thought phase runs unbounded.
                 self.reasoning_start_token = " to=self<|message|>"
                 self.reasoning_end_token = "<|eom|>"
-                _chan_label = "NemoChonk" if self.is_nemochonk else "Muse-Glimmer"
                 xlogger.info(
-                    f"{_chan_label} detected: using to=self channel reasoning tags "
+                    "Muse-Glimmer detected: using to=self channel reasoning tags "
                     "(' to=self<|message|>' / '<|eom|>')."
                 )
             if not self.tool_format:
                 self.tool_format = "muse"
-                _chan_label = "NemoChonk" if self.is_nemochonk else "Muse-Glimmer"
-                xlogger.info(f"{_chan_label} detected: defaulting tool_format to 'muse'.")
+                xlogger.info("Muse-Glimmer detected: defaulting tool_format to 'muse'.")
             # A final assistant message closes with '<|eot|>' (recipient=user,
             # end_turn) or '<|eom|>' (self/commentary); strip it for
             # continue_final_message so generation appends to the partial content.
