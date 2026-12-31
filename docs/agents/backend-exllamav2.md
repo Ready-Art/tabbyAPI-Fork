@@ -89,7 +89,7 @@ write unconditionally — check before assuming a launch flag survives.
 
 | Task | Start at |
 |------|----------|
-| New model.* config key | ModelConfig + env mapping (None pattern) + config_sample + docs/11 |
+| New model.* config key | ModelConfig + env mapping (None pattern) + config_sample + docs/configuration.md |
 | Load OOM / VRAM | create_cache sizing, gpu_split, draft device, offload tiers |
 | Wrong max_seq_len warning | adjust ordering vs config.prepare |
 | Grammar/JSON freeze | grammar.py complexity gates + solo-job scheduling |

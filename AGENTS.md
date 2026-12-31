@@ -11,8 +11,9 @@ files under `docs/agents/` — open only the one that matches your task.
 2. Know the task but not the files? Open [`docs/agents/task-index.md`](docs/agents/task-index.md).
 3. Open the ONE topic file that matches what you are editing.
 4. Only open a second topic file when a change genuinely spans two areas.
-5. End-user docs: `README.md`, `docs/` (numbered pages; **`docs/11.-ReadyArt-ExLlamaV2-Fork.md`**
-   is the fork feature page), `config_sample.yml` (authoritative config sample).
+5. End-user docs: `README.md` (master index) + flat topic pages under `docs/`
+   (configuration, model-support, drafting, kv-and-quantization,
+   prompt-cache-and-scheduler, …); `config_sample.yml` is the authoritative config sample.
 
 ## What this fork is
 

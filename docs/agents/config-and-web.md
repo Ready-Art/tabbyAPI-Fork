@@ -66,7 +66,7 @@ before adding a new helper (reuse first).
 ## Invariants
 
 - New config key: ModelConfig field (default None for env-mapped flags) +
-  config_sample.yml comment + docs/11 page + backend mapping (explicit-set-wins).
+  config_sample.yml comment + docs/configuration.md + backend mapping (explicit-set-wins).
 - Frontend deploy = static-only + cache-bust; no server restart needed.
 - MCP allowlist: both layers, always; never widen silently.
 - Per-key limits and aux services have their own limiters — don't couple them
@@ -77,7 +77,7 @@ before adding a new helper (reuse first).
 
 | Task | Start at |
 |------|----------|
-| New model.* / network.* key | config_models.py + config_sample.yml + docs/11 |
+| New model.* / network.* key | config_models.py + config_sample.yml + docs/configuration.md |
 | /chat stale after deploy | cache version bump (chat.html + SW) |
 | MCP tool blocked / allowed | mcp.py allowlist + config mcp block |
 | Sampler override not applying | sampling.py forced overrides + presets |
