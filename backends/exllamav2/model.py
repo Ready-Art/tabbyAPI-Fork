@@ -1131,9 +1131,16 @@ class ExllamaV2Container(BaseModelContainer):
         # <atem:function_calls> XML block (the 'muse' format). The generation prompt ends
         # at "<|start|>assistant"; the model continues " to=self<|message|>" (leading
         # space). reasoning_effort uses low/medium/high/xhigh (OAI "high" -> "xhigh").
+        # NemoChonk (Mistral Large 5 "Nano") shares Muse's to=self / to=user recipient
+        # channel protocol (thought = to=self ... <|eom|>, answer = to=user ... <|eot|>),
+        # so it reuse the Muse channel parser + reasoning tags below. Its template's
+        # reasoning_effort tiers differ (low/high/max, not xhigh) -- handled separately.
+        self.is_nemochonk = any(
+            "nemochonk" in arch.lower() for arch in (_hf_cfg.architectures or [])
+        )
         self.is_muse = (_hf_cfg.model_type or "").startswith("muse_glimmer") or any(
             "museglimmer" in arch.lower() for arch in (_hf_cfg.architectures or [])
-        )
+        ) or self.is_nemochonk
         if self.is_muse:
             # The Muse template accepts ONLY low/medium/high/xhigh and raises on
             # anything else -- there is no "off" tier. OAI "high" -> "xhigh";
@@ -1141,11 +1148,21 @@ class ExllamaV2Container(BaseModelContainer):
             # the smallest supported reasoning strength (8). The channel parser
             # keeps that brief thought in reasoning_content, so content stays
             # clean JSON for the generators.
-            self.reasoning_effort_aliases = {
-                "high": "xhigh",
-                "none": "low",
-                "minimal": "low",
-            }
+            # NemoChonk's template accepts low/high/max (NOT medium/xhigh) -- alias
+            # OAI levels onto those tiers instead (high/xhigh -> max, medium -> high).
+            if self.is_nemochonk:
+                self.reasoning_effort_aliases = {
+                    "xhigh": "max",
+                    "medium": "high",
+                    "none": "low",
+                    "minimal": "low",
+                }
+            else:
+                self.reasoning_effort_aliases = {
+                    "high": "xhigh",
+                    "none": "low",
+                    "minimal": "low",
+                }
             if (
                 self.reasoning
                 and self.reasoning_start_token == "<think>"
