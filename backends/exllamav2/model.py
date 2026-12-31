@@ -1208,6 +1208,27 @@ class ExllamaV2Container(BaseModelContainer):
             # continue_final_message so generation appends to the partial content.
             self.continuation_closers = ["<|eot|>", "<|eom|>"]
 
+        # Animus (L3.3-70B-Animus-*): a Llama-3.3-70B finetune with Qwen3-style CoT
+        # ( / , tokens 128011/128012). THIS finetune only -- not the rest
+        # of the Llama-3.3 family -- defaults to thinking ON and keeps the thinking
+        # spans in history/output:
+        #   chat_template_kwargs: {enable_thinking: true, preserve_thinking: true}
+        #   skip_special_tokens: false  (decode_special_tokens=True)
+        # The template already defaults both kwargs true; force_enable_thinking makes
+        # enable_thinking explicit server-side, and the template-var default below
+        # pins preserve_thinking. Request-level values still override these defaults.
+        self.is_animus = "animus" in self.model_dir.name.lower()
+        self.default_template_vars = {}
+        self.default_decode_special_tokens = True
+        if self.is_animus:
+            self.force_enable_thinking = True
+            self.default_template_vars = {"enable_thinking": True, "preserve_thinking": True}
+            self.default_decode_special_tokens = True
+            xlogger.info(
+                "Animus detected: thinking ON by default "
+                "(enable_thinking=true, preserve_thinking=true, skip_special_tokens=false)."
+            )
+
         # Return the created instance
         return self
 
@@ -3087,7 +3108,7 @@ class ExllamaV2Container(BaseModelContainer):
             min_new_tokens=params.min_tokens,
             gen_settings=gen_settings,
             stop_conditions=stop_conditions,
-            decode_special_tokens=True,
+            decode_special_tokens=self.default_decode_special_tokens,
             filters=job_filters,
             filter_prefer_eos=bool(grammar_handler.filters),
             return_probs=_logprob_k > 0,

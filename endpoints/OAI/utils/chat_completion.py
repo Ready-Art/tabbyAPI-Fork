@@ -363,6 +363,12 @@ async def apply_chat_template(data: ChatCompletionRequest):
                 "functions": data.functions,
             }
         )
+        # Model-specific template-var defaults (e.g. Animus thinking-on:
+        # enable_thinking / preserve_thinking). Request-level values already present
+        # in data.template_vars win (setdefault); reasoning_effort below may still
+        # override enable_thinking.
+        for _k, _v in getattr(model.container, "default_template_vars", {}).items():
+            data.template_vars.setdefault(_k, _v)
         if data.reasoning_effort is not None:
             # Explicit request-level effort overrides the server-side
             # force_enable_thinking default. Templates that understand effort
