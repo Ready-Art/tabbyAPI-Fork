@@ -2062,7 +2062,8 @@ class ExLlamaV2ForkGeneratorAsync:
         try:
             await asyncio.to_thread(self._batch_scheduler)
         except Exception as e:
-            xlogger.error(f"Fork batch scheduler crashed: {e}")
+            import traceback
+            xlogger.error(f"Fork batch scheduler crashed: {e}\n{traceback.format_exc()}")
             # Surface the failure to every live job instead of hanging their streams.
             for slot in self._batch_slots:
                 if slot.job is not None and not slot.job.cancelled:
