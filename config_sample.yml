@@ -1215,6 +1215,12 @@ proxy:
     # are not followed and upstream errors are sanitized.
     base_url: http://127.0.0.1:8000
 
+    # API key sent upstream as "Authorization: Bearer <key>" (default: null =
+    # no auth header). Set when the upstream TTS server requires an API key
+    # (faster-qwen3-tts openai_server.py --api-key / QWEN_TTS_API_KEY).
+    # Never exposed to end users; the client's tabbyAPI key is not forwarded.
+    api_key: null
+
     # Voice used when a request omits 'voice' (default: sohee — warm Korean
     # female voice, Qwen3-TTS CustomVoice). Any voice the upstream server
     # knows can be requested explicitly; unknown voices fall back to the

@@ -2106,6 +2106,16 @@ class TtsProxyConfig(BaseConfigModel):
             "are not followed and upstream errors are sanitized."
         ),
     )
+    api_key: Optional[str] = Field(
+        None,
+        description=(
+            "API key sent to the upstream TTS server as 'Authorization: Bearer <key>'\n"
+            "(default: None = no auth header). Set this when the upstream requires\n"
+            "an API key (e.g. faster-qwen3-tts openai_server.py --api-key /\n"
+            "QWEN_TTS_API_KEY). Never exposed to end users in responses or errors;\n"
+            "the client's own tabbyAPI key is never forwarded upstream."
+        ),
+    )
     default_voice: Optional[str] = Field(
         "sohee",
         description=(

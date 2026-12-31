@@ -39,6 +39,8 @@ class MockTts:
 
     def __init__(self):
         self.received = []
+        self.received_auth = []
+        self.require_key = None
         self.app = web.Application()
         self.app.router.add_post("/v1/audio/speech", self.speech)
         self.runner = None
@@ -61,6 +63,10 @@ class MockTts:
     async def speech(self, request):
         body = await request.json()
         self.received.append(body)
+        auth_header = request.headers.get("Authorization")
+        self.received_auth.append(auth_header)
+        if self.require_key is not None and auth_header != f"Bearer {self.require_key}":
+            return web.json_response({"detail": "Invalid or missing API key"}, status=401)
         text = body.get("input", "")
         if text == "boom400":
             return web.json_response(
@@ -292,6 +298,45 @@ class TestProxyTts(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("127.0.0.1", text)
         self.assertNotIn("http://", text)
         self.assertIn("unavailable", text)
+
+    # --------------------------------------------------------- upstream auth
+
+    async def test_upstream_api_key_forwarded(self):
+        config.proxy.tts.api_key = "sk-upstream"
+        resp = await self._speech("tts-key", {"input": "hello"})
+        self.assertEqual(resp.status, 200)
+        await resp.read()
+        self.assertEqual(self.mock.received_auth[-1], "Bearer sk-upstream")
+
+    async def test_no_api_key_no_auth_header(self):
+        resp = await self._speech("tts-key", {"input": "hello"})
+        self.assertEqual(resp.status, 200)
+        await resp.read()
+        # No upstream key configured -> no auth header; client key NOT forwarded.
+        self.assertIsNone(self.mock.received_auth[-1])
+
+    async def test_upstream_requires_key_missing_401(self):
+        self.mock.require_key = "sk-upstream"
+        resp = await self._speech("tts-key", {"input": "hello"})
+        self.assertEqual(resp.status, 401)
+        text = await resp.text()
+        self.assertIn("Invalid or missing API key", text)
+        self.assertNotIn("127.0.0.1", text)
+
+    async def test_upstream_requires_key_wrong_401(self):
+        self.mock.require_key = "sk-upstream"
+        config.proxy.tts.api_key = "sk-wrong"
+        resp = await self._speech("tts-key", {"input": "hello"})
+        self.assertEqual(resp.status, 401)
+        await resp.read()
+
+    async def test_upstream_requires_key_correct_works(self):
+        self.mock.require_key = "sk-upstream"
+        config.proxy.tts.api_key = "sk-upstream"
+        resp = await self._speech("tts-key", {"input": "hello"})
+        self.assertEqual(resp.status, 200)
+        await resp.read()
+        self.assertEqual(self.mock.received_auth[-1], "Bearer sk-upstream")
 
     # ---------------------------------------------------------------- voices
 

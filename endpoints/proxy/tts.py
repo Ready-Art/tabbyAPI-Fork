@@ -84,12 +84,16 @@ async def speech(request: Request, data: SpeechRequest):
     body["voice"] = (data.voice or "").strip() or cfg.default_voice
     body["response_format"] = (data.response_format or "wav").lower()
 
+    # Upstream auth: the configured upstream key only — never the client's key.
+    headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else None
+
     resp = await open_upstream(
         "POST",
         cfg.base_url.rstrip("/") + "/v1/audio/speech",
         service="text-to-speech",
         timeout=cfg.timeout,
         json=body,
+        headers=headers,
     )
 
     if config.logging.log_request_summary:
