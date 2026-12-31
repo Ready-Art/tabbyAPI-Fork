@@ -1726,7 +1726,7 @@ class BeavernetConfig(BaseConfigModel):
             "Share this instance on BeaverNet over an outgoing WebSocket (default: False).\n"
             "No public URL, tunnel or open port is needed: BeaverNet sends requests down\n"
             "the connection and this server answers them locally. Requires api_key.\n"
-            "Docs: docs/06.-Sharing.md (BeaverNet section)."
+            "Docs: docs/sharing.md (BeaverNet section)."
         ),
     )
     api_key: Optional[str] = Field(
