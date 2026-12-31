@@ -1011,7 +1011,7 @@ beavernet:
   # Share this instance on BeaverNet over an outgoing WebSocket (default: False).
   # No public URL, tunnel or open port is needed: BeaverNet sends requests down
   # the connection and this server answers them locally. Requires api_key.
-  # Docs: docs/06.-Sharing.md (BeaverNet section).
+  # Docs: docs/sharing.md (BeaverNet section).
   enable: false
 
   # Your BeaverNet account key (bn-...). Create an account and copy the key

@@ -50,7 +50,7 @@ Grouped as in `sample_preset.yml` (the authoritative list, with defaults):
 - **Adaptive-P:** `adaptive_target`, `adaptive_decay`.
 - **Loop detection:** `loop_detect_window`.
 
-DRY penalizes repeated sequences beyond `dry_allowed_length` with a geometric penalty (`dry_base`), scoped to `dry_range` tokens and reset at `dry_sequence_breakers`. For *thought-channel* repetition specifically, the fork's mechanism is the **thought-loop guard** — it detects sustained near-verbatim thought periods and forces the answer channel, independent of sampler settings ([Reasoning & Tool Calling](reasoning-and-tools.md#thought-loop-guard-default-on)).
+DRY penalizes repeated sequences beyond `dry_allowed_length` with a geometric penalty (`dry_base`), scoped to `dry_range` tokens and reset at `dry_sequence_breakers`. The engine keeps DRY out of open thought channels (it applies to the answer), so legitimate reasoning repetition is not punished. For *thought-channel* looping specifically, the fork's mechanism is the **thought-loop guard** — it detects sustained near-verbatim thought periods and forces the answer channel, independent of sampler settings ([Reasoning & Tool Calling](reasoning-and-tools.md#thought-loop-guard-default-on)).
 
 **Sampling seed:** requests accept an integer `seed` — reproducible sampling on the MP + MTP path (per-job RNG scalar; per-row RNG offset by row in batch, so concurrent rows with the same seed draw distinct streams). `null` = global RNG. [Usage](usage.md#other-request-fields).
 
