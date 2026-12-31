@@ -1174,13 +1174,15 @@ class ExllamaV2Container(BaseModelContainer):
                 # on Muse's real opener and the thought phase runs unbounded.
                 self.reasoning_start_token = " to=self<|message|>"
                 self.reasoning_end_token = "<|eom|>"
+                _chan_label = "NemoChonk" if self.is_nemochonk else "Muse-Glimmer"
                 xlogger.info(
-                    "Muse-Glimmer detected: using to=self channel reasoning tags "
+                    f"{_chan_label} detected: using to=self channel reasoning tags "
                     "(' to=self<|message|>' / '<|eom|>')."
                 )
             if not self.tool_format:
                 self.tool_format = "muse"
-                xlogger.info("Muse-Glimmer detected: defaulting tool_format to 'muse'.")
+                _chan_label = "NemoChonk" if self.is_nemochonk else "Muse-Glimmer"
+                xlogger.info(f"{_chan_label} detected: defaulting tool_format to 'muse'.")
             # A final assistant message closes with '<|eot|>' (recipient=user,
             # end_turn) or '<|eom|>' (self/commentary); strip it for
             # continue_final_message so generation appends to the partial content.
