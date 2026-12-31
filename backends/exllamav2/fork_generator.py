@@ -1010,6 +1010,23 @@ class _ColdPromptStore:
                 best = (rec, match, p)
         return best
 
+    def find_identical(self, ids, pos, wb, prompt_boundary, lora_id, salt, snap_wb):
+        """Return an existing entry identical to this lineage (same tokens, adapter,
+        tenant and cache state), or None. Lets _offload_slot skip the expensive D2H
+        pack when the lineage is already cold-stored -- cross-tenant churn evicts the
+        same idle lineage repeatedly. Mirrors put()'s duplicate key exactly."""
+        for existing in self.entries.values():
+            if (existing.get("lora_id", 0) == lora_id
+                    and existing.get("salt", "") == salt
+                    and existing["pos"] == pos
+                    and existing["wb"] == wb
+                    and existing["prompt_boundary"] == prompt_boundary
+                    and existing["snap_wb"] == snap_wb
+                    and existing["ids"].shape[-1] == ids.shape[-1]
+                    and torch.equal(existing["ids"].reshape(-1), ids.reshape(-1))):
+                return existing
+        return None
+
     def put(self, bundle, ids, pos, wb, prompt_boundary, force_disk=False):
         """Store a successful offload bundle: RAM tier when it fits the RAM cap,
         else the DISK tier when enabled (VRAM+DISK mode, or an entry too big for
@@ -2671,6 +2688,19 @@ class ExLlamaV2ForkGeneratorAsync:
                 xlogger.info(f"[pcache-dbg] scalar save skipped: pos={pos} "
                              f"cached_pos={self._cached_pos} min_len={min_len}")
             return
+        # Pre-pack dedup (mirrors the batch path): skip the D2H pack when this exact
+        # lineage is already cold-stored.
+        _meta = pg.ring_snapshot_meta(0)
+        _snap_wb = _meta[1] if _meta is not None else None
+        _dup = self._cold_store.find_identical(
+            self._cached_ids, pos, wb, self._prompt_boundary,
+            self._cached_lora, self._cached_salt, _snap_wb)
+        if _dup is not None:
+            self._cold_store.touch(_dup)
+            if os.environ.get("EXL2_PCACHE_DBG", "0") == "1":
+                xlogger.info(f"[pcache-dbg] scalar save skipped: identical cold "
+                             f"lineage already stored ({pos} tok)")
+            return
         try:
             if not self._cold_store.make_room(_estimate_offload_bytes(pg, 0, pos, wb)):
                 if os.environ.get("EXL2_PCACHE_DBG", "0") == "1":
@@ -2724,6 +2754,10 @@ class ExLlamaV2ForkGeneratorAsync:
         job_lid = getattr(job, "lora_id", 0)
         job_salt = getattr(job, "cache_salt", "") or ""
         if self._cached_lora != job_lid or self._cached_salt != job_salt:
+            # Cross-tenant eviction: tier the previous tenant's lineage BEFORE
+            # invalidating it (else _offload_scalar_lineage sees _cache_valid=False
+            # and discards it -> the previous tenant's next turn full re-prefills).
+            self._offload_scalar_lineage()
             self._cache_valid = False
         cached = self._cached_ids if self._cache_valid else None
         # EXL2_PROMPT_REUSE=0 (opt-in isolation, default ON): force a full reset +
@@ -3868,6 +3902,21 @@ class ExLlamaV2ForkGeneratorAsync:
                 xlogger.info(f"[pcache-dbg] slot {r} save skipped: pos={pos} "
                              f"< save_min={save_min}")
             return
+        # Pre-pack dedup: if this exact lineage is already cold-stored, skip the
+        # D2H pack (seconds for a long lineage) and keep the existing entry hot.
+        # Cross-tenant churn otherwise re-packs the same idle lineage on every
+        # eviction. The ring-snapshot origin matches put()'s snap_wb key.
+        _meta = pg.ring_snapshot_meta(r)
+        _snap_wb = _meta[1] if _meta is not None else None
+        _dup = self._cold_store.find_identical(
+            slot.cached_ids, pos, pg.cache.window_begs[r], slot.prompt_boundary,
+            slot.cached_lora, slot.cached_salt, _snap_wb)
+        if _dup is not None:
+            self._cold_store.touch(_dup)
+            if os.environ.get("EXL2_PCACHE_DBG", "0") == "1":
+                xlogger.info(f"[pcache-dbg] slot {r} save skipped: identical cold "
+                             f"lineage already stored ({pos} tok)")
+            return
         try:
             _t0 = time.perf_counter()
             if os.environ.get("EXL2_OFFLOAD_DEBUG", "0") == "1":
@@ -4010,11 +4059,21 @@ class ExLlamaV2ForkGeneratorAsync:
         # (salt/lora) + prompt ids on every rank BEFORE the prefill binds pages, so
         # cross-tenant isolation holds (registry gates attach by exact identity).
         _pool_mode = getattr(pg.cache, "paged", False)
-        if _pool_mode:
-            pg.pool_set_identity(r, job_salt, job_lid, ids_cpu[0])
+        # Cross-tenant eviction: tier the PREVIOUS tenant's lineage to the cold
+        # store BEFORE invalidating it. The mismatch clear below sets
+        # cache_valid=False / cached_ids=None, which makes _offload_slot
+        # early-return -- so without this the previous tenant's lineage is
+        # discarded on reset and its next turn full re-prefills (the multi-tenant
+        # cache-miss). The engine still holds the old lineage's pages here
+        # (pool_set_identity only sets pending tags; the bind happens at prefill),
+        # so the offload packs the correct K/V. Same-tenant continuations skip this
+        # (no mismatch) and keep their hot lineage untouched.
         if slot.cached_lora != job_lid or slot.cached_salt != job_salt:
+            self._offload_slot(slot, r)
             slot.cache_valid = False
             slot.cached_ids = None
+        if _pool_mode:
+            pg.pool_set_identity(r, job_salt, job_lid, ids_cpu[0])
         cached = slot.cached_ids if slot.cache_valid else None
         # EXL2_PROMPT_REUSE=0 (opt-in isolation, default ON): force a full reset +
         # re-prefill every turn on the BATCH path too (the scalar gate at the solo

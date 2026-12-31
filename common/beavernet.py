@@ -560,6 +560,21 @@ class BeaverNetAgent:
         # Marks the origin for tabby's per-request summary log
         # (common/request_summary.py); never leaves this process.
         req_headers["x-tabby-source"] = "beavernet"
+        # Per-remote-tenant cache isolation: the agent authenticates every remote
+        # request with the SAME local key, so derive a stable tenant token from the
+        # remote credential the relay forwards (its authorization header, or an
+        # explicit tenant/user header). effective_cache_salt mixes this into the
+        # namespace so remote tenants isolate from each other and from the local
+        # key -- and cross-tenant eviction tiers the previous lineage to the cold
+        # store instead of discarding it. Hashed here; the raw credential is never
+        # persisted. No remote credential -> no token (local-key namespace).
+        _remote_cred = (req_headers.get("authorization")
+                        or req_headers.get("x-beavernet-user")
+                        or req_headers.get("x-forwarded-user") or "")
+        _remote_tenant = None
+        if _remote_cred:
+            import hashlib
+            _remote_tenant = hashlib.sha256(_remote_cred.encode("utf8")).hexdigest()[:32]
         # Loop protection: pass the hop header through (protocol requirement).
         # Local credentials stay in this process; use the API (non-admin) key so
         # /v1/models lists only what is loaded, as BeaverNet expects.
@@ -614,9 +629,11 @@ class BeaverNetAgent:
         # beavernet.max_reprocess_tokens cap onto the job (the gate
         # itself runs in a worker thread, off this ContextVar).
         _source_token = auth.current_source.set("beavernet")
+        _tenant_token = auth.current_remote_tenant.set(_remote_tenant)
         try:
             await self.app(scope, receive, send)
         finally:
+            auth.current_remote_tenant.reset(_tenant_token)
             auth.current_source.reset(_source_token)
 
     async def _local_get(self, path: str) -> tuple[int, bytes]:

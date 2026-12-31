@@ -35,6 +35,14 @@ current_user_id: ContextVar[Optional[str]] = ContextVar("current_user_id", defau
 # request ContextVar is not visible to the reprocess gate).
 current_source: ContextVar[Optional[str]] = ContextVar("current_source", default=None)
 
+# Request-scoped remote tenant token for BeaverNet-routed requests. The built-in
+# agent authenticates every remote request with the SAME local API key, so the
+# per-key salt alone would pool all remote tenants into one cache namespace (and
+# into the local key's). Set only by common/beavernet.py from the remote
+# credential forwarded by the relay; effective_cache_salt mixes it in so each
+# remote tenant isolates (and cross-tenant eviction tiers the previous lineage).
+current_remote_tenant: ContextVar[Optional[str]] = ContextVar("current_remote_tenant", default=None)
+
 
 def effective_cache_salt(explicit: Optional[str]) -> str:
     """Resolve the prefix-cache namespace for a request.
@@ -44,13 +52,21 @@ def effective_cache_salt(explicit: Optional[str]) -> str:
     isolates automatically (multi-user keys). The key is HASHED (sha256, 128-bit
     prefix) -- the raw secret is never persisted into cache metadata or logs.
     Auth disabled / no key -> "" (the default shared namespace, backward compat).
+
+    BeaverNet-routed requests additionally mix in the remote tenant token: the
+    agent uses one local key for every remote user, so without this they would
+    all share the local key's namespace (cross-tenant cache reuse / eviction).
     """
     if explicit:
         return explicit
     key = current_api_key.get()
     if key:
         import hashlib
-        return hashlib.sha256(key.encode("utf8")).hexdigest()[:32]
+        base = hashlib.sha256(key.encode("utf8")).hexdigest()[:32]
+        tenant = current_remote_tenant.get()
+        if tenant:
+            return hashlib.sha256((base + ":" + tenant).encode("utf8")).hexdigest()[:32]
+        return base
     return ""
 
 
