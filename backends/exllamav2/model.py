@@ -1164,6 +1164,11 @@ class ExllamaV2Container(BaseModelContainer):
             if not self.tool_format:
                 self.tool_format = "mistral"
                 xlogger.info("NemoChonk detected: defaulting tool_format to 'mistral'.")
+            # Mistral-class outlier-heavy K/V: a single hd-wide int8 scale (the
+            # legacy default) quantizes DSA hd256 coarsely and dulls output.
+            # Per-group(32) scales are finer (8/head), measured lower round-trip
+            # error, and faster here. Default for NemoChonk; explicit env wins.
+            os.environ.setdefault("EXL2_KV_INT8_GROUP", "32")
 
         self.is_muse = (_hf_cfg.model_type or "").startswith("muse_glimmer") or any(
             "museglimmer" in arch.lower() for arch in (_hf_cfg.architectures or [])
