@@ -834,13 +834,17 @@ class ExllamaV2Container(BaseModelContainer):
             # no drafter (draft_mode: disabled) with multi-batch via the weightless
             # NullMTPDrafter (decode-only W=0; target KV still cached per slot).
             _mtp_ok = self.use_mtp and (not self.use_builtin_mtp or not _hc_off)
-            _null_ok = self.draft_mode == "disabled" and (self.max_batch_size or 1) > 1
+            # No-drafter (draft_mode: disabled) rides the weightless NullMTPDrafter
+            # at W=0. Works at ANY batch size: batch>1 uses the slot scheduler,
+            # batch==1 uses the sequential MP+MTP path (MTPMPDriver graphs +
+            # per-row paged-pool V2 offload). The cold tier is not batch-gated.
+            _null_ok = self.draft_mode == "disabled"
             if not (self.tp_backend == "mp" and (_mtp_ok or _null_ok)):
                 xlogger.warning(
                     "prompt_cache_offload / prompt_cache_disk_path / "
                     "prompt_cache_v2_* require the mp "
                     "tensor-parallel backend with MTP drafting (or draft_mode: "
-                    "disabled + max_batch_size>1 for the no-drafter batch path; "
+                    "disabled for the no-drafter path, any batch size; "
                     "Qwen4-Exp built-in MTP is not supported). Disabling the cold tiers."
                 )
                 self.prompt_cache_offload = False
@@ -1924,15 +1928,20 @@ class ExllamaV2Container(BaseModelContainer):
                 self.use_eagle = False
                 self.fork_mode = self.tp_backend in ("sp", "mp")
         else:
-            # No drafter (draft_mode: none). Keep MP multi-batch + prompt cache (V1/V2)
+            # No drafter (draft_mode: disabled). Keep MP + prompt cache (V1/V2)
             # alive WITHOUT loading a draft model: a weightless NullMTPDrafter satisfies
-            # the batch scheduler/driver protocol at W=0 (decode-only rounds, the same
-            # shape the acceptance bypass uses), so per-slot prompt cache still
-            # saves/restores target KV. No weights, no draft KV -> no VRAM cost. Only
-            # when MP + multi-batch + a prompt-cache tier are configured; otherwise the
-            # plain sequential path is unchanged.
+            # the scheduler/driver protocol at W=0 (decode-only rounds, the same
+            # shape the acceptance bypass uses), so prompt cache still saves/restores
+            # target KV. No weights, no draft KV -> no VRAM cost. Attaches at ANY batch
+            # size when a prompt-cache tier is configured (batch>1 slot scheduler, or
+            # batch==1 sequential MP+MTP path with graphs + paged-pool V2); also at
+            # batch>1 without a tier. Otherwise the plain sequential path is unchanged.
+            _cache_tier_on = (self.prompt_cache_offload
+                              or bool(self.prompt_cache_disk_path)
+                              or bool(self.prompt_cache_v2_metadata_path
+                                      and self.prompt_cache_v2_data_path))
             if (self.draft_mode == "disabled" and self.tp_group is not None
-                    and (self.max_batch_size or 1) > 1
+                    and ((self.max_batch_size or 1) > 1 or _cache_tier_on)
                     and BuiltinMTPMPAdapter is not None):
                 try:
                     from exllamav2.mtp_builtin_mp import NullMTPDrafter
@@ -1941,8 +1950,9 @@ class ExllamaV2Container(BaseModelContainer):
                     self.mtp_window = 0
                     self.tp_group.enable_mtp(self.mtp_drafter, num_draft_tokens=0)
                     xlogger.info(
-                        "No drafter: MP batch + prompt cache enabled via weightless "
-                        "null drafter (decode-only, W=0; no draft VRAM)."
+                        "No drafter: MP + prompt cache enabled via weightless "
+                        f"null drafter (decode-only, W=0; max_batch={self.max_batch_size or 1}; "
+                        "no draft VRAM)."
                     )
                 except Exception as ex:
                     xlogger.warning(f"Null-drafter batch/cache init failed ({ex}); "
