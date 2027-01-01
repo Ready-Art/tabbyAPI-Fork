@@ -1972,6 +1972,16 @@ function toolCardHtml(m) {
   </div>`;
 }
 
+// Render-only text pipeline: the chat's display rules plus the optional
+// built-in asterisk plain-text pass (settings.plainAsterisks). Display-only —
+// stored content, exports, sync and the prompt are never affected.
+function displayText(text) {
+  const s = S.chat ? S.chat.settings : null;
+  let out = P.applyDisplayRules(text || "", s ? s.displayRules : []);
+  if (s && s.plainAsterisks) out = P.stripAsteriskEmphasis(out);
+  return out;
+}
+
 function assistantMsgHtml(m, isLastAssistant) {
   if (m.role === "tool") return toolCardHtml(m);
   if (m.kind === "summary") {
@@ -1979,8 +1989,7 @@ function assistantMsgHtml(m, isLastAssistant) {
   }
   const isUser = m.role === "user";
   const name = isUser ? "You" : "Assistant";
-  const rules = S.chat ? S.chat.settings.displayRules : [];
-  let bodyHtml = `<div class="md md-assistant">${mdAssistant(P.applyDisplayRules(m.content || "", rules))}</div>`;
+  let bodyHtml = `<div class="md md-assistant">${mdAssistant(displayText(m.content))}</div>`;
   if (isUser && m.images && m.images.length) {
     bodyHtml += `<div class="msg-images">${m.images.map((u) => `<img src="${h(u)}" alt="attachment">`).join("")}</div>`;
   }
@@ -2055,7 +2064,7 @@ function msgHtml(m, isLastAssistant) {
   if (m.role === "assistant") {
     bodyHtml = assistantBodyHtml(m);
   } else {
-    bodyHtml = `<div class="md">${P.md(P.applyDisplayRules(m.content || "", S.chat ? S.chat.settings.displayRules : []))}</div>`;
+    bodyHtml = `<div class="md">${P.md(displayText(m.content))}</div>`;
     if (m.images && m.images.length) {
       bodyHtml += `<div class="msg-images">${m.images.map((u) => `<img src="${h(u)}" alt="attachment">`).join("")}</div>`;
     }
@@ -2116,7 +2125,7 @@ function assistantBodyHtml(m) {
 }
 
 function renderAssistantHtml(content) {
-  let html = P.md(P.applyDisplayRules(content, S.chat ? S.chat.settings.displayRules : []));
+  let html = P.md(displayText(content));
   html = html.replace(/<strong>([^<]{1,40})<\/strong>(\s*\[([a-zA-Z ]{1,24})\])?/g, (match, name, _br, emo) => {
     const c = castByName(name);
     const color = speakerColor(c ? validColor(c.color) : "");
@@ -2248,12 +2257,11 @@ function updateStreamingNode(m) {
   const node = box.querySelector(`.msg[data-id="${m.id}"] .msg-body`);
   if (!node) { renderMessages(); return; }
   if (isAgentMode()) {
-    const rules = S.chat ? S.chat.settings.displayRules : [];
     const prevTail = node.querySelector(".prep-tail");
     const tailOpen = prevTail ? prevTail.open : true;
     const prep = m.toolText ? toolPrepHtml(m, tailOpen) : "";
     const body = m.content
-      ? `<div class="md md-assistant">${mdAssistant(P.applyDisplayRules(m.content, rules))}</div>`
+      ? `<div class="md md-assistant">${mdAssistant(displayText(m.content))}</div>`
       : prep ? "" : `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
     node.innerHTML = body + prep;
     if (m.reasoning) {
@@ -6620,6 +6628,9 @@ function panelRules() {
     <button class="secondary small" id="stop-add">+ Add stop string</button>
     <p class="dim small">The persona's name is always added as a stop string to prevent impersonation. Custom stops replace server defaults.</p>
     <h4>Display rules (render-only)</h4>
+    <label class="check"><input type="checkbox" data-set="plainAsterisks" ${s.plainAsterisks ? "checked" : ""}>
+      <span>Plain-text asterisks <span class="dim small">— render *narration* as regular text (no asterisks, no italics)</span></span></label>
+    <p class="dim small">Display-only: stored messages and everything sent to the model stay unchanged. Handy for models that wrap all narration in asterisks.</p>
     ${dispRows}
     <button class="secondary small" id="disp-add">+ Add display rule</button>
     <p class="dim small">Regex find/replace applied when rendering messages in this browser only — never sent to the server.</p>`;
@@ -7105,6 +7116,8 @@ function bindPanel(body) {
       // Toggling compaction swaps the Scene-tab section (compaction controls
       // vs story continuation) — re-render immediately.
       if (key === "compactEnabled") { await saveChat(); renderPanel(); updateCtxMeter(); return; }
+      // Display-only toggle: re-render the transcript immediately.
+      if (key === "plainAsterisks") { saveChatSoon(); renderMessages(); return; }
       saveChatSoon();
       updateCtxMeter();
     });

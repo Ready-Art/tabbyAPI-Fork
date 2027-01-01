@@ -486,6 +486,7 @@ export function defaultChatSettings() {
     slopList: [], // slop words/phrases (one per line) sent as ban_slop; OFF when empty
     slopPreset: false, // opt-in: merge the curated common-slop list (presets.js)
     displayRules: [],
+    plainAsterisks: false, // opt-in, DISPLAY-ONLY: render *narration* as plain text (Rules tab)
     reasoningEffort: "medium",
     reasoningBudget: 0,
     logprobs: false,
@@ -534,6 +535,7 @@ export function defaultAssistantSettings() {
     slopList: [],
     slopPreset: false,
     displayRules: [],
+    plainAsterisks: false, // opt-in, DISPLAY-ONLY: render *narration* as plain text (Rules tab)
     reasoningEffort: "medium",
     reasoningBudget: 0,
     logprobs: false,
