@@ -5037,6 +5037,24 @@ async function attachSceneToReply(chatId, assetId, startedAt, idx) {
   return false;
 }
 
+// Manually-generated image (Images dialog): attach to the LATEST assistant
+// reply, replacing any image already on it (the user explicitly asked for this
+// one). Display-only — the asset id rides the message, never the prompt.
+async function attachSceneToLastReply(chatId, assetId) {
+  const c = S.chats.find((x) => x.id === chatId);
+  const assts = c ? c.messages.filter((m) => m.role === "assistant" && m.kind !== "summary") : [];
+  const target = assts[assts.length - 1];
+  if (!target) { toast("No reply to attach to yet.", "warn"); return false; }
+  target.sceneImage = assetId;
+  await store.put("chats", c);
+  if (S.chat && S.chat.id === chatId) {
+    renderMessages();
+    const imgEl = document.querySelector(`.msg[data-id="${target.id}"] .msg-scene-img`);
+    if (imgEl) imgEl.scrollIntoView({ block: "nearest" });
+  }
+  return true;
+}
+
 // Start the per-reply scene image on the serialized image queue. When it
 // lands, attach it to the reply it was started for (see attachSceneToReply).
 // Never blocks the text reply.
@@ -5082,6 +5100,7 @@ async function imageDialog(kind, character, emotion) {
        <div><label>Height</label><input id="img-h" type="number" step="8" value="${preset.height}"></div>
      </div>
      <label class="check"><input type="checkbox" id="img-bg" ${kind === "background" ? "checked" : ""}> Set as chat background</label>
+     <label class="check"><input type="checkbox" id="img-attach" ${kind === "scene" ? "checked" : ""}> Attach to latest reply <span class="dim small">— show it above the most recent reply</span></label>
      <div class="dim small">Style: ${imgStyle() === "lineart" ? "line art" : "illustration (color)"} — change in the Images panel. Applied on top of the prompt above.</div>
      <div class="modal-actions"><button class="secondary" data-close>Cancel</button><button class="primary" id="img-go">Generate</button></div>
      <div class="dim small" id="img-status"></div>`,
@@ -5097,6 +5116,7 @@ async function imageDialog(kind, character, emotion) {
       seed: Math.floor(Math.random() * 2 ** 48),
     };
     const asBg = root.querySelector("#img-bg").checked;
+    const attachReply = root.querySelector("#img-attach").checked;
     const status = root.querySelector("#img-status");
     const goBtn = root.querySelector("#img-go");
     goBtn.disabled = true;
@@ -5116,6 +5136,9 @@ async function imageDialog(kind, character, emotion) {
           S.chat.backgroundAsset = asset.id;
           await saveChat();
           applyBackground();
+        } else if (attachReply && S.chat) {
+          sceneImgCache.set(asset.id, URL.createObjectURL(blob));
+          await attachSceneToLastReply(S.chat.id, asset.id);
         }
         status.textContent = "Done.";
         toast(`${kind} generated.`, "ok");
