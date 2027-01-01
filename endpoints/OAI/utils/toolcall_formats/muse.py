@@ -210,6 +210,9 @@ class MuseChannelParser:
         self.buf = ""
         self.in_body = False
         self.recipient = None
+        # True once any channel has been opened (or was prefilled open). Bare prose
+        # AFTER a channel closes is the answer, not preamble -- see feed().
+        self._had_channel = bool(start_in_reasoning or initial_recipient)
         if start_in_reasoning:
             self.in_body = True
             self.recipient = "self"
@@ -232,6 +235,7 @@ class MuseChannelParser:
     def _start_channel(self, recipient: str):
         self.recipient = recipient.strip()
         self.in_body = True
+        self._had_channel = True
 
     def feed(self, text: str):
         # Work on a LOCAL buffer: `self.buf += text` is an attribute concat, which
@@ -247,10 +251,20 @@ class MuseChannelParser:
             if not self.in_body:
                 m = _HEADER.search(buf)
                 if not m:
-                    # No complete header yet: retain only a tail that could still
-                    # BECOME one (bounded, viability-checked). Anything before it is
-                    # preamble and is dropped, as before.
+                    # No complete header yet. Keep a bounded tail that could still
+                    # BECOME one, and route the rest instead of discarding it.
+                    #
+                    # After a thought channel closes, Muse tunes routinely write the
+                    # ANSWER as bare prose with no fresh "<|start|>assistant to=user"
+                    # header. Dropping that as "preamble" silently deleted the reply
+                    # (thought visible, reply empty). Treat post-close header-less body
+                    # as CONTENT -- the answer channel is the only place bare prose can
+                    # legitimately belong once reasoning has ended. Before any channel
+                    # has opened it is still genuine preamble and is dropped.
                     keep = _partial_header_len(buf)
+                    body = buf[: len(buf) - keep] if keep else buf
+                    if body and self._had_channel:
+                        content_out.append(body)
                     buf = buf[len(buf) - keep:] if keep else ""
                     break
                 self._emit(buf[: m.start()], reasoning_out, content_out, tool_out)
