@@ -1989,7 +1989,9 @@ function assistantMsgHtml(m, isLastAssistant) {
   }
   const isUser = m.role === "user";
   const name = isUser ? "You" : "Assistant";
-  let bodyHtml = `<div class="md md-assistant">${mdAssistant(displayText(m.content))}</div>`;
+  // Display-only: assistant replies start clean (drop leading post-think whitespace).
+  const shown = isUser ? m.content : String(m.content || "").replace(/^\s+/, "");
+  let bodyHtml = `<div class="md md-assistant">${mdAssistant(displayText(shown))}</div>`;
   if (isUser && m.images && m.images.length) {
     bodyHtml += `<div class="msg-images">${m.images.map((u) => `<img src="${h(u)}" alt="attachment">`).join("")}</div>`;
   }
@@ -2125,8 +2127,10 @@ function assistantBodyHtml(m) {
 }
 
 function renderAssistantHtml(content) {
-  let html = P.md(displayText(content));
-  html = html.replace(/<strong>([^<]{1,40})<\/strong>(\s*\[([a-zA-Z ]{1,24})\])?/g, (match, name, _br, emo) => {
+  // Display-only: drop leading whitespace (the structural post-think-closer
+  // space/newlines) so the reply starts clean at the first sentence.
+  let html = P.md(displayText(String(content || "").replace(/^\s+/, "")));
+  html = html.replace(/<strong>([^<]{1,40})<\/strong>(\s*\[([a-zA-Z ]{1,24})\])?/g, (match, name, _br, emo, offset, full) => {
     const c = castByName(name);
     const color = speakerColor(c ? validColor(c.color) : "");
     // In the chat output itself, show a plain (emotion) tag after the name when
@@ -2135,7 +2139,16 @@ function renderAssistantHtml(content) {
     const emoKey = emo ? emo.trim().toLowerCase() : "";
     const tag = (S.chat && S.chat.settings.emotions && emoKey && P.EMOTION_ICON[emoKey])
       ? ` <span class="emo-tag" title="${h(emoKey)}">(${h(emoKey)})</span>` : "";
-    return `<strong class="spk"${color ? ` style="color:${color}"` : ""}>${name}</strong>${tag}`;
+    // A speaker line (bold "Name:") starts a new paragraph. When only a single
+    // line break separates it from the preceding narration, add one so a blank
+    // line separates them — matching the model's two-newline paragraph format.
+    // Display-only; already-blank-lined or inline speakers are left untouched.
+    let lead = "";
+    if (/:\s*$/.test(name)) {
+      const before = full.slice(Math.max(0, offset - 8), offset);
+      if (before.endsWith("<br>") && !before.endsWith("<br><br>")) lead = "<br>";
+    }
+    return `${lead}<strong class="spk"${color ? ` style="color:${color}"` : ""}>${name}</strong>${tag}`;
   });
   // Quoted dialogue gets its own color (distinct from narration prose) so speech
   // is easy to pick out while reading. The speaker head is OPTIONAL: a quote may
