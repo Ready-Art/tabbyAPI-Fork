@@ -61,6 +61,35 @@ class SchemaTests(unittest.TestCase):
         with self.assertRaises(Exception):
             LoraInstanceModel(name="x", force_thought_transition=-1)
 
+    def test_answer_token_not_gated_on_reasoning(self):
+        """Regression: answer_channel_token was first placed INSIDE the reasoning-gated
+        tag-override block, so with reasoning:false it was never set and
+        force_answer_channel was silently a no-op. It is a protocol constant."""
+        import ast
+        import pathlib
+        src = pathlib.Path(__file__).resolve().parents[1] / "backends/exllamav2/model.py"
+        tree = ast.parse(src.read_text())
+        parents = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+        assigns = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Attribute) and t.attr == "answer_channel_token"
+                    for t in n.targets)
+        ]
+        self.assertTrue(assigns, "answer_channel_token assignment not found")
+        for a in assigns:
+            node = a
+            while node in parents:
+                node = parents[node]
+                if isinstance(node, ast.If):
+                    self.assertNotIn(
+                        "reasoning", ast.dump(node.test),
+                        "answer_channel_token must not be gated on reasoning",
+                    )
+
     def test_flag_reduction(self):
         # mirrors load_loras: any() for answer-channel, max() for the transition cap
         loras = [{"name": "a"}, {"name": "b", "force_answer_channel": True}]

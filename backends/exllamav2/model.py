@@ -1203,6 +1203,13 @@ class ExllamaV2Container(BaseModelContainer):
                 "none": "low",
                 "minimal": "low",
             }
+            # Answer recipient continuation for lora.force_answer_channel. The Muse
+            # generation prompt ends at "<|start|>assistant", so prefilling this puts
+            # generation in the ANSWER channel instead of the thought channel.
+            # UNCONDITIONAL: a protocol constant, not a reasoning setting. Inside the
+            # reasoning-gated tag override below it was never set when the user ran
+            # reasoning:false, which silently made force_answer_channel a no-op.
+            self.answer_channel_token = " to=user<|message|>"
             if (
                 self.reasoning
                 and self.reasoning_start_token == "<think>"
@@ -1214,10 +1221,6 @@ class ExllamaV2Container(BaseModelContainer):
                 # on Muse's real opener and the thought phase runs unbounded.
                 self.reasoning_start_token = " to=self<|message|>"
                 self.reasoning_end_token = "<|eom|>"
-                # Answer recipient continuation, for lora.force_answer_channel: the
-                # generation prompt ends at "<|start|>assistant", so prefilling this
-                # puts generation in the ANSWER channel instead of the thought channel.
-                self.answer_channel_token = " to=user<|message|>"
                 xlogger.info(
                     "Muse-Glimmer detected: using to=self channel reasoning tags "
                     "(' to=self<|message|>' / '<|eom|>')."
