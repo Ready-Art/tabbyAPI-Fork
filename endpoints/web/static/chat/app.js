@@ -5010,17 +5010,43 @@ function replyScenePrompt(chat) {
     `Cinematic composition, detailed environment, storybook quality, consistent character appearances.`;
 }
 
+// Attach a generated scene asset to the reply it was started for. Binding by
+// index alone is fragile (cast-fix rewrites pop/re-push, aux passes append,
+// chat switches), so resolve the target by creation timestamp: the first
+// assistant reply created at/after the image was started. Retries briefly if
+// the reply has not been pushed yet (image finished first). Display-only.
+async function attachSceneToReply(chatId, assetId, startedAt, idx) {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const c = S.chats.find((x) => x.id === chatId);
+    const assts = c ? c.messages.filter((m) => m.role === "assistant" && m.kind !== "summary") : [];
+    let target = assts.find((m) => (m.ts || 0) >= startedAt && !m.sceneImage);
+    if (!target && idx != null && assts[idx] && !assts[idx].sceneImage) target = assts[idx];
+    if (target) {
+      target.sceneImage = assetId;
+      await store.put("chats", c);
+      if (S.chat && S.chat.id === chatId) {
+        renderMessages();
+        const imgEl = document.querySelector(`.msg[data-id="${target.id}"] .msg-scene-img`);
+        if (imgEl) imgEl.scrollIntoView({ block: "nearest" });
+      }
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  console.warn("[scene-img] no reply to attach to", { chatId, assetId, idx });
+  return false;
+}
+
 // Start the per-reply scene image on the serialized image queue. When it
-// lands, attach it to the reply it was started for — the next assistant
-// message by index (a cast-fix rewrite replaces the placeholder in place,
-// keeping the index; an errored reply is popped, so the image then stays
-// gallery-only). Never blocks the text reply.
+// lands, attach it to the reply it was started for (see attachSceneToReply).
+// Never blocks the text reply.
 function startReplyImage(chat) {
   const prompt = replyScenePrompt(chat);
   const s = chat.settings;
   const preset = M.IMAGE_PRESETS.scene;
   const chatId = chat.id;
   const idx = C.assistantReplyCount(chat);
+  const startedAt = Date.now();
   S.imgQueue = S.imgQueue.then(async () => {
     try {
       const blob = await M.generateImage({
@@ -5033,21 +5059,7 @@ function startReplyImage(chat) {
       };
       await store.putAsset(S.ns, asset);
       sceneImgCache.set(asset.id, URL.createObjectURL(blob));
-      const c = S.chats.find((x) => x.id === chatId);
-      const assts = c ? c.messages.filter((m) => m.role === "assistant" && m.kind !== "summary") : [];
-      const target = assts[idx];
-      if (target && !target.sceneImage) {
-        target.sceneImage = asset.id;
-        await store.put("chats", c);
-        if (S.chat && S.chat.id === chatId) {
-          renderMessages();
-          // The image sits above the reply text; renderMessages scrolls to the
-          // bottom, which can leave it off-screen above. Bring it into view so
-          // it is actually seen (minimal scroll — no-op if already visible).
-          const imgEl = document.querySelector(`.msg[data-id="${target.id}"] .msg-scene-img`);
-          if (imgEl) imgEl.scrollIntoView({ block: "nearest" });
-        }
-      }
+      await attachSceneToReply(chatId, asset.id, startedAt, idx);
     } catch (e) {
       toast("Reply image: " + api.featureNotice(e), "warn");
     }
@@ -5131,17 +5143,28 @@ function autoImages() {
 async function queueAutoImage(kind, character, emotion, prompt) {
   const preset = M.IMAGE_PRESETS[kind];
   const s = S.chat.settings;
+  const chatId = S.chat.id;
+  const startedAt = Date.now();
   S.imgQueue = S.imgQueue.then(async () => {
     try {
       const blob = await M.generateImage({
         prompt: styledImgPrompt(prompt).slice(0, 6000), model: s.imgModel || "", steps: s.imgSteps || 8,
         width: preset.width, height: preset.height, seed: Math.floor(Math.random() * 2 ** 48),
       }, () => {}, ...imageGenArgs());
-      await store.putAsset(S.ns, {
-        id: store.uid(), ns: S.ns, kind, chatId: S.chat.id,
+      const asset = {
+        id: store.uid(), ns: S.ns, kind, chatId,
         characterId: character ? character.id : null, emotion: emotion || null,
         prompt, blob, createdAt: Date.now(),
-      });
+      };
+      await store.putAsset(S.ns, asset);
+      // Scene images ride above the reply they illustrate (same as the
+      // per-reply path); portraits/other kinds stay gallery-only.
+      if (kind === "scene") {
+        sceneImgCache.set(asset.id, URL.createObjectURL(blob));
+        const c = S.chats.find((x) => x.id === chatId);
+        const assts = c ? c.messages.filter((m) => m.role === "assistant" && m.kind !== "summary") : [];
+        await attachSceneToReply(chatId, asset.id, startedAt, assts.length ? assts.length - 1 : null);
+      }
       toast(`Auto ${kind} generated.`, "ok");
       renderPanel();
     } catch (e) {
