@@ -527,16 +527,17 @@ export function applyDisplayRules(text, rules) {
   return out;
 }
 
-// Display-only: remove asterisk emphasis markers (Animus-style *narration*)
-// so the prose reads as regular text. Runs at render time on a copy — stored
-// messages and everything sent to the model are never touched. Emphasis spans
-// may cross newlines; list bullets ("* item") and rules ("***") survive
-// because a span must open AND close on a non-space character.
+// Display-only: remove SINGLE-asterisk emphasis markers (Animus-style
+// *narration*) so the prose reads as regular text. **Bold** spans are kept
+// intact (the alternation matches them first) and still render bold. Runs at
+// render time on a copy — stored messages and everything sent to the model
+// are never touched. Emphasis spans may cross newlines; list bullets
+// ("* item") and rules ("***") survive because a span must open AND close on
+// a non-space character.
 export function stripAsteriskEmphasis(text) {
-  let out = String(text || "");
-  out = out.replace(/\*\*([^*]+)\*\*/g, "$1");
-  out = out.replace(/\*(?!\s)([^*]*[^\s*])\*/g, "$1");
-  return out;
+  return String(text || "").replace(
+    /\*\*[^*]+\*\*|\*(?!\s)([^*]*[^\s*])\*/g,
+    (m, inner) => (inner === undefined ? m : inner));
 }
 
 export function stripForSpeech(text) {

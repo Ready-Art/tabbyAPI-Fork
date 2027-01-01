@@ -6629,7 +6629,7 @@ function panelRules() {
     <p class="dim small">The persona's name is always added as a stop string to prevent impersonation. Custom stops replace server defaults.</p>
     <h4>Display rules (render-only)</h4>
     <label class="check"><input type="checkbox" data-set="plainAsterisks" ${s.plainAsterisks ? "checked" : ""}>
-      <span>Plain-text asterisks <span class="dim small">— render *narration* as regular text (no asterisks, no italics)</span></span></label>
+      <span>Plain-text asterisks <span class="dim small">— render *narration* as regular text (no asterisks, no italics); **bold** stays bold</span></span></label>
     <p class="dim small">Display-only: stored messages and everything sent to the model stay unchanged. Handy for models that wrap all narration in asterisks.</p>
     ${dispRows}
     <button class="secondary small" id="disp-add">+ Add display rule</button>
