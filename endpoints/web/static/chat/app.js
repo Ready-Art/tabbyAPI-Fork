@@ -1992,7 +1992,7 @@ function assistantMsgHtml(m, isLastAssistant) {
   // Display-only: assistant replies start clean (drop leading post-think whitespace).
   let shown = isUser ? m.content : String(m.content || "").replace(/^\s+/, "");
   if (!isUser && isAnimusModel()) shown = animusParagraphSpacing(shown);
-  let bodyHtml = `<div class="md md-assistant">${mdAssistant(displayText(shown))}</div>`;
+  let bodyHtml = (isUser ? "" : sceneImgHtml(m)) + `<div class="md md-assistant">${mdAssistant(displayText(shown))}</div>`;
   if (isUser && m.images && m.images.length) {
     bodyHtml += `<div class="msg-images">${m.images.map((u) => `<img src="${h(u)}" alt="attachment">`).join("")}</div>`;
   }
@@ -2121,10 +2121,13 @@ function speakerColor(color) {
 // Assistant body = optional per-reply scene illustration + the reply text.
 // The image is display-only (asset id on the message); it never enters the
 // prompt — buildMessages sends assistant content only.
+function sceneImgHtml(m) {
+  const url = m && m.sceneImage ? sceneImgCache.get(m.sceneImage) : null;
+  return url ? `<div class="msg-scene-img"><img src="${h(url)}" alt="Scene illustration"></div>` : "";
+}
+
 function assistantBodyHtml(m) {
-  const url = m.sceneImage ? sceneImgCache.get(m.sceneImage) : null;
-  const img = url ? `<div class="msg-scene-img"><img src="${h(url)}" alt="Scene illustration"></div>` : "";
-  return img + renderAssistantHtml(m.content || "");
+  return sceneImgHtml(m) + renderAssistantHtml(m.content || "");
 }
 
 // Animus (L3.3-70B-Animus-*) emits single newlines between narration paragraphs
@@ -2298,7 +2301,7 @@ function updateStreamingNode(m) {
     const body = m.content
       ? `<div class="md md-assistant">${mdAssistant(displayText(m.content))}</div>`
       : prep ? "" : `<span class="dim">${m.queue ? h(m.queue) : "…"}</span>`;
-    node.innerHTML = body + prep;
+    node.innerHTML = sceneImgHtml(m) + body + prep;
     if (m.reasoning) {
       let thought = box.querySelector(`.msg[data-id="${m.id}"] .thought`);
       if (!thought) {
