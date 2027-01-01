@@ -1911,6 +1911,38 @@ class ExllamaV2Container(BaseModelContainer):
                 self.use_dflash = False
                 self.use_eagle = False
                 self.fork_mode = self.tp_backend in ("sp", "mp")
+        else:
+            # No drafter (draft_mode: none). Keep MP multi-batch + prompt cache (V1/V2)
+            # alive WITHOUT loading a draft model: a weightless NullMTPDrafter satisfies
+            # the batch scheduler/driver protocol at W=0 (decode-only rounds, the same
+            # shape the acceptance bypass uses), so per-slot prompt cache still
+            # saves/restores target KV. No weights, no draft KV -> no VRAM cost. Only
+            # when MP + multi-batch + a prompt-cache tier are configured; otherwise the
+            # plain sequential path is unchanged.
+            _pc_on = bool(self.prompt_cache_offload) or (
+                bool(self.prompt_cache_v2_metadata_path)
+                and bool(self.prompt_cache_v2_data_path))
+            if (self.tp_group is not None and (self.max_batch_size or 1) > 1
+                    and _pc_on and BuiltinMTPMPAdapter is not None):
+                try:
+                    from exllamav2.mtp_builtin_mp import NullMTPDrafter
+                    _null = NullMTPDrafter(self.config.hidden_size)
+                    self.mtp_drafter = BuiltinMTPMPAdapter(_null, self.tp_group)
+                    self.mtp_window = 0
+                    self.tp_group.enable_mtp(self.mtp_drafter, num_draft_tokens=0)
+                    xlogger.info(
+                        "No drafter: MP batch + prompt cache enabled via weightless "
+                        "null drafter (decode-only, W=0; no draft VRAM)."
+                    )
+                except Exception as ex:
+                    xlogger.warning(f"Null-drafter batch/cache init failed ({ex}); "
+                                    "falling back to sequential.")
+                    self.mtp_drafter = None
+                    if self.tp_group is not None:
+                        try:
+                            self.tp_group.disable_mtp()
+                        except Exception:
+                            pass
 
     # TODO: Maybe make a wrapper class with an ID instead of a utility function
     def get_cache_class(self, cache_mode: str):
