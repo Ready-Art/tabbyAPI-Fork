@@ -437,6 +437,23 @@ async def apply_chat_template(data: ChatCompletionRequest):
         _muse_gen = getattr(mc, "is_muse", False) and bool(data.add_generation_prompt)
         # Never force a thought opener into a prefill continuation -- the prompt
         # ends mid-answer and generation must append content, not open thought.
+        # Per-LoRA answer-channel prefill (lora.force_answer_channel). Some tunes write
+        # the whole reply INSIDE the thought channel and never open the answer channel,
+        # so the user gets reasoning and no reply -- and neither reasoning:false nor
+        # enable_thinking:false helps, because the MODEL itself picks the thought
+        # recipient. Prefilling the ANSWER recipient instead starts generation in the
+        # answer channel, the context those tunes were trained for.
+        _answer_ch = getattr(mc, "answer_channel_token", "")
+        if (
+            getattr(mc, "lora_force_answer_channel", False)
+            and _muse_gen
+            and _answer_ch
+            and not _continue_prefill
+        ):
+            if not prompt.endswith(_answer_ch):
+                prompt += _answer_ch
+            return prompt, mm_embeddings
+
         _force_opener = (mc.force_thought_block or _muse_gen) and not _continue_prefill
         if (
             _force_opener

@@ -1356,6 +1356,29 @@ class LoraInstanceModel(BaseConfigModel):
 
     name: Optional[str] = None
     scaling: float = Field(1.0, ge=0)
+    force_answer_channel: bool = Field(
+        False,
+        description=(
+            "Muse only. Prefill the ANSWER recipient instead of the thought recipient, so "
+            "generation starts in the answer channel. For tunes that write their reply "
+            "inside the thought channel and never open the answer channel (reasoning:false "
+            "and enable_thinking:false do not help those, because the model itself picks "
+            "the thought recipient). NOTE: this DISABLES thinking for the request. "
+            "Use force_thought_transition instead to keep thinking."
+        ),
+    )
+    force_thought_transition: int = Field(
+        0,
+        ge=0,
+        description=(
+            "Muse only. Keep thinking, but guarantee the transition out of it: cap the "
+            "thought channel at this many tokens, then force the closer + answer recipient "
+            "so the reply lands in the answer channel. For tunes that answer inside the "
+            "thought channel and end the turn there -- a large reasoning_budget_tokens never "
+            "fires because generation stops first. 0 = off. An explicit per-request "
+            "reasoning_budget_tokens still wins. Requires model.reasoning: true."
+        ),
+    )
 
 
 class LoraConfig(BaseConfigModel):

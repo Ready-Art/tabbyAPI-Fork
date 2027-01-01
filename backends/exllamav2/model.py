@@ -1214,6 +1214,10 @@ class ExllamaV2Container(BaseModelContainer):
                 # on Muse's real opener and the thought phase runs unbounded.
                 self.reasoning_start_token = " to=self<|message|>"
                 self.reasoning_end_token = "<|eom|>"
+                # Answer recipient continuation, for lora.force_answer_channel: the
+                # generation prompt ends at "<|start|>assistant", so prefilling this
+                # puts generation in the ANSWER channel instead of the thought channel.
+                self.answer_channel_token = " to=user<|message|>"
                 xlogger.info(
                     "Muse-Glimmer detected: using to=self channel reasoning tags "
                     "(' to=self<|message|>' / '<|eom|>')."
@@ -2176,6 +2180,23 @@ class ExllamaV2Container(BaseModelContainer):
 
         loras = unwrap(kwargs.get("loras"), [])
         _mp = self.tp_backend == "mp"
+        # Per-LoRA answer-channel prefill: some tunes write their reply INSIDE the
+        # thought channel and never open the answer channel, so the user sees reasoning
+        # and no reply. With this set, the Muse generation prompt is prefilled with the
+        # ANSWER recipient instead of the thought recipient, so generation starts in the
+        # answer channel. Applies when ANY loaded adapter requests it.
+        self.lora_force_answer_channel = any(
+            unwrap(l.get("force_answer_channel"), False) for l in loras
+        )
+        # Keep thinking, but guarantee the transition out of it: some tunes write the
+        # reply inside the thought channel and end the turn there, so the user sees the
+        # answer in the Thinking panel and no reply. This arms the reasoning-budget
+        # forcing at N thought tokens, which injects closer + the answer recipient
+        # (reasoning_answer_tag) so generation continues in the ANSWER channel. Unlike
+        # force_answer_channel this PRESERVES thinking. 0 = off. Max across adapters.
+        self.lora_force_thought_transition = max(
+            [int(unwrap(l.get("force_thought_transition"), 0) or 0) for l in loras] or [0]
+        )
 
         try:
             await self.load_lock.acquire()
@@ -2874,6 +2895,14 @@ class ExllamaV2Container(BaseModelContainer):
         _rb_tokens = unwrap(
             getattr(params, "reasoning_budget_tokens", None), self.reasoning_budget_tokens
         )
+        # Per-LoRA transition guarantee: a tune that answers inside the thought channel
+        # and stops there never reaches a large budget, so the forcing never fires. This
+        # caps the thought at N tokens (default from the adapter entry) so the closer +
+        # answer recipient ARE injected and the reply lands in the answer channel.
+        # Thinking is preserved; an explicit per-request budget still wins.
+        _lora_tt = int(getattr(self, "lora_force_thought_transition", 0) or 0)
+        if _lora_tt > 0 and getattr(params, "reasoning_budget_tokens", None) is None:
+            _rb_tokens = _lora_tt
         # The channel tags describe the model's reasoning protocol, so they are
         # published whenever reasoning is on -- not only with a budget. The
         # generator's stop-string thought gate needs them to keep roleplay stop
