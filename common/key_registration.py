@@ -257,6 +257,10 @@ def submit_registration(ip: str, username: str, contact: str, nonce: str,
         _registrations.append(rec)
         _persist()
     xlogger.info(f"[registration] new request {rid} from user '{username}' (awaiting approval)")
+    from common.notify import notify
+    notify("registration", "New API key registration",
+           f"User '{username}' requested a key (id {rid}). Approve at /admin.",
+           tags=["key", "bust_in_silhouette"])
     return {"id": rid, "claim_token": claim_token}
 
 

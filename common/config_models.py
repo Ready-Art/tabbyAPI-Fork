@@ -2278,6 +2278,73 @@ class ProxyConfig(BaseConfigModel):
     )
 
 
+class NotificationsConfig(BaseConfigModel):
+    """Opt-in push notifications via ntfy (https://ntfy.sh). On configured events
+    the server fires a non-blocking POST to an ntfy topic; subscribe to that topic
+    with the ntfy Android/iOS app to get native push (e.g. new API-key registration
+    requests awaiting approval). Self-host ntfy or use ntfy.sh. Default off; a
+    failed send is logged and never affects the triggering request."""
+
+    enable: Optional[bool] = Field(
+        False,
+        description="Enable ntfy push notifications (default: False).",
+    )
+    url: Optional[str] = Field(
+        "https://ntfy.sh",
+        description=(
+            "ntfy server base URL (default: https://ntfy.sh). Point this at your\n"
+            "self-hosted ntfy instance to keep events private."
+        ),
+    )
+    topic: Optional[str] = Field(
+        None,
+        description=(
+            "ntfy topic to publish to (required when enabled). Treat it as a\n"
+            "secret on a public server, or set token. Subscribe to it in the\n"
+            "ntfy app to receive notifications."
+        ),
+    )
+    token: Optional[str] = Field(
+        None,
+        description=(
+            "Optional ntfy access token (tk_...), sent as 'Authorization: Bearer\n"
+            "<token>' (default: None). Use with a protected topic / self-hosted\n"
+            "access control. Takes precedence over username/password."
+        ),
+    )
+    username: Optional[str] = Field(
+        None,
+        description=(
+            "Optional ntfy username for Basic auth (default: None). Used only when\n"
+            "token is unset; sent as 'Authorization: Basic base64(user:password)'\n"
+            "for self-hosted ntfy with user/password access control."
+        ),
+    )
+    password: Optional[str] = Field(
+        None,
+        description="Optional ntfy password for Basic auth (paired with username).",
+    )
+    priority: Optional[int] = Field(
+        3,
+        description="ntfy message priority 1 (min) .. 5 (max) (default: 3).",
+    )
+    events: Optional[List[str]] = Field(
+        default_factory=lambda: ["registration", "key_add", "key_remove", "key_ban"],
+        description=(
+            "Which events notify (default: registration, key_add, key_remove,\n"
+            "key_ban). 'registration' = a new API-key request awaiting approval;\n"
+            "key_* = admin key add/remove/ban. Empty list = all implemented events."
+        ),
+    )
+    click_url: Optional[str] = Field(
+        None,
+        description=(
+            "Optional URL opened when the notification is tapped (default: None),\n"
+            "e.g. https://your-host/admin to jump straight to approvals."
+        ),
+    )
+
+
 class TabbyConfigModel(BaseModel):
     """Base model for a TabbyConfig."""
 
@@ -2331,6 +2398,9 @@ class TabbyConfigModel(BaseModel):
     )
     mcp: Optional[McpConfig] = Field(
         default_factory=McpConfig.model_construct,
+    )
+    notifications: Optional[NotificationsConfig] = Field(
+        default_factory=NotificationsConfig.model_construct,
     )
 
     model_config = ConfigDict(validate_assignment=True, protected_namespaces=())

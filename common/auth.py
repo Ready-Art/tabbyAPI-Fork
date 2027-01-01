@@ -425,6 +425,9 @@ def add_user_key(
         )
         AUTH_KEYS.user_keys = AUTH_KEYS.user_keys + [uk]
         _persist_keys()
+    from common.notify import notify
+    notify("key_add", "API key added",
+           f"Key created for user '{user or '(unnamed)'}'.", tags=["key"])
     return uk
 
 
@@ -498,11 +501,15 @@ def remove_user_key(key: str) -> bool:
     if AUTH_KEYS is None:
         return False
     with _key_lock:
+        removed_user = next((uk.user for uk in AUTH_KEYS.user_keys if uk.key == key), None)
         remaining = [uk for uk in AUTH_KEYS.user_keys if uk.key != key]
         if len(remaining) == len(AUTH_KEYS.user_keys):
             return False
         AUTH_KEYS.user_keys = remaining
         _persist_keys()
+    from common.notify import notify
+    notify("key_remove", "API key removed",
+           f"Key removed for user '{removed_user or '(unnamed)'}'.", tags=["key"])
     return True
 
 
@@ -513,16 +520,22 @@ def set_user_key_banned(key: str, banned: bool) -> bool:
         return False
     with _key_lock:
         found = False
+        banned_user = None
         new_list = []
         for uk in AUTH_KEYS.user_keys:
             if uk.key == key:
                 uk = uk.model_copy(update={"banned": banned})
                 found = True
+                banned_user = uk.user
             new_list.append(uk)
         if not found:
             return False
         AUTH_KEYS.user_keys = new_list
         _persist_keys()
+    from common.notify import notify
+    notify("key_ban", "API key banned" if banned else "API key unbanned",
+           f"User '{banned_user or '(unnamed)'}' {'banned' if banned else 'unbanned'}.",
+           tags=["key", "no_entry" if banned else "white_check_mark"])
     return True
 
 

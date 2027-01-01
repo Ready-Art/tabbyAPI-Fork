@@ -1292,3 +1292,43 @@ mcp:
   # Seconds an MCP session may sit idle before it is dropped and
   # re-initialized on next use (default: 600).
   session_idle: 600
+
+# Push notifications via ntfy (https://ntfy.sh). On the events below the server
+# POSTs to an ntfy topic; subscribe to that topic with the ntfy Android/iOS app
+# for native push (e.g. new API-key registrations awaiting approval). Self-host
+# ntfy or use ntfy.sh. Default off; a failed send is logged and never blocks the
+# triggering request. No key material is ever sent — only usernames / event text.
+notifications:
+  # Enable ntfy notifications (default: false).
+  enable: false
+
+  # ntfy server base URL (default: https://ntfy.sh). Point at your self-hosted
+  # ntfy instance to keep events private.
+  url: https://ntfy.sh
+
+  # Topic to publish to (required when enabled). Treat as a secret on a public
+  # server, or set token. Subscribe to this topic in the ntfy app.
+  topic: my-readyart-admin
+
+  # Optional ntfy access token (tk_...), sent as Authorization: Bearer <token>.
+  # Use with a protected topic / self-hosted access control. Wins over username.
+  # token: tk_mytoken
+
+  # Optional Basic auth (Authorization: Basic base64(user:pass)) for self-hosted
+  # ntfy with user/password access control. Used only when token is unset.
+  # username: phil
+  # password: mypassword
+
+  # Message priority 1 (min) .. 5 (max) (default: 3).
+  priority: 3
+
+  # Which events notify. Options: registration (new key request awaiting
+  # approval), key_add, key_remove, key_ban. Empty list = all.
+  events:
+    - registration
+    - key_add
+    - key_remove
+    - key_ban
+
+  # Optional URL opened when the notification is tapped, e.g. your /admin page.
+  # click_url: https://your-host/admin
