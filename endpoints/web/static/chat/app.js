@@ -1990,7 +1990,8 @@ function assistantMsgHtml(m, isLastAssistant) {
   const isUser = m.role === "user";
   const name = isUser ? "You" : "Assistant";
   // Display-only: assistant replies start clean (drop leading post-think whitespace).
-  const shown = isUser ? m.content : String(m.content || "").replace(/^\s+/, "");
+  let shown = isUser ? m.content : String(m.content || "").replace(/^\s+/, "");
+  if (!isUser && isAnimusModel()) shown = animusParagraphSpacing(shown);
   let bodyHtml = `<div class="md md-assistant">${mdAssistant(displayText(shown))}</div>`;
   if (isUser && m.images && m.images.length) {
     bodyHtml += `<div class="msg-images">${m.images.map((u) => `<img src="${h(u)}" alt="attachment">`).join("")}</div>`;
@@ -2126,10 +2127,31 @@ function assistantBodyHtml(m) {
   return img + renderAssistantHtml(m.content || "");
 }
 
+// Animus (L3.3-70B-Animus-*) emits single newlines between narration paragraphs
+// and speaker lines; other models already space correctly. Gate every spacing
+// normalization to Animus so no other family's rendering changes.
+function isAnimusModel() {
+  const m = S.info && S.info.model;
+  if (!m) return false;
+  return m.family === "animus" || /animus/i.test(m.name || "");
+}
+
+// Display-only: turn single line breaks between prose blocks into blank-line
+// paragraph breaks (Animus). Existing blank lines are preserved; fenced code
+// blocks are passed through untouched.
+function animusParagraphSpacing(text) {
+  const parts = String(text || "").split(/(```[\s\S]*?```)/g);
+  return parts.map((seg, i) =>
+    i % 2 === 1 ? seg : seg.replace(/(?<=\S)\n(?=\S)/g, "\n\n")
+  ).join("");
+}
+
 function renderAssistantHtml(content) {
   // Display-only: drop leading whitespace (the structural post-think-closer
   // space/newlines) so the reply starts clean at the first sentence.
-  let html = P.md(displayText(String(content || "").replace(/^\s+/, "")));
+  let txt = String(content || "").replace(/^\s+/, "");
+  if (isAnimusModel()) txt = animusParagraphSpacing(txt);
+  let html = P.md(displayText(txt));
   html = html.replace(/<strong>([^<]{1,40})<\/strong>(\s*\[([a-zA-Z ]{1,24})\])?/g, (match, name, _br, emo, offset, full) => {
     const c = castByName(name);
     const color = speakerColor(c ? validColor(c.color) : "");

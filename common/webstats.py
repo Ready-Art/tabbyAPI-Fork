@@ -550,6 +550,8 @@ def static_info():
             model_out["family"] = "gemma4"
         elif getattr(c, "is_muse", False):
             model_out["family"] = "muse_glimmer"
+        elif getattr(c, "is_animus", False):
+            model_out["family"] = "animus"
     if card is not None:
         p = card.parameters
         model_out.update(
