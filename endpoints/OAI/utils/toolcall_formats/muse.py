@@ -1,3 +1,4 @@
+import os
 import re
 import json
 from common.logger import xlogger
@@ -46,6 +47,13 @@ _PARAM = re.compile(r'<atem:parameter\s+name="([^"]+)"\s*>(.*?)</atem:parameter>
 _HEADER = re.compile(r"(?:<\|start\|>assistant)?\s*to=([^<]*?)<\|message\|>")
 _CLOSERS = ("<|eom|>", "<|eot|>")
 _CONTENT_RECIPIENTS = ("user", "commentary")
+
+# Opt-in channel diagnostic: EXL2_MUSE_CHANNEL_DBG=1 logs WHICH recipients open/close
+# and body LENGTHS -- never any generated text. Localizes "reply lands in the thought
+# block" without capturing output: if only recipient='self' ever opens, the model never
+# left the thought channel; if 'user' opens but the reply still shows as reasoning, the
+# routing is at fault instead.
+_CHAN_DBG = os.environ.get("EXL2_MUSE_CHANNEL_DBG", "0") == "1"
 
 
 def parse_toolcalls(text: str) -> list[ToolCall]:
@@ -213,6 +221,18 @@ class MuseChannelParser:
         # True once any channel has been opened (or was prefilled open). Bare prose
         # AFTER a channel closes is the answer, not preamble -- see feed().
         self._had_channel = bool(start_in_reasoning or initial_recipient)
+        if _CHAN_DBG:
+            # Proves the parser is in use even when the stream carries NO markers
+            # (a prefilled channel is seeded here, not via _start_channel).
+            print(f"[muse-chan] parser init start_in_reasoning={start_in_reasoning} "
+                  f"initial_recipient={initial_recipient!r}", flush=True)
+        self._dbg_chars = 0
+        self._dbg_opens = 0
+        # Cumulative routed totals (feed + flush). Counting only what flush emits
+        # under-reports: the body is normally streamed during feed().
+        self._dbg_r = 0
+        self._dbg_c = 0
+        self._dbg_t = 0
         if start_in_reasoning:
             self.in_body = True
             self.recipient = "self"
@@ -227,15 +247,25 @@ class MuseChannelParser:
             return
         if self.recipient == "self":
             reasoning_out.append(body)
+            if _CHAN_DBG:
+                self._dbg_r += len(body)
         elif self.recipient in _CONTENT_RECIPIENTS:
             content_out.append(body)
+            if _CHAN_DBG:
+                self._dbg_c += len(body)
         else:
             tool_out.append(body)
+            if _CHAN_DBG:
+                self._dbg_t += len(body)
 
     def _start_channel(self, recipient: str):
         self.recipient = recipient.strip()
         self.in_body = True
         self._had_channel = True
+        if _CHAN_DBG:
+            # Metadata only: which recipient opened. Never any body text.
+            self._dbg_opens += 1
+            print(f"[muse-chan] open recipient={self.recipient!r}", flush=True)
 
     def feed(self, text: str):
         # Work on a LOCAL buffer: `self.buf += text` is an attribute concat, which
@@ -243,6 +273,8 @@ class MuseChannelParser:
         # buffer on every chunk. With a bounded tail that is cheap; keeping it local
         # makes the cost independent of how the attribute is referenced.
         buf = self.buf + text
+        if _CHAN_DBG:
+            self._dbg_chars += len(text)
         reasoning_out: list[str] = []
         content_out: list[str] = []
         tool_out: list[str] = []
@@ -282,6 +314,9 @@ class MuseChannelParser:
             h_idx = hm.start() if hm else -1
 
             if c_idx != -1 and (h_idx == -1 or c_idx <= h_idx):
+                if _CHAN_DBG:
+                    print(f"[muse-chan] close recipient={self.recipient!r} "
+                          f"body_chars={c_idx}", flush=True)
                 self._emit(buf[:c_idx], reasoning_out, content_out, tool_out)
                 buf = buf[c_idx + c_len:]
                 self.in_body = False
@@ -319,6 +354,14 @@ class MuseChannelParser:
                 break
         if self.in_body:
             self._emit(body, reasoning_out, content_out, tool_out)
+        if _CHAN_DBG:
+            # Summary: how much text arrived, how many channel headers were seen, and
+            # where it was routed. opens=0 with reasoning_chars>0 means the model never
+            # left the prefilled thought channel -- no marker ever arrived.
+            print(f"[muse-chan] flush chars={self._dbg_chars} opens={self._dbg_opens} "
+                  f"reasoning_chars={self._dbg_r} content_chars={self._dbg_c} "
+                  f"tool_chars={self._dbg_t} end_in_body={self.in_body} "
+                  f"last_recipient={self.recipient!r}", flush=True)
         self.buf = ""
         self.in_body = False
         self.recipient = None
