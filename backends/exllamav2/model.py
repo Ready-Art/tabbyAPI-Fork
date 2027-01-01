@@ -1005,6 +1005,11 @@ class ExllamaV2Container(BaseModelContainer):
             chunk_size = rounded_chunk_size
         self.config.max_input_len = chunk_size
         self.config.max_attention_size = chunk_size**2
+        # SWA ring depth is bounded by this tile, NOT chunk_size: the ring is allocated
+        # per sliding layer per batch slot (+ idle lineages), so coupling it to chunk_size
+        # made 2048->4096 cost ~2 GiB/rank on Gemma-4. model.forward caps the chunk at
+        # ring - window + 1, so prefill tiles at the tile size instead of truncating.
+        self.config.swa_prefill_tile = unwrap(kwargs.get("swa_prefill_tile"), 2048)
 
         # Set user-configured draft model values
         if self.use_draft_model:
@@ -1644,6 +1649,7 @@ class ExllamaV2Container(BaseModelContainer):
                 max_batch=self.max_batch_size if (
                     self.use_mtp or self.draft_mode == "disabled") else 1,
                 max_input_len=self.config.max_input_len,
+                swa_prefill_tile=self.config.swa_prefill_tile,
             )
             self.tp_group.start()
             self.model = self.tp_group.model

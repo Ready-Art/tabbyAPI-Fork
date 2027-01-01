@@ -339,6 +339,20 @@ class ModelConfig(BaseConfigModel):
         ),
         gt=0,
     )
+    swa_prefill_tile: Optional[int] = Field(
+        2048,
+        description=(
+            "Sliding-window (SWA) prefill tile, in tokens (default: 2048; 0 = legacy).\n"
+            "Bounds the SWA ring depth to sliding_window + this tile, DECOUPLED from "
+            "chunk_size. Prompt ingestion then tiles at this size for SWA models, so "
+            "raising chunk_size no longer grows every sliding layer's KV ring.\n"
+            "Matters on SWA-heavy models (Gemma-4: 50 of 60 layers sliding, one ring per "
+            "batch slot plus per retained idle lineage): chunk_size 2048->4096 otherwise "
+            "adds ~2 GiB of ring KV per rank. 0 restores ring = window + chunk_size.\n"
+            "No effect on models without a sliding window."
+        ),
+        ge=0,
+    )
     output_chunking: Optional[bool] = Field(
         True,
         description=(
