@@ -1635,7 +1635,10 @@ class ExllamaV2Container(BaseModelContainer):
                                  if getattr(self.config.arch.lm, "hc_residual", False)
                                  else "ExLlamaV2Cache_Hybrid") if self.is_hybrid
                 else ("ExLlamaV2Cache_SWA" if self.is_swa else "ExLlamaV2Cache"),
-                max_batch=self.max_batch_size if self.use_mtp else 1,
+                # Multi-batch cache rows for a real MTP drafter OR the no-drafter
+                # (draft_mode: disabled) NullMTPDrafter batch path; otherwise 1.
+                max_batch=self.max_batch_size if (
+                    self.use_mtp or self.draft_mode == "disabled") else 1,
                 max_input_len=self.config.max_input_len,
             )
             self.tp_group.start()
