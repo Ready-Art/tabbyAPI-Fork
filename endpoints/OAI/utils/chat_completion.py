@@ -551,6 +551,7 @@ async def _chat_stream_collector(
     # channel parser routes the whole stream: to=self -> reasoning, to=user/commentary ->
     # content, to=<tool> -> tool call. Disable generic think splitting for Muse.
     is_muse = getattr(mc, "is_muse", False)
+    is_animus = getattr(mc, "is_animus", False)
     use_think = mc.reasoning and bool(mc.reasoning_start_token) and not is_muse
     t_think_start = mc.reasoning_start_token if use_think else None
     t_think_end = mc.reasoning_end_token if use_think else None
@@ -625,7 +626,15 @@ async def _chat_stream_collector(
                             held_whitespace += sub
                             sub = ""
                         else:
-                            sub = held_whitespace + sub
+                            # Animus emits TWO structural newlines after the think
+                            # closer; the chat template owns that boundary (it trims
+                            # content and re-adds "\n\n" when rendering history).
+                            # Carrying the held whitespace into content too doubles
+                            # the boundary and drifts paragraph spacing, so drop it
+                            # and start the reply clean at the first sentence. Other
+                            # families keep the hold-and-flush behavior unchanged.
+                            if not is_animus:
+                                sub = held_whitespace + sub
                             held_whitespace = ""
                             post_reasoning_whitespace = False
                     if muse_parser is not None:
