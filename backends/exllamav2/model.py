@@ -295,6 +295,7 @@ class ExllamaV2Container(BaseModelContainer):
         draft_args = unwrap(kwargs.get("draft_model"), {})
         draft_model_name = draft_args.get("draft_model_name")
         draft_mode = unwrap(draft_args.get("draft_mode"), "model")
+        self.draft_mode = draft_mode
 
         # Fork speculative drafting (ReadyArt fork): the Gemma-4 MTP assistant
         # (cross-attends to the target's K/V), a DFlash block-diffusion drafter
@@ -760,7 +761,10 @@ class ExllamaV2Container(BaseModelContainer):
         # Set max batch size to the config override
         self.max_batch_size = unwrap(kwargs.get("max_batch_size"))
         if self.fork_mode:
-            if self.tp_backend == "mp" and self.use_mtp:
+            # MP multi-batch works with a real drafter (MTP) OR with no drafter
+            # (draft_mode: disabled) via the weightless NullMTPDrafter (decode-only
+            # W=0 rounds + per-slot prompt cache, no draft VRAM).
+            if self.tp_backend == "mp" and (self.use_mtp or self.draft_mode == "disabled"):
                 # MP + MTP supports slot-based multi-batch: one cache row per concurrent
                 # job, batched graphed verify rounds, per-slot prompt cache. VRAM scales
                 # linearly (KV cache + MTP shadow per row), so the default stays 1 and
@@ -826,13 +830,18 @@ class ExllamaV2Container(BaseModelContainer):
                   and os.environ.get("EXL2_PROMPT_V2", "1") != "0")
         if self.prompt_cache_offload or self.prompt_cache_disk_path or _v2_on:
             _hc_off = getattr(self.config.arch.lm, "hc_residual", False)
-            if not (self.tp_backend == "mp" and self.use_mtp
-                    and (not self.use_builtin_mtp or not _hc_off)):
+            # Cold tiers ride the MP slot scheduler: either a real MTP drafter, or
+            # no drafter (draft_mode: disabled) with multi-batch via the weightless
+            # NullMTPDrafter (decode-only W=0; target KV still cached per slot).
+            _mtp_ok = self.use_mtp and (not self.use_builtin_mtp or not _hc_off)
+            _null_ok = self.draft_mode == "disabled" and (self.max_batch_size or 1) > 1
+            if not (self.tp_backend == "mp" and (_mtp_ok or _null_ok)):
                 xlogger.warning(
                     "prompt_cache_offload / prompt_cache_disk_path / "
                     "prompt_cache_v2_* require the mp "
-                    "tensor-parallel backend with MTP drafting (Qwen4-Exp "
-                    "built-in MTP is not supported). Disabling the cold tiers."
+                    "tensor-parallel backend with MTP drafting (or draft_mode: "
+                    "disabled + max_batch_size>1 for the no-drafter batch path; "
+                    "Qwen4-Exp built-in MTP is not supported). Disabling the cold tiers."
                 )
                 self.prompt_cache_offload = False
                 self.prompt_cache_disk_path = ""
@@ -1919,11 +1928,9 @@ class ExllamaV2Container(BaseModelContainer):
             # saves/restores target KV. No weights, no draft KV -> no VRAM cost. Only
             # when MP + multi-batch + a prompt-cache tier are configured; otherwise the
             # plain sequential path is unchanged.
-            _pc_on = bool(self.prompt_cache_offload) or (
-                bool(self.prompt_cache_v2_metadata_path)
-                and bool(self.prompt_cache_v2_data_path))
-            if (self.tp_group is not None and (self.max_batch_size or 1) > 1
-                    and _pc_on and BuiltinMTPMPAdapter is not None):
+            if (self.draft_mode == "disabled" and self.tp_group is not None
+                    and (self.max_batch_size or 1) > 1
+                    and BuiltinMTPMPAdapter is not None):
                 try:
                     from exllamav2.mtp_builtin_mp import NullMTPDrafter
                     _null = NullMTPDrafter(self.config.hidden_size)
