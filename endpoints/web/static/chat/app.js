@@ -2465,6 +2465,13 @@ function buildRequest(chat, chars, pers, books, castNote = "", castFix = "", kbN
   if (slop.length) body.ban_slop = slop;
   if (s.reasoningEffort && s.reasoningEffort !== "auto") body.reasoning_effort = s.reasoningEffort;
   if (s.reasoningBudget > 0) body.reasoning_budget_tokens = s.reasoningBudget;
+  // Thinking OFF: the server force-injects the reasoning opener on every Muse
+  // generation, gated on template_vars.enable_thinking (default true). Sending false
+  // skips that injection so the model answers directly -- reasoning_effort "none"
+  // does NOT do this (Muse aliases none -> low).
+  if (s.enableThinking === false) {
+    body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
+  }
   if (s.logprobs) {
     body.logprobs = Math.max(1, s.topLogprobs || 3);
     body.top_logprobs = Math.max(1, s.topLogprobs || 3);
@@ -2854,6 +2861,13 @@ function buildAssistantRequest(chat, tools, kbNote = "", kbSystem = "") {
   if (slop.length) body.ban_slop = slop;
   if (s.reasoningEffort && s.reasoningEffort !== "auto") body.reasoning_effort = s.reasoningEffort;
   if (s.reasoningBudget > 0) body.reasoning_budget_tokens = s.reasoningBudget;
+  // Thinking OFF: the server force-injects the reasoning opener on every Muse
+  // generation, gated on template_vars.enable_thinking (default true). Sending false
+  // skips that injection so the model answers directly -- reasoning_effort "none"
+  // does NOT do this (Muse aliases none -> low).
+  if (s.enableThinking === false) {
+    body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
+  }
   if (s.logprobs) {
     body.logprobs = Math.max(1, s.topLogprobs || 3);
     body.top_logprobs = Math.max(1, s.topLogprobs || 3);
@@ -7120,6 +7134,8 @@ function panelAdvanced() {
     <select data-set="reasoningEffort">
       ${["auto", "none", "minimal", "low", "medium", "high", "xhigh"].map((e) => `<option ${s.reasoningEffort === e ? "selected" : ""}>${e}</option>`).join("")}
     </select>
+    <label class="check"><input type="checkbox" data-set="enableThinking" ${s.enableThinking !== false ? "checked" : ""}> Enable thinking</label>
+    <p class="dim small">Off sends <span class="mono">chat_template_kwargs.enable_thinking=false</span>, which stops the server force-opening the thought channel so the model answers directly. Use for tunes that think but never emit a reply. Note <span class="mono">reasoning_effort: none</span> does NOT disable thinking on Muse (it aliases to low).</p>
     <div class="grid2"><div><label>Reasoning budget tokens (0 = server default)</label><input type="number" data-set="reasoningBudget" data-num="1" min="0" value="${s.reasoningBudget || 0}"></div></div>
     <h4>Macros & commands</h4>
     <label class="check"><input type="checkbox" data-set="macrosCommandsEnabled" ${s.macrosCommandsEnabled !== false ? "checked" : ""}> Enable template macros, slash commands &amp; /btw side chat</label>

@@ -488,6 +488,8 @@ export function defaultChatSettings() {
     displayRules: [],
     plainAsterisks: false, // opt-in, DISPLAY-ONLY: render *narration* as plain text (Rules tab)
     reasoningEffort: "medium",
+    enableThinking: true, // off sends chat_template_kwargs.enable_thinking=false (stops the
+                          // server force-opening the thought channel; Muse aliases effort none->low)
     reasoningBudget: 0,
     logprobs: false,
     topLogprobs: 3,
@@ -537,6 +539,8 @@ export function defaultAssistantSettings() {
     displayRules: [],
     plainAsterisks: false, // opt-in, DISPLAY-ONLY: render *narration* as plain text (Rules tab)
     reasoningEffort: "medium",
+    enableThinking: true, // off sends chat_template_kwargs.enable_thinking=false (stops the
+                          // server force-opening the thought channel; Muse aliases effort none->low)
     reasoningBudget: 0,
     logprobs: false,
     topLogprobs: 3,
