@@ -33,6 +33,7 @@ Options (all under `beavernet:`):
 | `auto_register` | true | Select the loaded model automatically; re-checks every 60 s so model swaps stay in step. |
 | `listed` | false | Register as publicly callable. Leave off while developing; listing is your choice. |
 | `max_reprocess_tokens` | 0 | BeaverNet-only full-reprocess cap (0 = fall back to `model.max_reprocess_tokens`). From-scratch prefills over the cap are rejected for agent-routed requests only; partial reuse/continuations never gated. |
+| `max_seq_len` | 0 | BeaverNet-only total-context limit (prompt + generation), **unified K/V cache only** (`model.unified_kv_cache`). 0 = use `model.max_seq_len`. When > 0, agent-routed lineages draw from the *same* shared pool but are capped at this depth — they allocate fewer pages and can't crowd out your main slots' full context (no extra VRAM). Over-cap prompts are rejected (HTTP 400 `context_length_exceeded`); generation is clamped to fit. Main slots keep `model.max_seq_len`. |
 | `new_upstream` | false | Always create a new upstream instead of reattaching (use if the upstream is connected from another machine). |
 
 How it works and what it can touch:
