@@ -2055,6 +2055,7 @@ class ExllamaV2Container(BaseModelContainer):
                 gc.collect()
 
             # Create new generator
+            from common.tabby_config import config as _tabby_cfg
             if self.fork_mode:
                 # Fork TP/MTP paths: streaming-generator-based async wrapper
                 # (single job at a time), see backends/exllamav2/fork_generator.py
@@ -2084,6 +2085,7 @@ class ExllamaV2Container(BaseModelContainer):
                     reprocess_max_wait_ms=self.reprocess_max_wait_ms,
                     max_reprocess_tokens=self.max_reprocess_tokens,
                     priority_preempt=self.priority_preempt,
+                    bn_max_inflight=int(getattr(_tabby_cfg.beavernet, "max_inflight", 0) or 0),
                 )
             else:
                 self.generator = ExLlamaV2DynamicGeneratorAsync(
@@ -3194,6 +3196,9 @@ class ExllamaV2Container(BaseModelContainer):
             # hashed authenticated API key (per-key isolation), else "" (shared).
             from common.auth import current_source, effective_cache_salt
             job_kwargs["cache_salt"] = effective_cache_salt(getattr(params, "cache_salt", None))
+            # BeaverNet-routed requests are subject to the BeaverNet-only inflight
+            # cap + local-reserve admission (never the reverse). Travels on the job.
+            job_kwargs["is_beavernet"] = (current_source.get() == "beavernet")
             # Best-effort auxiliary one-shot passes (/chat bookkeeping/choices/etc.)
             # are exempt from the reprocess-abuse strike/hold (bounded re-render).
             job_kwargs["aux_pass"] = bool(getattr(params, "aux_pass", False))

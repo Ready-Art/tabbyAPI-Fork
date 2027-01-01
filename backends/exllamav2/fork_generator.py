@@ -1646,6 +1646,7 @@ class ExLlamaV2ForkGeneratorAsync:
         reprocess_max_wait_ms: int = 120000,
         max_reprocess_tokens: int = 0,
         priority_preempt: bool = False,
+        bn_max_inflight: int = 0,
     ):
         self.tokenizer = tokenizer
         # Append-only prompt cache (MP MTP): token ids whose K/V is live in the cache.
@@ -1873,6 +1874,19 @@ class ExLlamaV2ForkGeneratorAsync:
         # for the Retry-After estimate on the single-job path.
         self._admission_reservations = {}
         self._scalar_progress = None
+        # BeaverNet-only concurrency cap (beavernet.max_inflight): agent-routed
+        # requests get their own inflight budget AND may only use batch capacity
+        # beyond a local reserve, so public BeaverNet traffic can never starve
+        # local slots (the "beavernet rate limits applying to me" 429). 0 = off
+        # (BeaverNet shares the generic gate exactly as before).
+        self._bn_max_inflight = max(0, int(bn_max_inflight))
+        # BeaverNet may occupy at most this many slots -- min(max_inflight,
+        # max_batch-1) so at least one slot is ALWAYS free for local traffic.
+        # (With max_batch==1 this is 0: BeaverNet cannot share a single slot, so
+        # use max_batch_size>=2 to serve BeaverNet alongside local requests.)
+        self._bn_cap = (min(self._bn_max_inflight, self.max_batch - 1)
+                        if self._bn_max_inflight > 0 else 0)
+        self._bn_reservations = {}
         if self.max_batch > 1:
             import queue as _thread_queue
             self._bq = _thread_queue.Queue()
@@ -1965,6 +1979,12 @@ class ExLlamaV2ForkGeneratorAsync:
                     self._admission_reservations.pop(base, None)
                 else:
                     self._admission_reservations[base] = (rec[0], rec[1] - 1)
+            brec = self._bn_reservations.get(base)
+            if brec is not None:
+                if brec[1] <= 1:
+                    self._bn_reservations.pop(base, None)
+                else:
+                    self._bn_reservations[base] = (brec[0], brec[1] - 1)
         if self.max_batch > 1:
             self._bq.put_nowait(job)
         else:
@@ -2005,6 +2025,9 @@ class ExLlamaV2ForkGeneratorAsync:
         self._admission_reservations = {
             k: v for k, v in self._admission_reservations.items() if v[0] > now
         }
+        self._bn_reservations = {
+            k: v for k, v in self._bn_reservations.items() if v[0] > now
+        }
 
     def _busy_count(self):
         if self.max_batch > 1:
@@ -2021,21 +2044,58 @@ class ExLlamaV2ForkGeneratorAsync:
             busy += self._queue.qsize()
         return busy
 
-    def try_reserve(self, request_id, count: int = 1) -> bool:
+    def _bn_busy_count(self):
+        """Busy + queued BeaverNet jobs (job.is_beavernet), for the BeaverNet-only
+        inflight cap. Scans active slots / the scalar job and the pending queue."""
+        n = 0
+        if self.max_batch > 1:
+            for s in self._batch_slots:
+                j = s.job
+                if j is not None and getattr(j, "is_beavernet", False):
+                    n += 1
+            with self._bq.mutex:
+                n += sum(1 for j in list(self._bq.queue)
+                         if getattr(j, "is_beavernet", False))
+        else:
+            j = self._current_job
+            if (j is not None and not getattr(j, "_finished", False)
+                    and getattr(j, "is_beavernet", False)):
+                n += 1
+            with self._queue.mutex:
+                n += sum(1 for j in list(self._queue.queue)
+                         if getattr(j, "is_beavernet", False))
+        return n
+
+    def try_reserve(self, request_id, count: int = 1, is_beavernet: bool = False) -> bool:
         """Reserve capacity before generation starts. False when the batch is
         full -- the endpoint answers 429 + Retry-After immediately instead of
-        queueing the request behind a full batch."""
+        queueing the request behind a full batch.
+
+        BeaverNet-routed requests (is_beavernet) are additionally capped at
+        beavernet.max_inflight concurrent AND may only use capacity beyond the
+        local reserve, so public BeaverNet traffic never starves local slots.
+        Local requests use the full batch capacity, unaffected by the BeaverNet
+        cap."""
         self._purge_reservations()
         if self._closed:
             return False
         pending = sum(v[1] for v in self._admission_reservations.values())
-        if self._busy_count() + pending + count > self.max_batch:
+        total = self._busy_count() + pending
+        if is_beavernet and self._bn_max_inflight > 0:
+            bn_pending = sum(v[1] for v in self._bn_reservations.values())
+            if self._bn_busy_count() + bn_pending + count > self._bn_cap:
+                return False
+            if total + count > self.max_batch:
+                return False
+            self._bn_reservations[request_id] = (time.monotonic() + 30.0, count)
+        elif total + count > self.max_batch:
             return False
         self._admission_reservations[request_id] = (time.monotonic() + 30.0, count)
         return True
 
     def release_reservation(self, request_id):
         self._admission_reservations.pop(request_id, None)
+        self._bn_reservations.pop(request_id, None)
 
     def retry_after_seconds(self) -> int:
         """Estimate when the first slot frees: soonest remaining generation among
@@ -5130,6 +5190,9 @@ class ExLlamaV2ForkJobAsync:
         # only; 0 = main cache depth). Bounds prompt + generation so the lineage
         # draws no more than this many tokens of pages from the shared pool.
         self.max_context_tokens = max(0, int(kwargs.get("max_context_tokens", 0) or 0))
+        # BeaverNet-routed request (current_source at creation): subject to the
+        # BeaverNet-only inflight cap + local-reserve admission, never the reverse.
+        self.is_beavernet = bool(kwargs.get("is_beavernet", False))
         # Best-effort auxiliary one-shot pass (/chat bookkeeping/choices/title/etc.):
         # exempt from reprocess-abuse strikes/hold — a bounded transcript re-render
         # every turn is by design, not cache-dodging abuse.

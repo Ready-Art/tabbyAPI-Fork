@@ -58,7 +58,9 @@ def _reserve_capacity(request: Request, n_jobs: int):
     fork_gen = getattr(model.container, "generator", None)
     if fork_gen is None or not hasattr(fork_gen, "try_reserve"):
         return None
-    if not fork_gen.try_reserve(request.state.id, n_jobs):
+    from common.auth import current_source
+    _is_bn = current_source.get() == "beavernet"
+    if not fork_gen.try_reserve(request.state.id, n_jobs, is_beavernet=_is_bn):
         raise HTTPException(
             status_code=429,
             detail="Server batch capacity is full. Retry after the delay given in Retry-After.",
