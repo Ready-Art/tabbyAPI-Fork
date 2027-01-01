@@ -2402,7 +2402,7 @@ class ExLlamaV2ForkGeneratorAsync:
             self.tp_group.set_row_lora(row, getattr(job, "lora_id", 0))
             self._batch_slots[row].cached_lora = getattr(job, "lora_id", 0)
             self._batch_slots[row].cached_salt = getattr(job, "cache_salt", "") or ""
-            depth = self.tp_group.cache.max_seq_len
+            depth = self._job_depth(job)
             cap = max(0, depth - job.input_ids.shape[-1] - 1)
             if job.max_new_tokens > cap:
                 job.max_new_tokens = cap
@@ -2415,7 +2415,7 @@ class ExLlamaV2ForkGeneratorAsync:
             self.tp_group.set_row_lora(0, getattr(job, "lora_id", 0))
             self._cached_lora = getattr(job, "lora_id", 0)
             self._cached_salt = getattr(job, "cache_salt", "") or ""
-            depth = self.tp_group.cache.max_seq_len
+            depth = self._job_depth(job)
             cap = max(0, depth - job.input_ids.shape[-1] - 1)
             if job.max_new_tokens > cap:
                 job.max_new_tokens = cap
@@ -2587,6 +2587,16 @@ class ExLlamaV2ForkGeneratorAsync:
             return cache.seq_lens[r]
         pg.mtp_gdn_trim(clen)
         return cache.current_seq_len
+
+    def _job_depth(self, job):
+        """Effective per-sequence context depth for a job: the cache's max_seq_len,
+        tightened by the job's BeaverNet separate context limit (max_context_tokens)
+        when set. Bounds generation so prompt + new tokens stays within the cap and
+        the lineage draws no more than that many tokens of pages from the shared
+        unified pool (no extra VRAM). 0 / unset = full cache depth."""
+        depth = self.tp_group.cache.max_seq_len
+        jcap = getattr(job, "max_context_tokens", 0) or 0
+        return min(depth, jcap) if jcap > 0 else depth
 
     def _reprocess_gate(self, n_prompt, why=None, job=None):
         """Hard full-prefill cap (max_reprocess_tokens, default 0 = off).
@@ -3184,7 +3194,7 @@ class ExLlamaV2ForkGeneratorAsync:
         # a verify round writes W extra rows past the current position, so an
         # uncapped client max_tokens larger than the remaining depth would push
         # current_seq_len past max_seq_len and desync the incremental gather.
-        depth = pg.cache.max_seq_len
+        depth = self._job_depth(job)
         cap = max(0, depth - n_prompt - self.mtp_window)
         if job.max_new_tokens > cap:
             xlogger.info(
@@ -4746,7 +4756,7 @@ class ExLlamaV2ForkGeneratorAsync:
             self._finish(job, "abort", 0, "", time_start, time_prefill, time_start)
             return
         # Bound generation by cache depth (verify writes W extra rows past position).
-        depth = pg.cache.max_seq_len
+        depth = self._job_depth(job)
         cap = max(0, depth - n_prompt - self.mtp_window)
         if job.max_new_tokens > cap:
             xlogger.info(
@@ -5116,6 +5126,10 @@ class ExLlamaV2ForkJobAsync:
         self.cache_salt = str(kwargs.get("cache_salt", "") or "")
         # Per-job full-reprocess cap (BeaverNet jobs only; 0 = global).
         self.max_reprocess_tokens = max(0, int(kwargs.get("max_reprocess_tokens", 0) or 0))
+        # Per-job total-context cap (BeaverNet separate context limit, unified pool
+        # only; 0 = main cache depth). Bounds prompt + generation so the lineage
+        # draws no more than this many tokens of pages from the shared pool.
+        self.max_context_tokens = max(0, int(kwargs.get("max_context_tokens", 0) or 0))
         # Best-effort auxiliary one-shot pass (/chat bookkeeping/choices/title/etc.):
         # exempt from reprocess-abuse strikes/hold — a bounded transcript re-render
         # every turn is by design, not cache-dodging abuse.

@@ -3068,22 +3068,39 @@ class ExllamaV2Container(BaseModelContainer):
         # The second index will be the negative prompt if CFG is enabled
         negative_context_len = input_ids[1].size(dim=-1) if negative_prompt else 0
 
-        # Automatically set max_tokens to fill up the context
-        max_tokens = unwrap(params.max_tokens, 0)
-        if max_tokens <= 0:
-            max_tokens = self.config.max_seq_len - max(context_len, negative_context_len)
-
         # Determine if the negative context or the context length is bigger
         context_to_check = max(negative_context_len, context_len)
 
-        # Check total length of prompt against max context length
-        if context_to_check > self.config.max_seq_len:
-            preamble = "Negative prompt" if negative_context_len > context_len else "Prompt"
+        # BeaverNet separate context limit (unified paged pool ONLY): BeaverNet
+        # lineages draw from the SAME shared pool but are capped at this depth, so
+        # they allocate fewer pages and cannot crowd out the main slots' full
+        # context — no extra VRAM. 0 / non-paged / non-BeaverNet = main limit.
+        _bn_ctx_cap = 0
+        if getattr(self.cache, "paged", False):
+            from common.auth import current_source
+            if current_source.get() == "beavernet":
+                from common.tabby_config import config as _tabby_config
+                _bn_ctx_cap = int(getattr(_tabby_config.beavernet, "max_seq_len", 0) or 0)
+        _eff_max_seq = (min(self.config.max_seq_len, _bn_ctx_cap)
+                        if _bn_ctx_cap > 0 else self.config.max_seq_len)
 
+        # Automatically set max_tokens to fill up the context
+        max_tokens = unwrap(params.max_tokens, 0)
+        if max_tokens <= 0:
+            max_tokens = _eff_max_seq - context_to_check
+
+        # Check total length of prompt against the effective max context length
+        if context_to_check > _eff_max_seq:
+            preamble = "Negative prompt" if negative_context_len > context_len else "Prompt"
+            _cap_src = " (BeaverNet context limit)" if _bn_ctx_cap > 0 else ""
             raise ContextLengthExceededError(
                 f"{preamble} length {context_to_check} exceeds the available context size "
-                f"of {self.config.max_seq_len} tokens"
+                f"of {_eff_max_seq} tokens{_cap_src}"
             )
+        # BeaverNet: clamp generation so prompt + new tokens stays within the cap
+        # (the lineage never allocates more than _eff_max_seq tokens of pool pages).
+        if _bn_ctx_cap > 0 and max_tokens > _eff_max_seq - context_to_check:
+            max_tokens = max(0, _eff_max_seq - context_to_check)
 
         # Per-key abuse limits (ReadyArt): prompt-context cap + generation-length
         # cap. Explicit max_tokens above the key's cap is rejected; auto-filled
@@ -3189,6 +3206,11 @@ class ExllamaV2Container(BaseModelContainer):
                 _bn_cap = getattr(_tabby_config.beavernet, "max_reprocess_tokens", 0) or 0
                 if _bn_cap > 0:
                     job_kwargs["max_reprocess_tokens"] = int(_bn_cap)
+                # Separate context depth (unified pool only): carries the effective
+                # limit so the generator's generation cap keeps prompt + new tokens
+                # within it on continuations too. 0 = main limit (no per-job cap).
+                if _bn_ctx_cap > 0:
+                    job_kwargs["max_context_tokens"] = int(_eff_max_seq)
         job = job_cls(self.generator, **job_kwargs)
         await disconnect_handler.add_cleanup_task(id(job), job.cancel, ())
 

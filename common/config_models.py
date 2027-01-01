@@ -1780,6 +1780,22 @@ class BeavernetConfig(BaseConfigModel):
             "Captured per job in model.py; enforced by _reprocess_gate."
         ),
     )
+    max_seq_len: Optional[int] = Field(
+        0,
+        ge=0,
+        description=(
+            "Separate total-context limit (prompt + generation) for requests "
+            "routed by the BeaverNet agent (default: 0 = use model.max_seq_len). "
+            "ONLY applies with the unified K/V cache (model.unified_kv_cache): "
+            "BeaverNet lineages draw from the SAME shared pool but are capped at "
+            "this depth, so they allocate fewer pages and cannot crowd out the "
+            "main slots' full context — no extra VRAM. A BeaverNet prompt longer "
+            "than this is rejected with HTTP 400 (context_length_exceeded); "
+            "generation is clamped so prompt + new tokens stays within the limit. "
+            "Main (non-BeaverNet) slots keep model.max_seq_len. Captured per job "
+            "in model.py; enforced at request validation + the generation cap."
+        ),
+    )
     new_upstream: Optional[bool] = Field(
         False,
         description=(
