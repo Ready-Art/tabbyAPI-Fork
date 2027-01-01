@@ -5039,7 +5039,14 @@ function startReplyImage(chat) {
       if (target && !target.sceneImage) {
         target.sceneImage = asset.id;
         await store.put("chats", c);
-        if (S.chat && S.chat.id === chatId) renderMessages();
+        if (S.chat && S.chat.id === chatId) {
+          renderMessages();
+          // The image sits above the reply text; renderMessages scrolls to the
+          // bottom, which can leave it off-screen above. Bring it into view so
+          // it is actually seen (minimal scroll — no-op if already visible).
+          const imgEl = document.querySelector(`.msg[data-id="${target.id}"] .msg-scene-img`);
+          if (imgEl) imgEl.scrollIntoView({ block: "nearest" });
+        }
       }
     } catch (e) {
       toast("Reply image: " + api.featureNotice(e), "warn");
