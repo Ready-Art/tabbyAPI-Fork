@@ -29,7 +29,7 @@ Options (all under `beavernet:`):
 | `enable` | false | Sharing on/off. Off = no connection is made. |
 | `api_key` | — | Your account key. Only ever sent in the connection handshake, never in a URL. |
 | `url` | `wss://net.beaverai.org/v1/agent` | Agent endpoint (override for testing only). |
-| `max_inflight` | 8 | Requests BeaverNet may have in flight (1–64). Beyond batch capacity, requests queue inside tabbyAPI as usual. |
+| `max_inflight` | 8 | Requests BeaverNet may have in flight (1–64). Enforced **locally** as a BeaverNet-only admission cap: agent-routed jobs are limited to `min(max_inflight, max_batch_size-1)` concurrent, so at least one batch slot is always free for your local requests — public BeaverNet traffic can't starve you (needs `max_batch_size>=2` to serve BeaverNet alongside local). Beyond capacity, requests queue inside tabbyAPI as usual. |
 | `auto_register` | true | Select the loaded model automatically; re-checks every 60 s so model swaps stay in step. |
 | `listed` | false | Register as publicly callable. Leave off while developing; listing is your choice. |
 | `max_reprocess_tokens` | 0 | BeaverNet-only full-reprocess cap (0 = fall back to `model.max_reprocess_tokens`). From-scratch prefills over the cap are rejected for agent-routed requests only; partial reuse/continuations never gated. |
