@@ -2939,6 +2939,12 @@ class ExllamaV2Container(BaseModelContainer):
                 # answer recipient is "user" (end_turn), so this is the canonical
                 # header the model would have emitted itself.
                 gen_settings.reasoning_answer_tag = "<|start|>assistant to=user<|message|>"
+                # Turn-end EOS ids: if the thought closes and the model emits one of
+                # these BEFORE opening an answer channel, it is ending the turn with
+                # an empty reply (medium-effort "thinks then <|eot|>"). The budget
+                # hook's answer-guard forces the answer opener instead. Muse EOS set
+                # is [<|end_of_text|> 200001, <|eot|> 200008]; <|eom|> is NOT EOS.
+                gen_settings.reasoning_turn_end_ids = list(self.tokenizer.eos_token_ids)
             # Count from the first token when the prompt already opened the channel
             # (template prefill / force_thought_block), else wait for the opener.
             _tail = prompt.rstrip()
