@@ -2120,7 +2120,7 @@ function speakerColor(color) {
 
 // Assistant body = optional per-reply scene illustration + the reply text.
 // The image is display-only (asset id on the message); it never enters the
-// prompt — buildMessages sends assistant content only.
+// prompt — buildMessages sends assistant content + reasoning_content (the thought).
 function sceneImgHtml(m) {
   const url = m && m.sceneImage ? sceneImgCache.get(m.sceneImage) : null;
   return url ? `<div class="msg-scene-img"><img src="${h(url)}" alt="Scene illustration"></div>` : "";

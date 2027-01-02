@@ -283,6 +283,14 @@ export function buildMessages(chat, characters, persona, books, kbSystem = "", t
   for (const msg of chat.messages) {
     if (msg.role === "assistant") {
       const out = { role: "assistant", content: msg.content || "" };
+      // Carry the thought back as reasoning_content so the server renders the FULL
+      // to=self(thought)<|eom|> -> to=user(answer)<|eot|> transition in history.
+      // Content-only history strips that transition; with the Muse forced to=self
+      // opener, turn 2+ then thinks but never closes the thought / opens to=user, so
+      // the answer stays in the thought channel ("thinking works, no reply"). The
+      // real thought gives the model the transition exemplar to imitate. (Distinct
+      // from the server's removed EMPTY-thought restore, which taught empty thinking.)
+      if (msg.reasoning) out.reasoning_content = msg.reasoning;
       msgs.push(out);
     } else if (msg.images && msg.images.length) {
       const parts = [];
