@@ -13,9 +13,9 @@
 // Roleplay and coding/assistant libraries are separated by record.mode; nothing
 // crosses between modes. Documents come from local upload/paste only.
 
-import { cosine, chunkText } from "./prompt.js";
-import * as api from "./api.js";
-import { put } from "./store.js";
+import { cosine, chunkText } from "./prompt.js?v=20270102b";
+import * as api from "./api.js?v=20270102b";
+import { put } from "./store.js?v=20270102b";
 
 export const KB_DEFAULTS = {
   kbSemantic: true,     // semantic retrieval for non-fullContext docs

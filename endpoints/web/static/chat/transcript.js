@@ -4,8 +4,8 @@
 // markdown-rendered path is mdAssistant (itself escape-first); everything
 // else goes through esc().
 
-import { mdAssistant } from "./markdown.js";
-import { esc } from "./highlight.js";
+import { mdAssistant } from "./markdown.js?v=20270102b";
+import { esc } from "./highlight.js?v=20270102b";
 
 const tsFmt = (ts) => (ts ? new Date(ts).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "");
 

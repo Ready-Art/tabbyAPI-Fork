@@ -4,7 +4,7 @@
 // parsers and the line-buffer ANSI→HTML renderer below are retained as general
 // utilities (and for tests); TERM_KEYS drives the panel's touch helper keys.
 
-import { mcpJson } from "./assistant.js";
+import { mcpJson } from "./assistant.js?v=20270102b";
 
 // manage_terminal view → {terminals:[{session_id,command}], session_id, output}.
 export function parseTerminalView(content) {

@@ -1,6 +1,6 @@
 // Roleplay Chat — same-origin API client. No external services, ever.
 
-import { openApiToTools, buildRequest, normalizeRestBase } from "./openterminal.js";
+import { openApiToTools, buildRequest, normalizeRestBase } from "./openterminal.js?v=20270102b";
 
 let KEY = null;
 

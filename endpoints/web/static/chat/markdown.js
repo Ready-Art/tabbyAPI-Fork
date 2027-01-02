@@ -4,7 +4,7 @@
 // highlighting (highlight.js) and a copy button (bound by app.js via event
 // delegation on .code-copy). No raw HTML path exists.
 
-import { highlight, resolveLang, esc } from "./highlight.js";
+import { highlight, resolveLang, esc } from "./highlight.js?v=20270102b";
 
 const CODE_MARK = "\u0000";
 const INLINE_MARK = "\u0001";

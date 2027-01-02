@@ -6,22 +6,22 @@
 // by an append-only history. Lore activations are permanent inline messages
 // (never moved/removed), so every normal turn only appends.
 
-import { get, put } from "./store.js";
-import * as api from "./api.js";
-import { breakthroughActive } from "./persona.js";
-import { cyoaTotals, gachaCardLines } from "./chargen.js";
-import { expandMacros } from "./macros.js";
-import { isekaiSystemBlock } from "./isekai.js";
-import { gamerSystemBlock } from "./gamer.js";
-import { reputationSystemBlock } from "./reputation.js";
+import { get, put } from "./store.js?v=20270102b";
+import * as api from "./api.js?v=20270102b";
+import { breakthroughActive } from "./persona.js?v=20270102b";
+import { cyoaTotals, gachaCardLines } from "./chargen.js?v=20270102b";
+import { expandMacros } from "./macros.js?v=20270102b";
+import { isekaiSystemBlock } from "./isekai.js?v=20270102b";
+import { gamerSystemBlock } from "./gamer.js?v=20270102b";
+import { reputationSystemBlock } from "./reputation.js?v=20270102b";
 
 // Ephemeral isekai state note (depth0) — the mutable reveal/identity/goal
 // state, never in the stable system prefix (see isekai.js for the contract).
-export { isekaiStateNote as isekaiNote } from "./isekai.js";
+export { isekaiStateNote as isekaiNote } from "./isekai.js?v=20270102b";
 // Ephemeral Gamer state note (depth0) — level/XP/skills/announcement.
-export { gamerStateNote as gamerNote } from "./gamer.js";
+export { gamerStateNote as gamerNote } from "./gamer.js?v=20270102b";
 // Ephemeral reputation state note (depth0) — the current standings.
-export { reputationStateNote as reputationNote } from "./reputation.js";
+export { reputationStateNote as reputationNote } from "./reputation.js?v=20270102b";
 
 export const DEFAULT_NARRATION = `<entry title="constraints">
 - **Role:** Narrator and NPC Controller.

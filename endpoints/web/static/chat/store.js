@@ -2,7 +2,7 @@
 // Everything lives in IndexedDB, namespaced by SHA-256(api key). The server
 // never stores chat content; a different key sees a different namespace.
 
-import { randomSeedInt } from "./chargen.js";
+import { randomSeedInt } from "./chargen.js?v=20270102b";
 
 const DB_NAME = "rpchat";
 const DB_VERSION = 2;

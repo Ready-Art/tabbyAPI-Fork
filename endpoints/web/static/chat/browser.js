@@ -2,7 +2,7 @@
 // Parses manage_browser results (tab list / page snapshot / screenshot).
 // The panel drives create/screenshot/view/delete through the MCP bridge.
 
-import { mcpJson, toolResultImages } from "./assistant.js";
+import { mcpJson, toolResultImages } from "./assistant.js?v=20270102b";
 
 // manage_browser view → {tabs:[{session_id,url,title,active}], url, title, tree}.
 export function parseBrowserView(content) {

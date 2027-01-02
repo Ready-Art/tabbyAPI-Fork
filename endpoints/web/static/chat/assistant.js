@@ -13,10 +13,10 @@
 // tool_calls followed by role:"tool" results. Dangling calls (a stopped
 // agent loop) get synthetic "(cancelled)" results so the prompt stays valid.
 
-import { uid } from "./store.js";
-import { expandMacros } from "./macros.js";
+import { uid } from "./store.js?v=20270102b";
+import { expandMacros } from "./macros.js?v=20270102b";
 
-export { defaultAssistantSettings } from "./store.js";
+export { defaultAssistantSettings } from "./store.js?v=20270102b";
 
 export const DEFAULT_ASSISTANT_SYSTEM =
   "You are a helpful, precise assistant. Answer general questions clearly and directly. " +

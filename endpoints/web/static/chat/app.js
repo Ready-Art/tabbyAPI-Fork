@@ -1,32 +1,32 @@
 // Roleplay Chat — UI application. Vanilla ES modules, same-origin API only.
 // All state lives in the browser (IndexedDB, per-key namespace).
 
-import * as store from "./store.js";
-import * as api from "./api.js";
-import * as P from "./prompt.js";
-import * as M from "./media.js";
-import * as C from "./cast.js";
-import * as PB from "./persona.js";
-import * as CG from "./chargen.js";
-import * as PR from "./presets.js";
-import * as D from "./dice.js";
-import * as IK from "./isekai.js";
-import * as GM from "./gamer.js";
-import * as REP from "./reputation.js";
-import * as A from "./assistant.js";
-import * as SUB from "./subagents.js";
-import * as TERM from "./terminal.js";
-import * as OT from "./openterminal.js";
-import * as MC from "./macros.js";
-import * as CMD from "./commands.js";
-import * as BRW from "./browser.js";
-import * as K from "./knowledge.js";
-import * as T from "./transcript.js";
-import * as TG from "./tags.js";
-import { mdAssistant } from "./markdown.js";
-import { highlight } from "./highlight.js";
-import * as SYNC from "./sync.js";
-import * as CRYPTO from "./crypto.js";
+import * as store from "./store.js?v=20270102b";
+import * as api from "./api.js?v=20270102b";
+import * as P from "./prompt.js?v=20270102b";
+import * as M from "./media.js?v=20270102b";
+import * as C from "./cast.js?v=20270102b";
+import * as PB from "./persona.js?v=20270102b";
+import * as CG from "./chargen.js?v=20270102b";
+import * as PR from "./presets.js?v=20270102b";
+import * as D from "./dice.js?v=20270102b";
+import * as IK from "./isekai.js?v=20270102b";
+import * as GM from "./gamer.js?v=20270102b";
+import * as REP from "./reputation.js?v=20270102b";
+import * as A from "./assistant.js?v=20270102b";
+import * as SUB from "./subagents.js?v=20270102b";
+import * as TERM from "./terminal.js?v=20270102b";
+import * as OT from "./openterminal.js?v=20270102b";
+import * as MC from "./macros.js?v=20270102b";
+import * as CMD from "./commands.js?v=20270102b";
+import * as BRW from "./browser.js?v=20270102b";
+import * as K from "./knowledge.js?v=20270102b";
+import * as T from "./transcript.js?v=20270102b";
+import * as TG from "./tags.js?v=20270102b";
+import { mdAssistant } from "./markdown.js?v=20270102b";
+import { highlight } from "./highlight.js?v=20270102b";
+import * as SYNC from "./sync.js?v=20270102b";
+import * as CRYPTO from "./crypto.js?v=20270102b";
 
 const $ = (id) => document.getElementById(id);
 const h = P.esc;
@@ -3919,7 +3919,27 @@ async function generate() {
       },
       onReasoning: (t) => { asst.queue = null; asst.reasoning += t; paint(); },
       onLogprobs: (arr) => { if (chat.settings.logprobs) asst.logprobs.push(...arr); },
-      onDone: ({ usage, finishReason }) => { asst.usage = usage; asst.finishReason = finishReason; },
+      onDone: ({ usage, finishReason }) => {
+        asst.usage = usage; asst.finishReason = finishReason;
+        // LOCALIZER (turn-N thinks-but-no-reply): capture the failing request shape.
+        if (!asst.content && asst.reasoning) {
+          const ms = body.messages || [];
+          const asstMsgs = ms.filter((m) => m.role === "assistant");
+          const lastUser = [...ms].reverse().find((m) => m.role === "user");
+          console.warn("[think-no-reply]", JSON.stringify({
+            finishReason,
+            completion_tokens: usage && usage.completion_tokens,
+            prompt_tokens: usage && usage.prompt_tokens,
+            reasoning_chars: asst.reasoning.length,
+            n_messages: ms.length,
+            n_assistant: asstMsgs.length,
+            n_assistant_with_reasoning: asstMsgs.filter((m) => m.reasoning_content).length,
+            total_chars: ms.reduce((a, m) => a + (typeof m.content === "string" ? m.content.length : 0), 0),
+            last_user_chars: lastUser && typeof lastUser.content === "string" ? lastUser.content.length : null,
+            max_tokens: body.max_tokens, stop: body.stop,
+          }));
+        }
+      },
       onQueue: (info) => {
         if (asst.content || asst.reasoning) return;
         asst.queue = info.type === "queue" ? `Waiting in BeaverNet queue — position ${info.position}…`

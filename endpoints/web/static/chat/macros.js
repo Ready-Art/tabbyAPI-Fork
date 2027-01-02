@@ -12,7 +12,7 @@
 // ctx = { persona, characters, chat, now, rng, input, model, lastMessages }.
 // now (ms) and rng (n→Uint32Array) are injectable for deterministic tests.
 
-import { roll, parseNotation } from "./dice.js";
+import { roll, parseNotation } from "./dice.js?v=20270102b";
 
 // Static macros are stable for a given chat (identity / character fields /
 // formatting). Everything else is dynamic. Comments ({{// …}}) are always

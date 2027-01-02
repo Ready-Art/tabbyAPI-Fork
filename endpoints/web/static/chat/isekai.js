@@ -13,7 +13,7 @@
 // never the system prefix. Health/inventory bookkeeping composes with the RPG
 // sheet (defaultIsekaiRpg) when RPG mode is off.
 
-import { randomInt } from "./dice.js";
+import { randomInt } from "./dice.js?v=20270102b";
 
 // The preset worlds. "Random World" = an original world the model invents.
 export const WORLDS = [

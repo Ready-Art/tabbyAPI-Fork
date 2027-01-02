@@ -1,8 +1,8 @@
 // Roleplay Chat — image generation (ComfyUI proxy), TTS playback queue,
 // vision attachment downscale, SillyTavern-compatible PNG character cards.
 
-import * as api from "./api.js";
-import { uid } from "./store.js";
+import * as api from "./api.js?v=20270102b";
+import { uid } from "./store.js?v=20270102b";
 
 // ---------------------------------------------------------------- ComfyUI
 // Workflow template shipped with the fork (Qwen Image 2.1 turbo). The client

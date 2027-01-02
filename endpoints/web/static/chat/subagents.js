@@ -5,8 +5,8 @@
 // A subagent is either "single" (one remote reply) or "agentic" (its own
 // multi-round MCP tool loop, orchestrated by the browser). No DOM here.
 
-import { uid } from "./store.js";
-import { serverSlug } from "./assistant.js";
+import { uid } from "./store.js?v=20270102b";
+import { serverSlug } from "./assistant.js?v=20270102b";
 
 export const SUBAGENT_PREFIX = "subagent__";
 export const DEFAULT_SUBAGENT_ROUNDS = 6;

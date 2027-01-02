@@ -6,9 +6,9 @@
 // Last-write-wins per record by updatedAt; deletes are tombstones. Pure helpers
 // (resolveSync/redactPrefs/recordToken) are Node-tested in tests/test_sync.mjs.
 
-import * as store from "./store.js";
-import * as C from "./crypto.js";
-import { syncApi } from "./api.js";
+import * as store from "./store.js?v=20270102b";
+import * as C from "./crypto.js?v=20270102b";
+import { syncApi } from "./api.js?v=20270102b";
 
 export const SYNC_STORES = ["chats", "characters", "books", "personas", "knowledge", "assets"];
 const PREFS_KEY = "prefs:prefs";
