@@ -2920,11 +2920,18 @@ class ExllamaV2Container(BaseModelContainer):
             # the budget observer so it stops counting at the transition instead
             # of forcing the closer mid-tool-call (truncates long write_file).
             if self.is_muse:
-                gen_settings.reasoning_channel_tag = " to="
+                # FULL structural header, not the bare " to=" substring: the model
+                # routinely PLANS a recipient inside its thought ("... reply to=user
+                # with ..."), and a bare " to=" match treated that mention as the
+                # thought closing -> the stop-string gate then fired "\n<Persona>:"
+                # on the remaining THOUGHT (thought visible, reply empty). A real
+                # channel transition is always the full "<|start|>assistant to=X"
+                # header, which never occurs in thought prose.
+                gen_settings.reasoning_channel_tag = "<|start|>assistant to="
                 # The thought channel's own recipient: re-opening " to=self" is
                 # still reasoning (a correction loop), NOT a transition out -- the
                 # budget must keep counting/guarding instead of disarming.
-                gen_settings.reasoning_self_channel = " to=self"
+                gen_settings.reasoning_self_channel = "<|start|>assistant to=self"
                 # After a forced close, open the ANSWER channel explicitly. Muse
                 # ends a message with <|eom|> and expects a fresh recipient header
                 # next; left to itself after an abrupt close it often ends the turn
