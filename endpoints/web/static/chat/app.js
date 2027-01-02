@@ -3937,6 +3937,7 @@ async function generate() {
             total_chars: ms.reduce((a, m) => a + (typeof m.content === "string" ? m.content.length : 0), 0),
             last_user_chars: lastUser && typeof lastUser.content === "string" ? lastUser.content.length : null,
             max_tokens: body.max_tokens, stop: body.stop,
+            reasoning_effort: body.reasoning_effort,
           }));
         }
       },
