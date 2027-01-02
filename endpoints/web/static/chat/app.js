@@ -3938,6 +3938,8 @@ async function generate() {
             last_user_chars: lastUser && typeof lastUser.content === "string" ? lastUser.content.length : null,
             max_tokens: body.max_tokens, stop: body.stop,
             reasoning_effort: body.reasoning_effort,
+            reasoning_tail: asst.reasoning.slice(-100),
+            persona_in_reasoning: (body.stop || []).some((s) => s && asst.reasoning.includes(s)),
           }));
         }
       },
